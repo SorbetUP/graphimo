@@ -118,6 +118,51 @@ def test_plugin_uses_only_valid_ds_icon_names() -> None:
                 )
 
 
+def test_read_only_actions_match_service() -> None:
+    """plugin read_only_actions must mirror graphimo/service/sessions.py
+    _READ_ONLY_ACTIONS, or read-only actions (e.g. metablock.project) retrigger
+    refreshes in a loop."""
+    service = (ROOT / "graphimo" / "service" / "sessions.py").read_text(encoding="utf-8")
+    block = re.search(r"_READ_ONLY_ACTIONS = \{(.*?)\}", service, re.S)
+    assert block, "could not parse _READ_ONLY_ACTIONS from sessions.py"
+    service_actions = set(re.findall(r'"([^"]+)"', block.group(1)))
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    plugin_block = re.search(r"local read_only_actions = \{(.*?)\n\t\}", init, re.S)
+    assert plugin_block, "could not parse read_only_actions from init.luau"
+    plugin_actions = set(re.findall(r'\["([^"]+)"\]', plugin_block.group(1)))
+    # The service list is the source of truth; the plugin may mark additional
+    # actions read-only (e.g. component.refresh_instances, which it handles
+    # explicitly), but must never miss one — that causes refresh loops.
+    missing = service_actions - plugin_actions
+    assert not missing, f"read_only_actions missing vs service: {sorted(missing)}"
+
+
+def test_card_geometry_scales_with_zoom() -> None:
+    """The card container is zoom-scaled, so its structural rows must be too —
+    otherwise port dots drawn from world-space Canvas.port diverge from the
+    rendered rows at any zoom != 1."""
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    assert "Canvas.header_height * zoom" in init, "card header must scale with zoom"
+    assert "Canvas.port_row * zoom" in init, "card port rows must scale with zoom"
+
+
+def test_async_responses_have_generation_guards() -> None:
+    """Stale async responses (old notebook poll, old refresh) must be dropped."""
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    assert "mine ~= refresh_generation" in init, "refresh callbacks must check the generation token"
+    assert "generation ~= notebook_generation" in init, "wait_for_notebook must check the notebook generation"
+
+
+def test_hit_testing_uses_visible_cells_and_tool_invariants() -> None:
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    assert "local function interactive_cells()" in init
+    assert 'if next ~= "add" then armed_place:set(nil) end' in init, (
+        "set_tool must enforce tool ~= 'add' => armed_place == nil"
+    )
+    draw_call = re.search(r"Canvas\.draw_edges\(c,[^\n]*", init)
+    assert draw_call and "pending" in draw_call.group(0), "draw_edges must receive the pending wire"
+
+
 def test_luau_init_harness_builds_page_and_survives_handlers() -> None:
     luau = shutil.which("luau")
     if luau is None:

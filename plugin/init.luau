@@ -388,9 +388,17 @@ local Page = ui.component(function()
 	-- clicks never open it, so a dock-button click can't fall through and
 	-- trigger library behavior from the gesture layer.
 	local function arm_add()
+		armed_place:set(nil)
 		tool:set("add")
+		library_category:set("nodes")
 		library_open:set(true)
 		notice:set("Pick a block in the library, then place it on the canvas")
+	end
+	-- Invariant: tool ~= "add" => armed_place == nil. Every tool switch goes
+	-- through here so a stale armed block can never survive a tool change.
+	local function set_tool(next)
+		tool:set(next)
+		if next ~= "add" then armed_place:set(nil) end
 	end
 	local space_held = ui.use_state(false)
 	local zoom_toast = ui.use_state("")
@@ -427,6 +435,7 @@ local Page = ui.component(function()
 		if z ~= "" then ui.after(900, function() if zoom_toast:peek() == z then zoom_toast:set("") end end) end
 	end)
 	local drag = nil
+	local wire_cursor = ui.use_state(nil) -- reactive cursor while dragging a wire, feeds the pending edge
 	local undo_stack, redo_stack = {}, {}
 	local history_busy = false
 
@@ -528,8 +537,15 @@ local Page = ui.component(function()
 		return positioned
 	end
 
+	-- visible_cell_ids is an array (ui.each iterates it); build a set for lookups.
+	local function visible_id_set()
+		local set = {}
+		for _, id in visible_cell_ids:peek() do set[id] = true end
+		return set
+	end
+
 	local function visible_positioned_cells()
-		local visible = visible_cell_ids:peek()
+		local visible = visible_id_set()
 		local positioned = {}
 		for _, cell in positioned_cells() do
 			if visible[cell.id] then table.insert(positioned, cell) end
@@ -537,27 +553,53 @@ local Page = ui.component(function()
 		return positioned
 	end
 
+	-- Hit-testing only ever sees visible cells: hidden technical cells stay
+	-- non-interactive no matter what snapshot.cells contains.
+	local function interactive_cells()
+		local visible = visible_id_set()
+		local out = {}
+		for _, cell in snapshot:peek().cells or {} do
+			if visible[cell.id] then table.insert(out, cell) end
+		end
+		return out
+	end
+
 	local refresh_graph, fit
 	local refresh_metablock
 	local poll_service_events
 	local refresh_scheduled = ui.use_state(false)
 	-- Read-only actions never trigger a canvas refresh from the event stream;
-	-- everything else (connect, run, add_cell, metablock.*, ...) does, so
-	-- mutations made by an external agent through the CLI appear live.
+	-- everything else (connect, run, add_cell, ...) does, so mutations made by
+	-- an external agent through the CLI appear live.
+	-- MUST stay in sync with _READ_ONLY_ACTIONS in graphimo/service/sessions.py
+	-- (enforced by a static test in tests/test_luau_init_harness.py) — otherwise
+	-- e.g. metablock.project would retrigger refresh_metablock in a loop.
 	local read_only_actions = {
 		["notebook.inspect"] = true,
 		["component.list"] = true,
+		["component.validate"] = true,
+		["component.instance_source"] = true,
 		["component.refresh_instances"] = true,
-		["group.list"] = true,
 		["control.catalog"] = true,
+		["group.list"] = true,
+		["group.inspect"] = true,
 		["metablock.list"] = true,
+		["metablock.catalog"] = true,
+		["metablock.project"] = true,
+		["metablock.events"] = true,
+		["artifact.inspect"] = true,
+		["artifact.stats"] = true,
+		["artifact.list"] = true,
 		["addon.list"] = true,
 		["addon.describe"] = true,
-		["scope.current"] = true,
-		["artifact.list"] = true,
 		["run.list"] = true,
+		["scope.current"] = true,
 		["layout.get"] = true,
 	}
+	-- Monotonic tokens: a stale async response (old notebook, old refresh) must
+	-- never overwrite newer state.
+	local refresh_generation = 0
+	local notebook_generation = 0
 	local function schedule_refresh_from_events()
 		if refresh_scheduled:peek() or refresh_graph == nil then return end
 		refresh_scheduled:set(true)
@@ -592,6 +634,8 @@ local Page = ui.component(function()
 	end
 
 	refresh_graph = function()
+		local mine = refresh_generation + 1
+		refresh_generation = mine
 		if active_metablock:peek() ~= "" and refresh_metablock then
 			refresh_metablock()
 			return
@@ -604,6 +648,7 @@ local Page = ui.component(function()
 		observe("Inspect marimo graph", function()
 			return Service.execute(zeron, graph_path, "notebook.inspect", {})
 		end, function(value)
+			if mine ~= refresh_generation then return end -- stale refresh: a newer one is in flight
 			local metablock_labels = {}
 			for _, item in metablocks:get() or {} do
 				metablock_labels[item.metablock_id] = item.dialect_id or "MetaBlock"
@@ -616,10 +661,6 @@ local Page = ui.component(function()
 				if show_technical:peek() or cell_role(cell) ~= "library" then table.insert(ids, cell.id) end
 			end
 			visible_cell_ids:set(ids)
-			if not fitted_once:peek() then
-				fitted_once:set(true)
-				if (ui_settings:peek() or {}).fit_on_open == true and fit ~= nil then fit() end
-			end
 			if value.notebook.session_id then session_id:set(value.notebook.session_id) end
 			if not service_polling:peek() and poll_service_events ~= nil then
 				service_polling:set(true)
@@ -655,6 +696,12 @@ local Page = ui.component(function()
 					}
 				end
 				positions:set(merged)
+				-- Fit only once the real (saved) layout is applied, not on the
+				-- pre-layout snapshot with default positions.
+				if not fitted_once:peek() then
+					fitted_once:set(true)
+					if (ui_settings:peek() or {}).fit_on_open == true and fit ~= nil then fit() end
+				end
 				local next_selected, first_selected = {}, ""
 				for id in selected_many:peek() do
 					if active[id] then next_selected[id] = true; if first_selected == "" then first_selected = id end end
@@ -768,6 +815,8 @@ local Page = ui.component(function()
 	end
 
 	refresh_metablock = function()
+		local mine = refresh_generation + 1
+		refresh_generation = mine
 		local metablock_id = active_metablock:peek()
 		local scope = active_metablock_scope:peek()
 		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (notebook_snapshot:peek().notebook.path or active_notebook:peek().root_path or active_notebook:peek().path or "")
@@ -779,6 +828,7 @@ local Page = ui.component(function()
 				{ id = "layout", action = "layout.get", args = { scope_id = layout_scope } },
 			})
 		end, function(batch)
+			if mine ~= refresh_generation then return end -- stale refresh
 			local results = {}
 			for _, item in batch.operations or {} do
 				if item.status == "ok" then results[item.id] = item.result end
@@ -1414,8 +1464,9 @@ local Page = ui.component(function()
 		if value ~= "" then refresh_graph() end
 	end
 
-	local function wait_for_notebook(path, base_url, attempt)
+	local function wait_for_notebook(path, base_url, attempt, generation)
 		attempt = attempt or 0
+		generation = generation or notebook_generation
 		if attempt >= 40 then
 			local message = "Marimo editor opened, but its notebook session did not become active. See Logs for the marimo process output."
 			log(message, "error")
@@ -1423,9 +1474,10 @@ local Page = ui.component(function()
 			return
 		end
 		Bridge.sessions(zeron, base_url, ""):after(function(items)
+			if generation ~= notebook_generation then return end -- a newer notebook was opened meanwhile
 			if type(items) == "table" and items.ok == false then
 				if attempt == 39 then log("Could not read marimo sessions: " .. tostring(items.error.message), "error") end
-				ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1) end)
+				ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1, generation) end)
 				return
 			end
 			for _, item in items or {} do
@@ -1447,14 +1499,15 @@ local Page = ui.component(function()
 					return
 				end
 			end
-			ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1) end)
+			ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1, generation) end)
 		end, function(err)
 			if attempt == 39 then log("Could not connect to marimo sessions: " .. tostring(err), "error") end
-			ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1) end)
+			ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1, generation) end)
 		end)
 	end
 
 	start_notebook = function(path, nested, on_started)
+		notebook_generation += 1 -- invalidates any in-flight wait_for_notebook / refresh of the previous notebook
 		if not nested then
 			project_root_path:set(path)
 			group_scope_stack:set({})
@@ -1486,7 +1539,7 @@ local Page = ui.component(function()
 				-- The marimo editor stays hidden: the canvas is the surface.
 				-- "Open marimo editor" in the toolbar's more menu opens it on demand.
 				log("Waiting for the marimo kernel session (editor stays hidden)")
-				wait_for_notebook(path, started.url, 0)
+				wait_for_notebook(path, started.url, 0, notebook_generation)
 			end
 			if on_started then on_started() end
 		end, function(err)
@@ -1750,9 +1803,9 @@ local Page = ui.component(function()
 				return ui.div { w = 3, h_full = true, shrink = 0, bg = role_color(role) }
 			end),
 			ui.column { grow = 1, min_w = 0, h_full = true, gap = 0, overflow = "hidden",
-				-- Fixed-height header: port rows below start exactly at
-				-- Canvas.header_height, matching Canvas.port's geometry.
-				ui.div { w_full = true, h = Canvas.header_height, shrink = 0, p = "$space.3",
+				-- Header height scales with zoom so the card's internal geometry
+				-- stays identical to the world-space Canvas.port model.
+				ui.div { w_full = true, h = function() return Canvas.header_height * zoom:get() end, shrink = 0, p = "$space.3",
 					ui.row { w_full = true, h_full = true, items = "center", gap = "$space.2",
 						ui.div { w = 28, h = 28, shrink = 0, rounded = "$radius.md", bg = "$background", items = "center", justify = "center",
 							ui.presence(function() return cell_role(cell()) end, function(role)
@@ -1782,7 +1835,7 @@ local Page = ui.component(function()
 				-- canvas layer exactly at these rows' edges and centres.
 				ui.each(port_rows_state, function(row)
 					local value = cell()
-					return ui.row { w_full = true, h = Canvas.port_row, shrink = 0, px = "$space.3", items = "center", justify = "between", gap = "$space.2",
+					return ui.row { w_full = true, h = function() return Canvas.port_row * zoom:get() end, shrink = 0, px = "$space.3", items = "center", justify = "between", gap = "$space.2",
 							ui.row { items = "center", gap = "$space.1", shrink = 1, min_w = 0,
 								Text {
 									function()
@@ -1807,7 +1860,7 @@ local Page = ui.component(function()
 					end, { key = function(row, index) return tostring(row.input or "") .. "|" .. tostring(row.output or "") .. "|" .. tostring(index) end }),
 				-- Output preview / errors at the bottom of the card.
 				ui.show(function() local v = cell(); return v and type(v.output) == "table" and v.output.image_data_url ~= nil end,
-					ui.image { src = function() local v = cell(); return v and v.output and v.output.image_data_url or "" end, w_full = true, h = 52, fit = "contain" }),
+					ui.image { src = function() local v = cell(); return v and v.output and v.output.image_data_url or "" end, w_full = true, h = function() return 52 * zoom:get() end, fit = "contain" }),
 				ui.show(function() local v = cell(); return v and type(v.output) == "table" and v.output.mimetype == "text/markdown" end,
 					Markdown { text = function() local v = cell(); return v and v.output and v.output.preview or "" end }),
 				ui.show(function()
@@ -2016,9 +2069,29 @@ local Page = ui.component(function()
 		local previous_ids = action.current_ids or {}
 		delete_history_ids(previous_ids, 1, {}, function(deleted, delete_error)
 			if delete_error then
-				history_busy = false
-				table.insert(source_stack, action)
-				notice:set("Could not update block history: " .. tostring(delete_error))
+				-- Compensate: restore the cells already deleted, otherwise the
+				-- undo itself would leave the notebook partially destroyed.
+				local current_records = if undoing then action.after_records else action.before_records
+				local deleted_set, repair = {}, {}
+				for _, id in deleted do deleted_set[id] = true end
+				for _, record in current_records or {} do
+					if deleted_set[record.id] then table.insert(repair, record) end
+				end
+				local finish = function()
+					history_busy = false
+					table.insert(source_stack, action)
+					notice:set("Could not update block history: " .. tostring(delete_error))
+					refresh_graph()
+				end
+				if #repair > 0 then
+					restore_history_records(repair, function(restored)
+						action.current_ids = {}
+						for _, item in restored or {} do table.insert(action.current_ids, item.id) end
+						finish()
+					end)
+				else
+					finish()
+				end
 				return
 			end
 			local next_positions = clone_positions(positions:peek())
@@ -2152,12 +2225,14 @@ local Page = ui.component(function()
 	local function nudge_selected(dx, dy)
 		local ids = selected_ids()
 		if #ids == 0 then return end
-		local ps = clone_positions(positions:peek())
+		local before = clone_positions(positions:peek())
+		local ps = clone_positions(before)
 		for _, id in ids do
 			local p = ps[id]
 			if p then p.x, p.y = (p.x or 0) + dx, (p.y or 0) + dy end
 		end
 		positions:set(ps)
+		push_history({ kind = "layout", before = before, after = ps })
 		save_positions()
 	end
 
@@ -2195,7 +2270,10 @@ local Page = ui.component(function()
 			return true
 		elseif key == "escape" then
 			selected_many:set({}); selected:set("")
-			if armed_place:peek() then armed_place:set(nil); tool:set("select"); notice:set("Placement cancelled") end
+			if armed_place:peek() or tool:peek() == "add" then
+				set_tool("select")
+				if armed_place:peek() then notice:set("Placement cancelled") end
+			end
 			return true
 		elseif key == "r" and not command then
 			run_selected()
@@ -2226,10 +2304,10 @@ local Page = ui.component(function()
 			if (ui_settings:peek() or {}).space_pan ~= false then space_held:set(true) end
 			return true
 		elseif (key == "v" or (key == "1" and not e.shift)) and not command then
-			tool:set("select")
+			set_tool("select")
 			return true
 		elseif (key == "h" or (key == "2" and not e.shift)) and not command then
-			tool:set("pan")
+			set_tool("pan")
 			return true
 		elseif (key == "b" or (key == "3" and not e.shift)) and not command then
 			arm_add()
@@ -2265,7 +2343,7 @@ local Page = ui.component(function()
 			return
 		end
 		local x, y = Canvas.point(e, zoom:peek(), pan_x:peek(), pan_y:peek())
-		local current_cells = snapshot:peek().cells or {}
+		local current_cells = interactive_cells()
 		local ps = positions:peek()
 		for index = #current_cells, 1, -1 do
 			local cell = current_cells[index]
@@ -2281,6 +2359,7 @@ local Page = ui.component(function()
 						variable = if instance then instance.result_var else key,
 						output_index = if instance then tonumber(key) else nil,
 					}
+					wire_cursor:set({ x = x, y = y })
 					return
 				end
 			end
@@ -2314,7 +2393,7 @@ local Page = ui.component(function()
 			end
 			if item and callable then
 				armed_place:set(nil)
-				tool:set("select")
+				set_tool("select")
 				add_selected_component(item, callable, { x = x, y = y })
 				return
 			end
@@ -2322,7 +2401,7 @@ local Page = ui.component(function()
 		end
 		-- Add tool with nothing armed: clicking empty canvas just leaves add mode.
 		if tool:peek() == "add" and not (e.shift == true) then
-			tool:set("select")
+			set_tool("select")
 			return
 		end
 		if not e.shift then
@@ -2345,6 +2424,9 @@ local Page = ui.component(function()
 				next[id] = position
 			end
 			positions:set(next)
+		elseif drag.kind == "wire" then
+			local x, y = Canvas.point(e, zoom:peek(), pan_x:peek(), pan_y:peek())
+			wire_cursor:set({ x = x, y = y })
 		end
 	end
 
@@ -2363,7 +2445,7 @@ local Page = ui.component(function()
 		elseif drag.kind == "wire" then
 			local x, y = Canvas.point(e, zoom:peek(), pan_x:peek(), pan_y:peek())
 			local connected = false
-			for _, cell in snapshot:peek().cells or {} do
+			for _, cell in interactive_cells() do
 				local pos = positions:peek()[cell.id] or { x = 0, y = 0 }
 				for _, name in Canvas.input_ports(cell) do
 					if cell.id ~= drag.cell_id and Canvas.near(x, y, pos.x, pos.y + Canvas.port(cell, name, false), 14 / zoom:peek()) then
@@ -2396,6 +2478,7 @@ local Page = ui.component(function()
 			if not connected then notice:set("Drop an output port onto an input port") end
 		end
 		drag = nil
+		wire_cursor:set(nil)
 	end
 
 	local function selected_cell()
@@ -2496,7 +2579,7 @@ local Page = ui.component(function()
 
 	local function block_at(at)
 		local x, y = Canvas.point(at, zoom:peek(), pan_x:peek(), pan_y:peek())
-		local current_cells = snapshot:peek().cells or {}
+		local current_cells = interactive_cells()
 		local ps = positions:peek()
 		for index = #current_cells, 1, -1 do
 			local cell = current_cells[index]
@@ -2516,7 +2599,7 @@ local Page = ui.component(function()
 		local items = {}
 		local single = if #ids == 1 then Canvas.node(snapshot:peek().cells or {}, ids[1]) else nil
 		if single and type(single.graphimo_instance) == "table" then
-			table.insert(items, { label = "Inspect node…", on_select = function() rail_tab:set("inspect") end })
+			table.insert(items, { label = "Inspect node…", on_select = function() open_inspector() end })
 		end
 		if #ids >= 2 then
 			table.insert(items, { label = "Create Group Block…", on_select = function()
@@ -3496,7 +3579,7 @@ local Page = ui.component(function()
 				SectionTitle { "Library" },
 				ui.div { grow = 1 },
 				IconButton { icon = "refresh", label = "Refresh library", tone = "quiet", size = "sm", disabled = function() return session_id:get() == "" end, on_click = refresh_graph },
-				IconButton { icon = "close-thin", label = "Close library", tone = "quiet", size = "sm", on_click = function() library_open:set(false) end },
+				IconButton { icon = "close-thin", label = "Close library", tone = "quiet", size = "sm", on_click = function() library_open:set(false); set_tool("select") end },
 			},
 			SearchField { value = library_query, placeholder = "Search the library", name = "Search the library", size = "sm", quiet = true, w_full = true },
 			category_tabs(),
@@ -3587,7 +3670,7 @@ local Page = ui.component(function()
 		table.insert(items, { label = "New notebook", icon = "document-add", on_select = function() create_notebook() end })
 		table.insert(items, { separator = true })
 		table.insert(items, { label = "Inspect selection", icon = "eye", shortcut = "enter", disabled = if selected:peek() == "" and active_metablock:peek() == "" then "nothing selected" else nil, on_select = function() open_inspector() end })
-		table.insert(items, { label = "Logs", icon = "terminal", on_select = function() rail_tab:set("logs"); inspector_open:set(true) end })
+		table.insert(items, { label = "Logs", icon = "terminal", on_select = function() rail_tab:set("logs"); force_panel:set(true); inspector_open:set(true) end })
 		table.insert(items, { label = "Settings", icon = "settings", on_select = function() settings_open:set(true) end })
 		table.insert(items, { separator = true })
 		table.insert(items, { label = "Fit content", shortcut = "shift+1", on_select = function() fit() end })
@@ -3635,7 +3718,12 @@ local Page = ui.component(function()
 				Canvas.draw_grid(c, w, h, zoom:get(), pan_x:get(), pan_y:get(), grid:get())
 			end, pointer_events = "none" },
 			ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function(c)
-				Canvas.draw_edges(c, visible_positioned_cells(), snapshot:get().edges or {}, zoom:get(), pan_x:get(), pan_y:get(), selected:get())
+				local pending
+				if drag and drag.kind == "wire" then
+					local p = wire_cursor:get() or { x = 0, y = 0 }
+					pending = { from_cell_id = drag.cell_id, port = drag.port, x = p.x or 0, y = p.y or 0 }
+				end
+				Canvas.draw_edges(c, visible_positioned_cells(), snapshot:get().edges or {}, zoom:get(), pan_x:get(), pan_y:get(), selected:get(), pending)
 				Canvas.draw_ports(c, visible_positioned_cells(), zoom:get(), pan_x:get(), pan_y:get())
 			end, pointer_events = "none" },
 			ContextMenu {
@@ -3685,8 +3773,8 @@ local Page = ui.component(function()
 			ui.div { absolute = true, left = 0, right = 0, bottom = Theme.canvas_inset, items = "center", pointer_events = "none",
 				pill({
 					ui.row { items = "center", gap = "$space.1",
-						IconButton { icon = "cursor", label = "Select (V)", tone = "normal", lit = function() return tool:get() == "select" end, size = "sm", on_click = function() tool:set("select") end },
-						IconButton { icon = "hand-shake", label = "Pan (H)", tone = "normal", lit = function() return tool:get() == "pan" end, size = "sm", on_click = function() tool:set("pan") end },
+						IconButton { icon = "cursor", label = "Select (V)", tone = "normal", lit = function() return tool:get() == "select" end, size = "sm", on_click = function() set_tool("select") end },
+						IconButton { icon = "hand-shake", label = "Pan (H)", tone = "normal", lit = function() return tool:get() == "pan" end, size = "sm", on_click = function() set_tool("pan") end },
 						IconButton { icon = "plus", label = "Add block (B)", tone = "normal", lit = function() return tool:get() == "add" end, size = "sm", on_click = arm_add },
 						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
 						IconButton { icon = "widget", label = "Library (A)", tone = "normal", lit = function() return library_open:get() end, size = "sm", on_click = function() library_open:set(not library_open:peek()) end },

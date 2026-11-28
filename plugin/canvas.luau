@@ -206,7 +206,8 @@ function Canvas.draw_edges(c, cells, edges, zoom, pan_x, pan_y, selected, pendin
 			local bend = math.max(52 * zoom, math.abs(x2 - x1) * 0.42)
 			local path = ui.path():move(x1, y1):cubic(x1 + bend, y1, x2 - bend, y2, x2, y2)
 			local stale = edge.status == "stale"
-			local edge_color = if edge == selected then "$accent" elseif stale then "$text.tertiary" else "$text.secondary"
+			-- `selected` is the selected cell id: highlight edges touching it.
+			local edge_color = if edge.source_cell_id == selected or edge.target_cell_id == selected then "$accent" elseif stale then "$text.tertiary" else "$text.secondary"
 			c:stroke(path, "$background", 5 * zoom, { cap = "round" })
 			c:stroke(path, edge_color, 1.8 * zoom, { cap = "round" })
 			-- Arrowhead at the target port.
