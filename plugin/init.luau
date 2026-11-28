@@ -30,6 +30,8 @@ local saved_problems = zeron.store("problems-v1", {})
 -- inspector, no permanent zoom/status chrome. Persisted across sessions.
 local ui_settings = zeron.store("ui-settings-v1", {
 	inspector = "never", -- "never" | "always" (explicit double-click/Enter always opens)
+	inspector_view = "floating", -- "floating" | "panel" | "modal"
+	middle_pan = true,
 	quick_actions = "selection", -- "selection" | "never"
 	grid = true,
 	scroll_pan = true,
@@ -385,6 +387,7 @@ local Page = ui.component(function()
 	local space_held = ui.use_state(false)
 	local zoom_toast = ui.use_state("")
 	local fitted_once = ui.use_state(false)
+	local force_panel = ui.use_state(false)
 
 	local function update_setting(key, value)
 		local next = table.clone(ui_settings:peek() or {})
@@ -405,6 +408,9 @@ local Page = ui.component(function()
 	ui.effect(function()
 		local n = notice:get()
 		if n ~= "" then ui.after(4200, function() if notice:peek() == n then notice:set("") end end) end
+	end)
+	ui.effect(function()
+		if not inspector_open:get() then force_panel:set(false) end
 	end)
 	ui.effect(function()
 		local z = zoom_toast:get()
@@ -2209,6 +2215,15 @@ local Page = ui.component(function()
 		elseif key == " " or key == "space" then
 			if (ui_settings:peek() or {}).space_pan ~= false then space_held:set(true) end
 			return true
+		elseif (key == "v" or (key == "1" and not e.shift)) and not command then
+			tool:set("select")
+			return true
+		elseif (key == "h" or (key == "2" and not e.shift)) and not command then
+			tool:set("pan")
+			return true
+		elseif key == "a" and not command then
+			library_open:set(not library_open:peek())
+			return true
 		elseif key == "+" or key == "=" then
 			zoom_at(zoom:peek() * 1.15, (canvas.width or 0) / 2, (canvas.height or 0) / 2)
 			return true
@@ -2230,7 +2245,8 @@ local Page = ui.component(function()
 		local keyboard_target = canvas_keyboard:peek()
 		if keyboard_target then keyboard_target:focus() end
 		-- Middle-button drag always pans (space-free navigation).
-		if e.button == 1 or tool:peek() == "pan" or (space_held:peek() and (ui_settings:peek() or {}).space_pan ~= false) then
+		local cfg = ui_settings:peek() or {}
+		if (e.button == 1 and cfg.middle_pan ~= false) or tool:peek() == "pan" or (space_held:peek() and cfg.space_pan ~= false) then
 			drag = { kind = "pan", x = e.local_x or 0, y = e.local_y or 0, px = pan_x:peek(), py = pan_y:peek() }
 			return
 		end
@@ -3513,6 +3529,27 @@ local Page = ui.component(function()
 
 
 
+	local function inspector_popover()
+		local function current() return Canvas.node(snapshot:get().cells or {}, selected:get()) end
+		return ui.column { w_full = true, gap = "$space.2",
+			ui.row { w_full = true, items = "center", gap = "$space.2",
+				Text { function() return cell_title(current(), selected:get()) end, style = "body", weight = 600, truncate = true, grow = 1, min_w = 0, selectable = true, pointer_events = "auto" },
+				ui.presence(function() local v = current(); return (v and v.status or "") .. "|" .. tostring(v and v.graphimo_dependency_state and v.graphimo_dependency_state.state or "") end, function()
+					local label, tone = status_of(current())
+					return Badge { label, tone = tone, dot = true, size = "sm", shape = "pill" }
+				end),
+				IconButton { icon = "close-thin", label = "Close", tone = "quiet", size = "sm", on_click = function() inspector_open:set(false) end },
+			},
+			Text { function() return cell_subtitle(current() or {}) end, style = "caption", tone = "secondary", wrap = true, selectable = true, pointer_events = "auto" },
+			ui.row { w_full = true, gap = "$space.1",
+				Button { "Run", size = "sm", on_click = function() run_selected() end },
+				Button { "Open code", tone = "secondary", size = "sm", on_click = function() open_selected() end },
+				Button { "Delete", tone = "ghost", size = "sm", on_click = function() delete_selected() end },
+			},
+			Button { "Open details panel", tone = "ghost", size = "sm", w_full = true, on_click = function() force_panel:set(true); inspector_open:set(true) end },
+		}
+	end
+
 	local function drawer(props, children)
 		local style = Glass.style(props, "island")
 		for _, child in children do table.insert(style, child) end
@@ -3523,6 +3560,9 @@ local Page = ui.component(function()
 		local items = {}
 		local nb = active_notebook:peek().path or snapshot:peek().notebook.path or ""
 		table.insert(items, { label = if nb ~= "" then Theme.basename(nb) else "No notebook open", disabled = true })
+		table.insert(items, { separator = true })
+		table.insert(items, { label = "Open notebook", icon = "folder", on_select = function() choose_notebook() end })
+		table.insert(items, { label = "New notebook", icon = "document-add", on_select = function() create_notebook() end })
 		table.insert(items, { separator = true })
 		table.insert(items, { label = "Inspect selection", icon = "eye", shortcut = "enter", disabled = if selected:peek() == "" and active_metablock:peek() == "" then "nothing selected" else nil, on_select = function() open_inspector() end })
 		table.insert(items, { label = "Logs", icon = "terminal", on_select = function() rail_tab:set("logs"); inspector_open:set(true) end })
@@ -3619,15 +3659,28 @@ local Page = ui.component(function()
 				ui.each(visible_cell_ids, card, { key = function(id) return id end, w_full = true, h_full = true, relative = true }),
 			},
 
-			-- Floating main toolbar (top center): tools, library, history, notebook, more.
-			ui.div { absolute = true, left = 0, right = 0, top = Theme.canvas_inset, items = "center", pointer_events = "none",
+			-- Floating tool dock (bottom center): only interaction/creation tools.
+			ui.div { absolute = true, left = 0, right = 0, bottom = Theme.canvas_inset, items = "center", pointer_events = "none",
 				pill({
 					ui.row { items = "center", gap = "$space.1",
-						IconButton { icon = "cursor", label = "Select", tone = if tool:get() == "select" then "normal" else "quiet", size = "sm", on_click = function() tool:set("select") end },
-						IconButton { icon = "hand-shake", label = "Pan", tone = if tool:get() == "pan" then "normal" else "quiet", size = "sm", on_click = function() tool:set("pan") end },
+						IconButton { icon = "cursor", label = "Select (V)", tone = "normal", lit = tool:get() == "select", size = "sm", on_click = function() tool:set("select") end },
+						IconButton { icon = "hand-shake", label = "Pan (H)", tone = "normal", lit = tool:get() == "pan", size = "sm", on_click = function() tool:set("pan") end },
 						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
-						IconButton { icon = "widget", label = "Library", tone = if library_open:get() then "normal" else "quiet", size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
-						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
+						IconButton { icon = "widget", label = "Library (A)", tone = "normal", lit = library_open:get(), size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
+						ContextMenu {
+							items = more_menu,
+							open = more_open,
+							label = "More actions",
+							IconButton { icon = "more-horizontal", label = "More actions", tone = if more_open:get() then "normal" else "quiet", size = "sm", on_click = function() more_open:set(not more_open:peek()) end },
+						},
+					},
+				}),
+			},
+
+			-- Undo / redo: history commands, in their own capsule (bottom left).
+			ui.div { absolute = true, left = Theme.canvas_inset, bottom = Theme.canvas_inset, pointer_events = "none",
+				pill({
+					ui.row { items = "center", gap = "$space.1",
 						IconButton { icon = "arrow-left", label = "Undo", tone = "quiet", size = "sm", disabled = function()
 							if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_busy or history.stale or history.undo_depth == 0 end
 							return #undo_stack == 0 or history_busy
@@ -3636,16 +3689,6 @@ local Page = ui.component(function()
 							if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_busy or history.stale or history.redo_depth == 0 end
 							return #redo_stack == 0 or history_busy
 						end, on_click = redo_canvas },
-						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
-						IconButton { icon = "folder", label = "Open notebook", tone = "quiet", size = "sm", on_click = choose_notebook },
-						IconButton { icon = "document-add", label = "New notebook", tone = "quiet", size = "sm", on_click = create_notebook },
-						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
-						ContextMenu {
-							items = more_menu,
-							open = more_open,
-							label = "More actions",
-							IconButton { icon = "more-horizontal", label = "More actions", tone = if more_open:get() then "normal" else "quiet", size = "sm", on_click = function() more_open:set(not more_open:peek()) end },
-						},
 					},
 				}),
 			},
@@ -3676,15 +3719,45 @@ local Page = ui.component(function()
 				}
 			),
 
-			-- Library drawer (left), closed by default.
+			-- Library palette: floats above the tool dock, closed by default.
 			ui.show(function() return library_open:get() end,
-				drawer({ absolute = true, left = 0, top = 0, bottom = 0, w = Theme.library_w, p = "$space.3", overflow = "auto" }, {
-					ui.column { w_full = true, h_full = true, gap = "$space.2", component_library_panel() },
-				})
+				ui.div { absolute = true, left = 0, right = 0, bottom = Theme.canvas_inset + 44, items = "center", pointer_events = "none",
+					drawer({ w = 400, max_h = 440, p = "$space.3", overflow = "auto", pointer_events = "auto" }, {
+						ui.column { w_full = true, gap = "$space.2", component_library_panel() },
+					}),
+				}
 			),
 
-			-- Inspector / Logs drawer (right), opened only on explicit intent.
-			ui.show(function() return inspector_open:get() end,
+			-- Inspector, floating presentation (default): a popover next to the selected node.
+			ui.show(function()
+				return inspector_open:get() and not force_panel:peek()
+					and (ui_settings:peek() or {}).inspector_view == "floating"
+					and active_metablock:get() == "" and selected:get() ~= ""
+			end,
+				ui.div { absolute = true, pointer_events = "none",
+					left = function()
+						local id = selected:get()
+						local pos = positions:get()[id] or { x = 0, y = 0 }
+						local left = pan_x:get() + (pos.x + Canvas.width) * zoom:get() + 8
+						if left + 264 > (canvas.width or 800) then left = pan_x:get() + pos.x * zoom:get() - 272 end
+						return math.max(Theme.canvas_inset, left)
+					end,
+					top = function()
+						local id = selected:get()
+						local pos = positions:get()[id] or { x = 0, y = 0 }
+						return math.max(Theme.canvas_inset, pan_y:get() + pos.y * zoom:get())
+					end,
+					drawer({ w = 264, p = "$space.3", pointer_events = "auto" }, {
+						inspector_popover(),
+					}),
+				}
+			),
+
+			-- Inspector / Logs, panel presentation (or MetaBlock editing): right drawer.
+			ui.show(function()
+				return inspector_open:get()
+					and (force_panel:peek() or (ui_settings:peek() or {}).inspector_view == "panel" or active_metablock:get() ~= "")
+			end,
 				drawer({ absolute = true, right = 0, top = 0, bottom = 0, w = Theme.inspector_w, p = "$space.3", overflow = "auto" }, {
 					ui.column { w_full = true, h_full = true, gap = "$space.2",
 						ui.row { w_full = true, items = "center", gap = "$space.1",
@@ -3743,9 +3816,9 @@ local Page = ui.component(function()
 				}
 			),
 
-			-- Transient toasts: notice / placement hint (bottom center), zoom level (bottom right).
+			-- Transient toasts: notice / placement hint (top center), zoom level (bottom right).
 			ui.show(function() return notice:get() ~= "" or armed_place:peek() ~= nil end,
-				ui.div { absolute = true, left = 0, right = 0, bottom = Theme.canvas_inset, items = "center", pointer_events = "none",
+				ui.div { absolute = true, left = 0, right = 0, top = Theme.canvas_inset, items = "center", pointer_events = "none",
 					pill({
 						Text { function()
 							local n = notice:get()
@@ -3755,7 +3828,7 @@ local Page = ui.component(function()
 				}
 			),
 			ui.show(function() return zoom_toast:get() ~= "" end,
-				ui.div { absolute = true, right = Theme.canvas_inset, bottom = Theme.canvas_inset, pointer_events = "none",
+				ui.div { absolute = true, right = Theme.canvas_inset, bottom = Theme.canvas_inset + 44, pointer_events = "none",
 					pill({
 						Text { function() return zoom_toast:get() end, style = "caption", tone = "secondary", selectable = true },
 					}),
@@ -3816,15 +3889,30 @@ local Page = ui.component(function()
 			body = "Interface and navigation preferences — applied immediately and saved.",
 			confirm = { label = "Done", on_click = function() settings_open:set(false) end },
 			ui.column { w_full = true, gap = "$space.3",
-				settings_row("Open inspector on selection", "inspector", { { "never", "Never" }, { "always", "Always" } }),
-				settings_row("Node quick actions", "quick_actions", { { "selection", "On selection" }, { "never", "Never" } }),
-				settings_toggle("Show grid", "grid", function(v) grid:set(v) end),
+				Text { "Interaction", style = "label" },
+				settings_toggle("Middle-drag to pan", "middle_pan", nil),
+				settings_toggle("Space + drag to pan", "space_pan", nil),
 				settings_toggle("Scroll to pan", "scroll_pan", nil),
 				settings_toggle("Pinch / Cmd + wheel to zoom", "pinch_zoom", nil),
-				settings_toggle("Space + drag to pan", "space_pan", nil),
+				Text { "Selection", style = "label" },
+				Text { "Single click selects only · double-click or Enter opens the inspector", style = "caption", tone = "secondary", wrap = true },
+				settings_row("Inspector presentation", "inspector_view", { { "floating", "Floating" }, { "panel", "Right panel" }, { "modal", "Modal" } }),
+				settings_row("Node quick actions", "quick_actions", { { "selection", "On selection" }, { "never", "Never" } }),
+				settings_row("Open inspector on selection", "inspector", { { "never", "Never" }, { "always", "Always" } }),
+				Text { "Appearance", style = "label" },
+				settings_toggle("Show grid", "grid", function(v) grid:set(v) end),
 				settings_toggle("Fit content when opening a notebook", "fit_on_open", nil),
-				settings_toggle("Library open by default", "library_open", function(v) library_open:set(v) end),
+				settings_toggle("Library palette open by default", "library_open", function(v) library_open:set(v) end),
 			},
+		},
+		Dialog {
+			open = ui.computed(function()
+				return inspector_open:get() and (ui_settings:peek() or {}).inspector_view == "modal"
+			end),
+			title = "Inspector",
+			confirm = { label = "Close", on_click = function() inspector_open:set(false) end },
+			ui.show(function() return active_metablock:get() ~= "" end, metablock_editor()),
+			ui.show(function() return active_metablock:get() == "" end, inspector_panel()),
 		},
 	}
 end)

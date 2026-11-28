@@ -7,7 +7,7 @@ local Theme = {}
 Theme.topbar_h = 52
 Theme.library_w = 300
 Theme.inspector_w = 320
-Theme.canvas_inset = 10 -- floating pills offset inside the canvas well
+Theme.canvas_inset = 8 -- floating pills offset inside the canvas well
 
 -- Left-rail library categories. `icon` is a Logo.roles key.
 Theme.categories = {

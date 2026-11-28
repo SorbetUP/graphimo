@@ -224,6 +224,7 @@ if on_key_handler then
 		{ key = "arrowleft" }, { key = "arrowright", shift = true }, { key = "arrowup" }, { key = "arrowdown" },
 		{ key = "+" }, { key = "-" }, { key = "0", cmd = true }, { key = "enter" },
 		{ key = "1", shift = true }, { key = "2", shift = true }, { key = "+", cmd = true }, { key = "-", cmd = true }, { key = " " },
+		{ key = "v" }, { key = "h" }, { key = "1" }, { key = "2" }, { key = "a" },
 	}
 	for _, k in keys do
 		guard("on_key " .. k.key, function() on_key_handler(fake_event(k)) end)
