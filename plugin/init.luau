@@ -384,6 +384,14 @@ local Page = ui.component(function()
 	local settings_open = ui.use_state(false)
 	local more_open = ui.use_state(false)
 	local tool = ui.use_state("select")
+	-- Arm the add-block tool. The library opens exactly once, here — canvas
+	-- clicks never open it, so a dock-button click can't fall through and
+	-- trigger library behavior from the gesture layer.
+	local function arm_add()
+		tool:set("add")
+		library_open:set(true)
+		notice:set("Pick a block in the library, then place it on the canvas")
+	end
 	local space_held = ui.use_state(false)
 	local zoom_toast = ui.use_state("")
 	local fitted_once = ui.use_state(false)
@@ -2187,7 +2195,7 @@ local Page = ui.component(function()
 			return true
 		elseif key == "escape" then
 			selected_many:set({}); selected:set("")
-			if armed_place:peek() then armed_place:set(nil); notice:set("Placement cancelled") end
+			if armed_place:peek() then armed_place:set(nil); tool:set("select"); notice:set("Placement cancelled") end
 			return true
 		elseif key == "r" and not command then
 			run_selected()
@@ -2224,9 +2232,7 @@ local Page = ui.component(function()
 			tool:set("pan")
 			return true
 		elseif (key == "b" or (key == "3" and not e.shift)) and not command then
-			tool:set("add")
-			library_open:set(true)
-			notice:set("Pick a block in the library, then click the canvas to place it")
+			arm_add()
 			return true
 		elseif key == "a" and not command then
 			library_open:set(not library_open:peek())
@@ -2295,22 +2301,8 @@ local Page = ui.component(function()
 				return
 			end
 		end
-		-- Add-block tool: a click on empty canvas asks for a block in the library.
-		if tool:peek() == "add" and not (e.shift == true) then
-			local hit_something = false
-			for _, cell in current_cells do
-				local pos = ps[cell.id] or { x = 0, y = 0 }
-				local height = Canvas.height(cell)
-				if x >= pos.x and x <= pos.x + Canvas.width and y >= pos.y and y <= pos.y + height then hit_something = true; break end
-			end
-			if not hit_something then
-				tool:set("select")
-				library_open:set(true)
-				notice:set("Pick a block in the library, then click the canvas to place it")
-				return
-			end
-		end
 		-- Click-to-place: an armed library block lands where the user clicks.
+		-- Checked before the add-tool cancel so an armed block always wins.
 		local armed = armed_place:peek()
 		if armed and session_id:peek() ~= "" and active_metablock:peek() == "" then
 			local item, callable
@@ -2327,6 +2319,11 @@ local Page = ui.component(function()
 				return
 			end
 			armed_place:set(nil)
+		end
+		-- Add tool with nothing armed: clicking empty canvas just leaves add mode.
+		if tool:peek() == "add" and not (e.shift == true) then
+			tool:set("select")
+			return
 		end
 		if not e.shift then
 			selected_many:set({})
@@ -3361,6 +3358,7 @@ local Page = ui.component(function()
 							disabled = function() return session_id:get() == "" or active_metablock:get() ~= "" end,
 							on_click = function()
 								armed_place:set({ component_id = item.id, callable = callable.name })
+								tool:set("add")
 								notice:set("Click on the canvas to place “" .. callable.name .. "” there (Esc to cancel)")
 							end,
 						},
@@ -3689,11 +3687,7 @@ local Page = ui.component(function()
 					ui.row { items = "center", gap = "$space.1",
 						IconButton { icon = "cursor", label = "Select (V)", tone = "normal", lit = function() return tool:get() == "select" end, size = "sm", on_click = function() tool:set("select") end },
 						IconButton { icon = "hand-shake", label = "Pan (H)", tone = "normal", lit = function() return tool:get() == "pan" end, size = "sm", on_click = function() tool:set("pan") end },
-						IconButton { icon = "plus", label = "Add block (B)", tone = "normal", lit = function() return tool:get() == "add" end, size = "sm", on_click = function()
-							tool:set("add")
-							library_open:set(true)
-							notice:set("Pick a block in the library, then click the canvas to place it")
-						end },
+						IconButton { icon = "plus", label = "Add block (B)", tone = "normal", lit = function() return tool:get() == "add" end, size = "sm", on_click = arm_add },
 						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
 						IconButton { icon = "widget", label = "Library (A)", tone = "normal", lit = function() return library_open:get() end, size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
 						ContextMenu {
