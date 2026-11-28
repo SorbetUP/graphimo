@@ -388,6 +388,7 @@ local Page = ui.component(function()
 	local zoom_toast = ui.use_state("")
 	local fitted_once = ui.use_state(false)
 	local force_panel = ui.use_state(false)
+	local inspector_modal = ui.use_state(false)
 
 	local function update_setting(key, value)
 		local next = table.clone(ui_settings:peek() or {})
@@ -411,6 +412,7 @@ local Page = ui.component(function()
 	end)
 	ui.effect(function()
 		if not inspector_open:get() then force_panel:set(false) end
+		inspector_modal:set(inspector_open:get() and (ui_settings:peek() or {}).inspector_view == "modal")
 	end)
 	ui.effect(function()
 		local z = zoom_toast:get()
@@ -2242,6 +2244,7 @@ local Page = ui.component(function()
 	end
 
 	local function on_press(e)
+		if e.button == 2 then return end -- right button: the context menu owns it
 		local keyboard_target = canvas_keyboard:peek()
 		if keyboard_target then keyboard_target:focus() end
 		-- Middle-button drag always pans (space-free navigation).
@@ -3619,8 +3622,26 @@ local Page = ui.component(function()
 			ContextMenu {
 				items = canvas_menu,
 				label = "Graphimo canvas actions",
-				absolute = true, left = 0, top = 0, right = 0, bottom = 0,
-				ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function() end,
+				absolute = true, left = 0, top = 0, right = 0, bottom = 0, pointer_events = "auto",
+				on_press = on_press, on_pointer_move = on_move, on_release = on_release,
+				on_wheel = function(e)
+					local cfg = ui_settings:peek() or {}
+					local cx = e.local_x or (canvas.width or 0) / 2
+					local cy = e.local_y or (canvas.height or 0) / 2
+					if e.dx and e.dx ~= 0 and cfg.scroll_pan ~= false then pan_x:set(pan_x:peek() + e.dx) end
+					if e.shift and e.dy and e.dy ~= 0 and cfg.scroll_pan ~= false then pan_x:set(pan_x:peek() - e.dy) end
+					if e.dy ~= 0 and not (e.shift and e.dy ~= 0) then
+						if (e.cmd == true or e.ctrl == true) and cfg.pinch_zoom ~= false then
+							zoom_at(zoom:peek() * math.exp(-math.clamp(e.dy, -120, 120) * 0.002), cx, cy)
+						elseif cfg.scroll_pan ~= false then
+							pan_y:set(pan_y:peek() - e.dy)
+						else
+							zoom_at(zoom:peek() * math.exp(-math.clamp(e.dy, -120, 120) * 0.002), cx, cy)
+						end
+					end
+					return true
+				end,
+				ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function() end, pointer_events = "none",
 					ref = canvas_keyboard,
 					focusable = true,
 					on_key = on_canvas_key,
@@ -3634,24 +3655,6 @@ local Page = ui.component(function()
 							if url:peek() ~= "" and session_id:peek() ~= "" then refresh_sessions() end
 						end)
 					end,
-					on_press = on_press, on_pointer_move = on_move, on_release = on_release,
-					on_wheel = function(e)
-						local cfg = ui_settings:peek() or {}
-						local cx = e.local_x or (canvas.width or 0) / 2
-						local cy = e.local_y or (canvas.height or 0) / 2
-						if e.dx and e.dx ~= 0 and cfg.scroll_pan ~= false then pan_x:set(pan_x:peek() + e.dx) end
-						if e.shift and e.dy and e.dy ~= 0 and cfg.scroll_pan ~= false then pan_x:set(pan_x:peek() - e.dy) end
-						if e.dy ~= 0 and not (e.shift and e.dy ~= 0) then
-							if (e.cmd == true or e.ctrl == true) and cfg.pinch_zoom ~= false then
-								zoom_at(zoom:peek() * math.exp(-math.clamp(e.dy, -120, 120) * 0.002), cx, cy)
-							elseif cfg.scroll_pan ~= false then
-								pan_y:set(pan_y:peek() - e.dy)
-							else
-								zoom_at(zoom:peek() * math.exp(-math.clamp(e.dy, -120, 120) * 0.002), cx, cy)
-							end
-						end
-						return true
-					end,
 				},
 			},
 
@@ -3663,15 +3666,15 @@ local Page = ui.component(function()
 			ui.div { absolute = true, left = 0, right = 0, bottom = Theme.canvas_inset, items = "center", pointer_events = "none",
 				pill({
 					ui.row { items = "center", gap = "$space.1",
-						IconButton { icon = "cursor", label = "Select (V)", tone = "normal", lit = tool:get() == "select", size = "sm", on_click = function() tool:set("select") end },
-						IconButton { icon = "hand-shake", label = "Pan (H)", tone = "normal", lit = tool:get() == "pan", size = "sm", on_click = function() tool:set("pan") end },
+						IconButton { icon = "cursor", label = "Select (V)", tone = "normal", lit = function() return tool:get() == "select" end, size = "sm", on_click = function() tool:set("select") end },
+						IconButton { icon = "hand-shake", label = "Pan (H)", tone = "normal", lit = function() return tool:get() == "pan" end, size = "sm", on_click = function() tool:set("pan") end },
 						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
-						IconButton { icon = "widget", label = "Library (A)", tone = "normal", lit = library_open:get(), size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
+						IconButton { icon = "widget", label = "Library (A)", tone = "normal", lit = function() return library_open:get() end, size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
 						ContextMenu {
 							items = more_menu,
 							open = more_open,
 							label = "More actions",
-							IconButton { icon = "more-horizontal", label = "More actions", tone = if more_open:get() then "normal" else "quiet", size = "sm", on_click = function() more_open:set(not more_open:peek()) end },
+							IconButton { icon = "more-horizontal", label = "More actions", tone = "normal", lit = function() return more_open:get() end, size = "sm", on_click = function() more_open:set(not more_open:peek()) end },
 						},
 					},
 				}),
@@ -3721,7 +3724,7 @@ local Page = ui.component(function()
 
 			-- Library palette: floats above the tool dock, closed by default.
 			ui.show(function() return library_open:get() end,
-				ui.div { absolute = true, left = 0, right = 0, bottom = Theme.canvas_inset + 44, items = "center", pointer_events = "none",
+				ui.div { absolute = true, right = Theme.canvas_inset, bottom = Theme.canvas_inset + 44, pointer_events = "none",
 					drawer({ w = 400, max_h = 440, p = "$space.3", overflow = "auto", pointer_events = "auto" }, {
 						ui.column { w_full = true, gap = "$space.2", component_library_panel() },
 					}),
@@ -3906,9 +3909,7 @@ local Page = ui.component(function()
 			},
 		},
 		Dialog {
-			open = ui.computed(function()
-				return inspector_open:get() and (ui_settings:peek() or {}).inspector_view == "modal"
-			end),
+			open = inspector_modal,
 			title = "Inspector",
 			confirm = { label = "Close", on_click = function() inspector_open:set(false) end },
 			ui.show(function() return active_metablock:get() ~= "" end, metablock_editor()),
