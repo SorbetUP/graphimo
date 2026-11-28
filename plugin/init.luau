@@ -2223,6 +2223,9 @@ local Page = ui.component(function()
 		elseif (key == "h" or (key == "2" and not e.shift)) and not command then
 			tool:set("pan")
 			return true
+		elseif (key == "b" or (key == "3" and not e.shift)) and not command then
+			tool:set("add")
+			return true
 		elseif key == "a" and not command then
 			library_open:set(not library_open:peek())
 			return true
@@ -2287,6 +2290,21 @@ local Page = ui.component(function()
 				end
 				if not origins[cell.id] then origins[cell.id] = { x = pos.x, y = pos.y } end
 				drag = { kind = "node", x = x, y = y, origins = origins, before_positions = clone_positions(ps) }
+				return
+			end
+		end
+		-- Add-block tool: a click on empty canvas asks for a block in the library.
+		if tool:peek() == "add" and not (e.shift == true) then
+			local hit_something = false
+			for _, cell in current_cells do
+				local pos = ps[cell.id] or { x = 0, y = 0 }
+				local height = Canvas.height(cell)
+				if x >= pos.x and x <= pos.x + Canvas.width and y >= pos.y and y <= pos.y + height then hit_something = true; break end
+			end
+			if not hit_something then
+				tool:set("select")
+				library_open:set(true)
+				notice:set("Pick a block in the library, then click the canvas to place it")
 				return
 			end
 		end
@@ -3668,6 +3686,7 @@ local Page = ui.component(function()
 					ui.row { items = "center", gap = "$space.1",
 						IconButton { icon = "cursor", label = "Select (V)", tone = "normal", lit = function() return tool:get() == "select" end, size = "sm", on_click = function() tool:set("select") end },
 						IconButton { icon = "hand-shake", label = "Pan (H)", tone = "normal", lit = function() return tool:get() == "pan" end, size = "sm", on_click = function() tool:set("pan") end },
+						IconButton { icon = "square", label = "Add block (B)", tone = "normal", lit = function() return tool:get() == "add" end, size = "sm", on_click = function() tool:set("add") end },
 						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
 						IconButton { icon = "widget", label = "Library (A)", tone = "normal", lit = function() return library_open:get() end, size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
 						ContextMenu {
@@ -3722,13 +3741,11 @@ local Page = ui.component(function()
 				}
 			),
 
-			-- Library palette: floats above the tool dock, closed by default.
+			-- Library: a panel docked to the right edge (Excalidraw-style), closed by default.
 			ui.show(function() return library_open:get() end,
-				ui.div { absolute = true, right = Theme.canvas_inset, bottom = Theme.canvas_inset + 44, pointer_events = "none",
-					drawer({ w = 400, max_h = 440, p = "$space.3", overflow = "auto", pointer_events = "auto" }, {
-						ui.column { w_full = true, gap = "$space.2", component_library_panel() },
-					}),
-				}
+				drawer({ absolute = true, right = 0, top = 0, bottom = 0, w = 340, p = "$space.3", overflow = "auto", pointer_events = "auto" }, {
+					ui.column { w_full = true, h_full = true, gap = "$space.2", component_library_panel() },
+				})
 			),
 
 			-- Inspector, floating presentation (default): a popover next to the selected node.
