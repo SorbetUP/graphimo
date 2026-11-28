@@ -303,6 +303,13 @@ local Page = ui.component(function()
 	local controls = ui.use_state({})
 	local metablocks = ui.use_state({})
 	local addon_dialects = ui.use_state({})
+
+	-- "stdlib.shell" -> "Shell", "pytorch.model" -> "Model"
+	local function dialect_short_label(dialect_id)
+		local short = tostring(dialect_id):match("[^%.]+$") or tostring(dialect_id)
+		if short == "" then return tostring(dialect_id) end
+		return string.upper(string.sub(short, 1, 1)) .. string.sub(short, 2)
+	end
 	local active_metablock = ui.use_state("")
 	local active_metablock_scope = ui.use_state("root")
 	local metablock_projection = ui.use_state(nil)
@@ -636,7 +643,7 @@ local Page = ui.component(function()
 						for _, cap in caps do if cap == "metablock" then has_metablock = true end end
 						if has_metablock then
 							for _, dialect_id in addon.dialects or {} do
-								table.insert(dialects, { dialect_id = dialect_id, label = addon.id .. " / " .. dialect_id })
+								table.insert(dialects, { dialect_id = dialect_id, label = tostring(addon.id) .. " · " .. dialect_short_label(dialect_id) })
 							end
 						end
 					end
