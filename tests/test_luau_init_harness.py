@@ -68,6 +68,30 @@ def _generate_harness() -> None:
         )
 
 
+# ds variant values that have crashed the real host before: Button tones are
+# primary|secondary|ghost|accent|danger, IconButton tones are
+# normal|quiet|bar|danger (there is no IconButton "secondary").
+BUTTON_TONES = {"primary", "secondary", "ghost", "accent", "danger"}
+ICON_BUTTON_TONES = {"normal", "quiet", "bar", "danger"}
+
+
+def test_plugin_uses_only_valid_ds_button_tones() -> None:
+    for path in sorted((ROOT / "plugin").glob("*.luau")):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if "IconButton" in line:
+                for tone in BUTTON_TONES - ICON_BUTTON_TONES:
+                    assert f'"{tone}"' not in line, (
+                        f"{path.name}:{lineno}: IconButton has no tone {tone!r} "
+                        f"(valid: {sorted(ICON_BUTTON_TONES)}) — this crashes the page build"
+                    )
+            elif "Button {" in line or "Button{" in line:
+                for tone in ICON_BUTTON_TONES - BUTTON_TONES:
+                    assert f'"{tone}"' not in line, (
+                        f"{path.name}:{lineno}: Button has no tone {tone!r} "
+                        f"(valid: {sorted(BUTTON_TONES)})"
+                    )
+
+
 def test_luau_init_harness_builds_page_and_survives_handlers() -> None:
     luau = shutil.which("luau")
     if luau is None:

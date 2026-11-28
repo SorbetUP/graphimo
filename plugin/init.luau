@@ -3623,10 +3623,10 @@ local Page = ui.component(function()
 			ui.div { absolute = true, left = 0, right = 0, top = Theme.canvas_inset, items = "center", pointer_events = "none",
 				pill({
 					ui.row { items = "center", gap = "$space.1",
-						IconButton { icon = "cursor", label = "Select", tone = if tool:get() == "select" then "secondary" else "quiet", size = "sm", on_click = function() tool:set("select") end },
-						IconButton { icon = "hand-shake", label = "Pan", tone = if tool:get() == "pan" then "secondary" else "quiet", size = "sm", on_click = function() tool:set("pan") end },
+						IconButton { icon = "cursor", label = "Select", tone = if tool:get() == "select" then "normal" else "quiet", size = "sm", on_click = function() tool:set("select") end },
+						IconButton { icon = "hand-shake", label = "Pan", tone = if tool:get() == "pan" then "normal" else "quiet", size = "sm", on_click = function() tool:set("pan") end },
 						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
-						IconButton { icon = "widget", label = "Library", tone = if library_open:get() then "secondary" else "quiet", size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
+						IconButton { icon = "widget", label = "Library", tone = if library_open:get() then "normal" else "quiet", size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
 						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
 						IconButton { icon = "arrow-left", label = "Undo", tone = "quiet", size = "sm", disabled = function()
 							if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_busy or history.stale or history.undo_depth == 0 end
@@ -3644,7 +3644,7 @@ local Page = ui.component(function()
 							items = more_menu,
 							open = more_open,
 							label = "More actions",
-							IconButton { icon = "more-horizontal", label = "More actions", tone = if more_open:get() then "secondary" else "quiet", size = "sm", on_click = function() more_open:set(not more_open:peek()) end },
+							IconButton { icon = "more-horizontal", label = "More actions", tone = if more_open:get() then "normal" else "quiet", size = "sm", on_click = function() more_open:set(not more_open:peek()) end },
 						},
 					},
 				}),
