@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "graphimo-stdlib"
+version = "0.1.0"
+description = "Standard-library MetaBlock addons for Graphimo (shell, SSH, HTTP)"
+requires-python = ">=3.11"
+dependencies = [
+    "graphimo>=0.1.0,<0.2",
+]
+
+[project.entry-points."graphimo.metablocks"]
+"stdlib.shell" = "graphimo_stdlib.registration:shell_registration"
+"remote.ssh" = "graphimo_stdlib.registration:ssh_registration"
+"stdlib.http" = "graphimo_stdlib.registration:http_registration"
+
+[tool.setuptools]
+packages = ["graphimo_stdlib"]

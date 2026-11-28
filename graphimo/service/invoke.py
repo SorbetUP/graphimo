@@ -40,7 +40,10 @@ def dispatch(request: dict[str, Any]) -> Any:
     if operation == "execute":
         action = request.get("action")
         args = request.get("args", {})
-        if not isinstance(action, str) or not isinstance(args, dict):
+        # Luau JSON encoders serialise an empty table as []; accept it as {}.
+        if isinstance(args, list) and len(args) == 0:
+            args = {}
+        if not isinstance(action, str) or not action or not isinstance(args, dict):
             raise ValueError("execute requires a non-empty action and object args")
         return project.execute(action, args)
     if operation == "batch":
@@ -48,7 +51,13 @@ def dispatch(request: dict[str, Any]) -> Any:
         continue_on_error = request.get("continue_on_error", False)
         if not isinstance(operations, list) or type(continue_on_error) is not bool:
             raise ValueError("batch requires operations and a boolean continue_on_error")
-        return project.batch(operations, continue_on_error=continue_on_error)
+        # Luau JSON encoders serialise empty tables as []; accept them as {}.
+        normalized = []
+        for op in operations:
+            if isinstance(op, dict) and isinstance(op.get("args"), list) and len(op["args"]) == 0:
+                op = {**op, "args": {}}
+            normalized.append(op)
+        return project.batch(normalized, continue_on_error=continue_on_error)
     cursor = request.get("cursor")
     limit = request.get("limit", 128)
     wait_ms = request.get("wait_ms", 750)

@@ -405,6 +405,46 @@ def test_stdio_adapter_invokes_the_same_application_api(tmp_path: Path) -> None:
         service.close()
 
 
+def test_stdio_adapter_accepts_empty_luau_tables_as_object_args(tmp_path: Path) -> None:
+    # Luau JSON encoders serialise an empty table as []; the adapter must
+    # treat it as {} so actions like notebook.inspect with no args work.
+    project_path = tmp_path / "notebook.py"
+    project_path.write_text("# service adapter fixture\n", encoding="utf-8")
+    state_home = tmp_path / "state"
+    manifest_path = state_home / "graphimo" / "service.json"
+    service = GraphimoService(manifest_path=manifest_path).start()
+    try:
+        root = Path(__file__).resolve().parents[1]
+        environment = os.environ.copy()
+        environment["XDG_STATE_HOME"] = str(state_home)
+        environment["PYTHONPATH"] = os.pathsep.join(
+            [str(root), str(root / "core"), environment.get("PYTHONPATH", "")]
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "graphimo.service.invoke"],
+            input=json.dumps(
+                {
+                    "path": str(project_path),
+                    "operation": "execute",
+                    "action": "scope.current",
+                    "args": [],
+                }
+            ),
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=5,
+        )
+        assert result.returncode == 0, result.stderr
+        response = json.loads(result.stdout)
+        assert response["ok"] is True
+        assert response["result"]["scope"]["kind"] == "project"
+    finally:
+        service.close()
+
+
 def test_service_batch_writes_then_validates_a_reusable_component(tmp_path: Path) -> None:
     project_path = tmp_path / "research.py"
     project_path.write_text("# service component fixture\n", encoding="utf-8")

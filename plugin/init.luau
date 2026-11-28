@@ -663,7 +663,7 @@ local Page = ui.component(function()
 				apply_layout({})
 			end
 		end, function(err)
-			if (snapshot:peek().notebook.path or "") == "" then
+			if (active_notebook:peek().path or snapshot:peek().notebook.path or "") == "" then
 				notice:set("Open or create a notebook to begin")
 				log("Inspect marimo graph failed: " .. tostring(err), "error")
 			else
@@ -1230,7 +1230,7 @@ local Page = ui.component(function()
 		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 		if path == "" then notice:set("Open a local notebook before creating a MetaBlock"); return end
 		if type(dialect_id) ~= "string" or dialect_id == "" then
-			notice:set("No MetaBlock addon is installed (addon.list reports no 'metablock' capability)")
+			notice:set("No MetaBlock addon installed yet — addons appear here once available")
 			return
 		end
 		output_counter:set(output_counter:peek() + 1)
@@ -3274,14 +3274,14 @@ local Page = ui.component(function()
 					return Button {
 						"Create " .. dialect.label,
 						tone = "secondary", size = "sm", w_full = true,
-						disabled = function() return (snapshot:get().notebook.path or "") == "" end,
+						disabled = function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" end,
 						on_click = function() create_metablock(dialect.dialect_id, dialect.label) end,
 					}
 				end),
 				Button {
 					"Import MetaBlock state",
 					tone = "secondary", size = "sm", w_full = true,
-					disabled = function() return (snapshot:get().notebook.path or "") == "" end,
+					disabled = function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" end,
 					on_click = import_metablock_state,
 				},
 				ui.show(function() return #metablocks:get() == 0 end, Text { "No saved MetaBlocks yet", style = "caption", tone = "secondary" }),
@@ -3314,7 +3314,7 @@ local Page = ui.component(function()
 						"Add block · " .. block.name,
 						tone = "secondary", size = "sm", w_full = true,
 						Icon { name = "file-code", size = 13 },
-						disabled = function() return (snapshot:get().notebook.path or "") == "" end,
+						disabled = function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" end,
 						on_click = function() insert_block_file(block) end,
 					}
 				end),
@@ -3336,7 +3336,7 @@ local Page = ui.component(function()
 			return ui.column { w_full = true, gap = "$space.2",
 				ui.row { w_full = true, items = "center", gap = "$space.1",
 					Text { "Artifacts & runs", style = "label", grow = 1 },
-					IconButton { icon = "refresh", label = "Refresh artifacts", tone = "quiet", size = "sm", disabled = function() return (snapshot:get().notebook.path or "") == "" end, on_click = refresh_artifacts },
+					IconButton { icon = "refresh", label = "Refresh artifacts", tone = "quiet", size = "sm", disabled = function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" end, on_click = refresh_artifacts },
 				},
 				ui.show(function() return #artifacts_filtered:get() == 0 and #runs_filtered:get() == 0 end, EmptyState {
 					icon = "file-code", size = "sm",
@@ -3426,13 +3426,13 @@ local Page = ui.component(function()
 		ui.row { w_full = true, h = Theme.topbar_h, shrink = 0, px = "$space.4", items = "center", gap = "$space.3",
 			IconButton { icon = if library_open:get() then "collapse-arrows" else "expand-arrows", label = if library_open:get() then "Hide library" else "Show library", tone = "quiet", size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
 			Text { function()
-				local notebook_path = snapshot:get().notebook.path or ""
+				local notebook_path = active_notebook:peek().path or snapshot:get().notebook.path or ""
 				return if notebook_path ~= "" then Theme.basename(notebook_path) else "No notebook open"
 			end, style = "label", tone = "secondary", truncate = true, selectable = true, grow = 1, min_w = 0 },
-			ui.presence(function() return (snapshot:get().notebook.path or "") ~= "" end, function(connected)
+			ui.presence(function() return (active_notebook:peek().path or "") ~= "" end, function(_connected)
 				return ui.row { items = "center", gap = "$space.1", shrink = 0,
-					ui.div { w = 8, h = 8, rounded = "$radius.md", bg = if connected then "$success" else "$text.tertiary" },
-					Text { if connected then "Kernel connected" else "No notebook", style = "caption", tone = "secondary", selectable = true },
+					ui.div { w = 8, h = 8, rounded = "$radius.md", bg = if session_id:get() ~= "" then "$success" else "$warning" },
+					Text { if session_id:get() ~= "" then "Kernel connected" else "Connecting…", style = "caption", tone = "secondary", selectable = true },
 				}
 			end),
 			ui.div { w = 1, h = 18, bg = "$border", shrink = 0 },
@@ -3546,7 +3546,7 @@ local Page = ui.component(function()
 						}),
 					},
 					-- Empty state: a workspace starter, not a debug hint.
-					ui.show(function() return (snapshot:get().notebook.path or "") == "" and active_metablock:get() == "" end,
+					ui.show(function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" and active_metablock:get() == "" end,
 						ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, items = "center", justify = "center", pointer_events = "none",
 							ui.div { pointer_events = "auto", max_w = 560, p = "$space.4", rounded = "$radius.lg", bg = "$zeron.secondary.bg",
 								ui.column { w_full = true, items = "center", gap = "$space.3",
@@ -3566,7 +3566,7 @@ local Page = ui.component(function()
 												function() return tostring(block.name or "Template") end,
 												tone = "secondary", size = "sm", w_full = true,
 												on_click = function()
-													if (snapshot:peek().notebook.path or "") == "" then
+													if (active_notebook:peek().path or snapshot:peek().notebook.path or "") == "" then
 														notice:set("Create or open a notebook first")
 														return
 													end
