@@ -26,6 +26,18 @@ local Theme = require("./theme")
 local active_notebook = zeron.store("active-notebook-v1", { url = "", session_id = "", path = "", log_path = "" })
 local saved_logs = zeron.store("logs-v1", {})
 local saved_problems = zeron.store("problems-v1", {})
+-- Canvas-first UI preferences: drawers closed by default, no auto-opened
+-- inspector, no permanent zoom/status chrome. Persisted across sessions.
+local ui_settings = zeron.store("ui-settings-v1", {
+	inspector = "never", -- "never" | "always" (explicit double-click/Enter always opens)
+	quick_actions = "selection", -- "selection" | "never"
+	grid = true,
+	scroll_pan = true,
+	pinch_zoom = true,
+	space_pan = true,
+	fit_on_open = false,
+	library_open = false,
+})
 
 local function config_for(args)
 	local saved = active_notebook:get()
@@ -336,7 +348,7 @@ local Page = ui.component(function()
 	-- Right rail: "inspect" (contextual) or "logs"; the rail itself appears
 	-- when a block is selected, a MetaBlock is open, or the Logs tab is active.
 	local rail_tab = ui.use_state("inspect")
-	local library_open = ui.use_state(true)
+	local library_open = ui.use_state((ui_settings:peek() or {}).library_open == true)
 	-- Left rail: which library category is shown (Theme.categories).
 	local library_category = ui.use_state("nodes")
 	local library_query = ui.use_state("")
@@ -358,7 +370,7 @@ local Page = ui.component(function()
 	local zoom = ui.use_state(0.85)
 	local pan_x = ui.use_state(24)
 	local pan_y = ui.use_state(24)
-	local grid = ui.use_state(true)
+	local grid = ui.use_state((ui_settings:peek() or {}).grid ~= false)
 	local output_counter = ui.use_state(1)
 	local notice = ui.use_state("")
 	local show_technical = ui.use_state(false)
@@ -366,6 +378,38 @@ local Page = ui.component(function()
 	local literal_value = ui.use_state("")
 	local canvas = ui.ref()
 	local canvas_keyboard = ui.ref()
+	local inspector_open = ui.use_state(false)
+	local settings_open = ui.use_state(false)
+	local more_open = ui.use_state(false)
+	local tool = ui.use_state("select")
+	local space_held = ui.use_state(false)
+	local zoom_toast = ui.use_state("")
+	local fitted_once = ui.use_state(false)
+
+	local function update_setting(key, value)
+		local next = table.clone(ui_settings:peek() or {})
+		next[key] = value
+		ui_settings:set(next)
+	end
+
+	-- The inspector opens only on explicit intent (double-click, Enter, menu);
+	-- "always" additionally opens it on plain selection.
+	local function open_inspector()
+		if active_metablock:peek() ~= "" or selected:peek() ~= "" then
+			rail_tab:set("inspect")
+			inspector_open:set(true)
+		end
+	end
+
+	-- Toasts fade out on their own; technical detail stays in Logs.
+	ui.effect(function()
+		local n = notice:get()
+		if n ~= "" then ui.after(4200, function() if notice:peek() == n then notice:set("") end end) end
+	end)
+	ui.effect(function()
+		local z = zoom_toast:get()
+		if z ~= "" then ui.after(900, function() if zoom_toast:peek() == z then zoom_toast:set("") end end) end
+	end)
 	local drag = nil
 	local undo_stack, redo_stack = {}, {}
 	local history_busy = false
@@ -477,7 +521,7 @@ local Page = ui.component(function()
 		return positioned
 	end
 
-	local refresh_graph
+	local refresh_graph, fit
 	local refresh_metablock
 	local poll_service_events
 	local refresh_scheduled = ui.use_state(false)
@@ -556,6 +600,10 @@ local Page = ui.component(function()
 				if show_technical:peek() or cell_role(cell) ~= "library" then table.insert(ids, cell.id) end
 			end
 			visible_cell_ids:set(ids)
+			if not fitted_once:peek() then
+				fitted_once:set(true)
+				if (ui_settings:peek() or {}).fit_on_open == true and fit ~= nil then fit() end
+			end
 			if value.notebook.session_id then session_id:set(value.notebook.session_id) end
 			if not service_polling:peek() and poll_service_events ~= nil then
 				service_polling:set(true)
@@ -776,6 +824,7 @@ local Page = ui.component(function()
 		generated_source_open:set(false)
 		selected:set("")
 		selected_many:set({})
+		inspector_open:set(true)
 		refresh_metablock()
 	end
 
@@ -796,6 +845,7 @@ local Page = ui.component(function()
 		selected:set("")
 		selected_many:set({})
 		snapshot:set(notebook_snapshot:peek())
+		rail_tab:set("inspect")
 		refresh_graph()
 	end
 
@@ -1397,6 +1447,7 @@ local Page = ui.component(function()
 		active_metablock_scope:set("root")
 		metablock_projection:set(nil)
 		service_event_cursor:set("0")
+		fitted_once:set(false)
 		notice:set("Starting marimo for " .. path .. "…")
 		log("Opening notebook " .. path)
 		observe("Start marimo", function()
@@ -1416,8 +1467,9 @@ local Page = ui.component(function()
 			if started.session_id and started.session_id ~= "" then
 				refresh_graph()
 			else
-				zeron.open_url(started.url)
-				log("Opened marimo editor; waiting for its live notebook session")
+				-- The marimo editor stays hidden: the canvas is the surface.
+				-- "Open marimo editor" in the toolbar's more menu opens it on demand.
+				log("Waiting for the marimo kernel session (editor stays hidden)")
 				wait_for_notebook(path, started.url, 0)
 			end
 			if on_started then on_started() end
@@ -1644,6 +1696,11 @@ local Page = ui.component(function()
 		return tostring(status), "neutral"
 	end
 
+	local delete_selected
+	local run_selected
+	local add_selected_component
+	local open_selected
+
 	local function card(id)
 		local function cell() return Canvas.node(snapshot:get().cells or {}, id) end
 		local function port_rows(value)
@@ -1694,6 +1751,15 @@ local Page = ui.component(function()
 							local label, tone = status_of(cell())
 							return Badge { label, tone = tone, dot = true, size = "sm", shape = "pill" }
 						end),
+							-- Level-2 selection: a small local toolbar on the card itself.
+							ui.presence(function() return selected_many:get()[id] == true and (ui_settings:peek() or {}).quick_actions ~= "never" end, function()
+								return ui.row { items = "center", gap = "$space.1", shrink = 0, pointer_events = "auto",
+									IconButton { icon = "action-play", label = "Run", tone = "quiet", size = "sm", disabled = function() return active_metablock:peek() ~= "" end, on_click = function() run_selected() end },
+									IconButton { icon = "eye", label = "Inspect", tone = "quiet", size = "sm", on_click = function() open_inspector() end },
+									IconButton { icon = "file-code", label = "Open code", tone = "quiet", size = "sm", disabled = function() return active_metablock:peek() ~= "" end, on_click = function() open_selected() end },
+									IconButton { icon = "trash-bin-minimalistic", label = "Delete", tone = "quiet", size = "sm", on_click = function() delete_selected() end },
+								}
+							end),
 					},
 				},
 				-- Port rows: one 22-unit row per port, dots are drawn on the
@@ -1756,9 +1822,10 @@ local Page = ui.component(function()
 		pan_x:set(x - (x - pan_x:peek()) * next_zoom / old)
 		pan_y:set(y - (y - pan_y:peek()) * next_zoom / old)
 		zoom:set(next_zoom)
+		zoom_toast:set(tostring(math.floor(next_zoom * 100 + 0.5)) .. "%")
 	end
 
-	local function fit()
+	fit = function()
 		local ids = visible_cell_ids:peek()
 		if #ids == 0 then zoom:set(0.85); pan_x:set(24); pan_y:set(24); return end
 		local ps = positions:peek()
@@ -1776,10 +1843,12 @@ local Page = ui.component(function()
 		local scale = math.min((w - 64) / math.max(1, right - left), (h - 64) / math.max(1, bottom - top), 1.3)
 		scale = math.clamp(scale, 0.35, 1.3)
 		zoom:set(scale); pan_x:set((w - (right - left) * scale) / 2 - left * scale); pan_y:set((h - (bottom - top) * scale) / 2 - top * scale)
+		zoom_toast:set(tostring(math.floor(scale * 100 + 0.5)) .. "%")
 	end
 
 	local function select_cell(id, additive)
 		rail_tab:set("inspect")
+		if (ui_settings:peek() or {}).inspector == "always" then inspector_open:set(true) end
 		if additive then
 			local many = table.clone(selected_many:peek())
 			many[id] = if many[id] then nil else true
@@ -1985,10 +2054,6 @@ local Page = ui.component(function()
 		return true
 	end
 
-	local delete_selected
-	local run_selected
-	local add_selected_component
-	local open_selected
 	local function move_history_for_active_scope(action, label)
 		local metablock_id = active_metablock:peek()
 		if metablock_id == "" then return false end
@@ -2126,6 +2191,24 @@ local Page = ui.component(function()
 		elseif key == "arrowright" then nudge_selected(if e.shift then 1 else 10, 0); return true
 		elseif key == "arrowup" then nudge_selected(0, if e.shift then -1 else -10); return true
 		elseif key == "arrowdown" then nudge_selected(0, if e.shift then 1 else 10); return true
+		elseif key == "enter" then
+			open_inspector()
+			return true
+		elseif e.shift and key == "1" then
+			fit()
+			return true
+		elseif e.shift and key == "2" then
+			zoom_at(1, (canvas.width or 0) / 2, (canvas.height or 0) / 2)
+			return true
+		elseif command and (key == "+" or key == "=") then
+			zoom_at(zoom:peek() * 1.15, (canvas.width or 0) / 2, (canvas.height or 0) / 2)
+			return true
+		elseif command and key == "-" then
+			zoom_at(zoom:peek() / 1.15, (canvas.width or 0) / 2, (canvas.height or 0) / 2)
+			return true
+		elseif key == " " or key == "space" then
+			if (ui_settings:peek() or {}).space_pan ~= false then space_held:set(true) end
+			return true
 		elseif key == "+" or key == "=" then
 			zoom_at(zoom:peek() * 1.15, (canvas.width or 0) / 2, (canvas.height or 0) / 2)
 			return true
@@ -2147,7 +2230,7 @@ local Page = ui.component(function()
 		local keyboard_target = canvas_keyboard:peek()
 		if keyboard_target then keyboard_target:focus() end
 		-- Middle-button drag always pans (space-free navigation).
-		if e.button == 1 then
+		if e.button == 1 or tool:peek() == "pan" or (space_held:peek() and (ui_settings:peek() or {}).space_pan ~= false) then
 			drag = { kind = "pan", x = e.local_x or 0, y = e.local_y or 0, px = pan_x:peek(), py = pan_y:peek() }
 			return
 		end
@@ -2177,6 +2260,7 @@ local Page = ui.component(function()
 			local height = Canvas.height(cell)
 			if x >= pos.x and x <= pos.x + Canvas.width and y >= pos.y and y <= pos.y + height then
 				select_cell(cell.id, e.shift == true)
+				if e.clicks == 2 then open_inspector() end
 				local origins = {}
 				for _, moving_id in selected_ids() do
 					local origin = ps[moving_id]
@@ -3374,6 +3458,7 @@ local Page = ui.component(function()
 				SectionTitle { "Library" },
 				ui.div { grow = 1 },
 				IconButton { icon = "refresh", label = "Refresh library", tone = "quiet", size = "sm", disabled = function() return session_id:get() == "" end, on_click = refresh_graph },
+				IconButton { icon = "close-thin", label = "Close library", tone = "quiet", size = "sm", on_click = function() library_open:set(false) end },
 			},
 			SearchField { value = library_query, placeholder = "Search the library", name = "Search the library", size = "sm", quiet = true, w_full = true },
 			category_tabs(),
@@ -3428,195 +3513,256 @@ local Page = ui.component(function()
 
 
 
+	local function drawer(props, children)
+		local style = Glass.style(props, "island")
+		for _, child in children do table.insert(style, child) end
+		return ui.div(style)
+	end
+
+	local function more_menu()
+		local items = {}
+		local nb = active_notebook:peek().path or snapshot:peek().notebook.path or ""
+		table.insert(items, { label = if nb ~= "" then Theme.basename(nb) else "No notebook open", disabled = true })
+		table.insert(items, { separator = true })
+		table.insert(items, { label = "Inspect selection", icon = "eye", shortcut = "enter", disabled = if selected:peek() == "" and active_metablock:peek() == "" then "nothing selected" else nil, on_select = function() open_inspector() end })
+		table.insert(items, { label = "Logs", icon = "terminal", on_select = function() rail_tab:set("logs"); inspector_open:set(true) end })
+		table.insert(items, { label = "Settings", icon = "settings", on_select = function() settings_open:set(true) end })
+		table.insert(items, { separator = true })
+		table.insert(items, { label = "Fit content", shortcut = "shift+1", on_select = function() fit() end })
+		table.insert(items, { label = "Zoom 100%", shortcut = "shift+2", on_select = function() zoom_at(1, (canvas.width or 0) / 2, (canvas.height or 0) / 2) end })
+		table.insert(items, { label = if grid:peek() then "Hide grid" else "Show grid", icon = "grip-horizontal", on_select = function() grid:set(not grid:peek()) end })
+		if url:peek() ~= "" then
+			table.insert(items, { separator = true })
+			table.insert(items, { label = "Open marimo editor", icon = "arrow-up-right", on_select = function() zeron.open_url(url:peek()) end })
+		end
+		return items
+	end
+
+	local function settings_row(label, key, options)
+		return ui.column { w_full = true, gap = "$space.1",
+			Text { label, style = "label", tone = "secondary" },
+			ui.row { w_full = true, gap = "$space.1", wrap = true,
+				ui.each(options, function(opt)
+					return Button {
+						opt[2],
+						tone = function() return if (ui_settings:peek() or {})[key] == opt[1] then "primary" else "ghost" end,
+						size = "sm",
+						on_click = function() update_setting(key, opt[1]) end,
+					}
+				end),
+			},
+		}
+	end
+
+	local function settings_toggle(label, key, sync)
+		return Button {
+			function() return label .. ": " .. (if (ui_settings:peek() or {})[key] == true then "on" else "off") end,
+			tone = "secondary", size = "sm", w_full = true,
+			on_click = function()
+				local next = (ui_settings:peek() or {})[key] ~= true
+				update_setting(key, next)
+				if sync then sync(next) end
+			end,
+		}
+	end
+
 	return ui.column { w_full = true, h_full = true, min_h = 0, gap = 0,
-		-- Top bar: identity left, notebook state + two actions right.
-		ui.row { w_full = true, h = Theme.topbar_h, shrink = 0, px = "$space.4", items = "center", gap = "$space.3",
-			IconButton { icon = if library_open:get() then "collapse-arrows" else "expand-arrows", label = if library_open:get() then "Hide library" else "Show library", tone = "quiet", size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
-			Text { function()
-				local notebook_path = active_notebook:peek().path or snapshot:get().notebook.path or ""
-				return if notebook_path ~= "" then Theme.basename(notebook_path) else "No notebook open"
-			end, style = "label", tone = "secondary", truncate = true, selectable = true, grow = 1, min_w = 0 },
-			ui.presence(function() return (active_notebook:peek().path or "") ~= "" end, function(_connected)
-				return ui.row { items = "center", gap = "$space.1", shrink = 0,
-					ui.div { w = 8, h = 8, rounded = "$radius.md", bg = if session_id:get() ~= "" then "$success" else "$warning" },
-					Text { if session_id:get() ~= "" then "Kernel connected" else "Connecting…", style = "caption", tone = "secondary", selectable = true },
-				}
-			end),
-			ui.div { w = 1, h = 18, bg = "$border", shrink = 0 },
-			IconButton { icon = "refresh", label = "Refresh", tone = "quiet", size = "sm", disabled = function() return session_id:get() == "" end, on_click = refresh_graph },
-			Button { tone = "secondary", size = "sm", on_click = choose_notebook, Icon { name = "folder", size = 14 }, "Open notebook" },
-			Button { size = "sm", on_click = create_notebook, Icon { name = "document-add", size = 14 }, "New notebook" },
-		},
-		ui.div { w_full = true, h = 1, shrink = 0, bg = "$border" },
-		ui.row { grow = 1, min_h = 0, w_full = true, gap = 0,
-			-- Left rail: the library, one category at a time.
-			ui.show(function() return library_open:get() end, ui.column { w = Theme.library_w, h_full = true, shrink = 0, p = "$space.3", bg = "$zeron.secondary.bg", component_library_panel() }),
-			ui.show(function() return not library_open:get() end, ui.column { w = 44, h_full = true, shrink = 0, p = "$space.2", bg = "$zeron.secondary.bg", items = "center", IconButton { icon = "expand-arrows", label = "Show library", tone = "quiet", size = "sm", on_click = function() library_open:set(true) end } }),
-			ui.div { w = 1, h_full = true, bg = "$border", shrink = 0 },
-			-- Center: the canvas is the product surface.
-			ui.column { grow = 1, min_w = 0, min_h = 0, p = "$space.3", gap = "$space.2",
-				ui.div { ref = canvas, grow = 1, min_h = 0, w_full = true, relative = true, rounded = "$radius.lg", overflow = "hidden",
-					ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function(c, w, h)
-						Canvas.draw_grid(c, w, h, zoom:get(), pan_x:get(), pan_y:get(), grid:get())
-					end, pointer_events = "none" },
-					ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function(c)
-						Canvas.draw_edges(c, visible_positioned_cells(), snapshot:get().edges or {}, zoom:get(), pan_x:get(), pan_y:get(), selected:get())
-						Canvas.draw_ports(c, visible_positioned_cells(), zoom:get(), pan_x:get(), pan_y:get())
-					end, pointer_events = "none" },
-					ContextMenu {
-						items = canvas_menu,
-						label = "Graphimo canvas actions",
-						absolute = true, left = 0, top = 0, right = 0, bottom = 0,
-						ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function() end,
-							ref = canvas_keyboard,
-							focusable = true,
-							on_key = on_canvas_key,
-							on_mount = function(el)
-								el:focus()
-								ui.after(150, function()
-									if url:peek() ~= "" and session_id:peek() ~= "" then refresh_sessions()
-									else notice:set("Open or create a notebook to begin") end
-								end)
-							end,
-							on_press = on_press, on_pointer_move = on_move, on_release = on_release,
-							on_wheel = function(e)
-								local cx = e.local_x or (canvas.width or 0) / 2
-								local cy = e.local_y or (canvas.height or 0) / 2
-								if e.dx and e.dx ~= 0 then pan_x:set(pan_x:peek() + e.dx) end
-								if e.shift and e.dy and e.dy ~= 0 then pan_x:set(pan_x:peek() - e.dy) end
-								if e.dy ~= 0 and not (e.shift and e.dy ~= 0) then
-									zoom_at(zoom:peek() * math.exp(-math.clamp(e.dy, -120, 120) * 0.002), cx, cy)
-								end
-								return true
-							end,
+		-- The canvas is the page; every other surface floats above it on demand.
+		ui.div { ref = canvas, grow = 1, min_h = 0, w_full = true, relative = true, overflow = "hidden",
+			ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function(c, w, h)
+				Canvas.draw_grid(c, w, h, zoom:get(), pan_x:get(), pan_y:get(), grid:get())
+			end, pointer_events = "none" },
+			ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function(c)
+				Canvas.draw_edges(c, visible_positioned_cells(), snapshot:get().edges or {}, zoom:get(), pan_x:get(), pan_y:get(), selected:get())
+				Canvas.draw_ports(c, visible_positioned_cells(), zoom:get(), pan_x:get(), pan_y:get())
+			end, pointer_events = "none" },
+			ContextMenu {
+				items = canvas_menu,
+				label = "Graphimo canvas actions",
+				absolute = true, left = 0, top = 0, right = 0, bottom = 0,
+				ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function() end,
+					ref = canvas_keyboard,
+					focusable = true,
+					on_key = on_canvas_key,
+					on_key_up = function(key)
+						local k = string.lower(tostring(key))
+						if k == " " or k == "space" then space_held:set(false) end
+					end,
+					on_mount = function(el)
+						el:focus()
+						ui.after(150, function()
+							if url:peek() ~= "" and session_id:peek() ~= "" then refresh_sessions() end
+						end)
+					end,
+					on_press = on_press, on_pointer_move = on_move, on_release = on_release,
+					on_wheel = function(e)
+						local cfg = ui_settings:peek() or {}
+						local cx = e.local_x or (canvas.width or 0) / 2
+						local cy = e.local_y or (canvas.height or 0) / 2
+						if e.dx and e.dx ~= 0 and cfg.scroll_pan ~= false then pan_x:set(pan_x:peek() + e.dx) end
+						if e.shift and e.dy and e.dy ~= 0 and cfg.scroll_pan ~= false then pan_x:set(pan_x:peek() - e.dy) end
+						if e.dy ~= 0 and not (e.shift and e.dy ~= 0) then
+							if (e.cmd == true or e.ctrl == true) and cfg.pinch_zoom ~= false then
+								zoom_at(zoom:peek() * math.exp(-math.clamp(e.dy, -120, 120) * 0.002), cx, cy)
+							elseif cfg.scroll_pan ~= false then
+								pan_y:set(pan_y:peek() - e.dy)
+							else
+								zoom_at(zoom:peek() * math.exp(-math.clamp(e.dy, -120, 120) * 0.002), cx, cy)
+							end
+						end
+						return true
+					end,
+				},
+			},
+
+			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, pointer_events = "none",
+				ui.each(visible_cell_ids, card, { key = function(id) return id end, w_full = true, h_full = true, relative = true }),
+			},
+
+			-- Floating main toolbar (top center): tools, library, history, notebook, more.
+			ui.div { absolute = true, left = 0, right = 0, top = Theme.canvas_inset, items = "center", pointer_events = "none",
+				pill({
+					ui.row { items = "center", gap = "$space.1",
+						IconButton { icon = "cursor", label = "Select", tone = if tool:get() == "select" then "secondary" else "quiet", size = "sm", on_click = function() tool:set("select") end },
+						IconButton { icon = "hand-shake", label = "Pan", tone = if tool:get() == "pan" then "secondary" else "quiet", size = "sm", on_click = function() tool:set("pan") end },
+						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
+						IconButton { icon = "widget", label = "Library", tone = if library_open:get() then "secondary" else "quiet", size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
+						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
+						IconButton { icon = "arrow-left", label = "Undo", tone = "quiet", size = "sm", disabled = function()
+							if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_busy or history.stale or history.undo_depth == 0 end
+							return #undo_stack == 0 or history_busy
+						end, on_click = undo_canvas },
+						IconButton { icon = "arrow-right", label = "Redo", tone = "quiet", size = "sm", disabled = function()
+							if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_busy or history.stale or history.redo_depth == 0 end
+							return #redo_stack == 0 or history_busy
+						end, on_click = redo_canvas },
+						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
+						IconButton { icon = "folder", label = "Open notebook", tone = "quiet", size = "sm", on_click = choose_notebook },
+						IconButton { icon = "document-add", label = "New notebook", tone = "quiet", size = "sm", on_click = create_notebook },
+						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
+						ContextMenu {
+							items = more_menu,
+							open = more_open,
+							label = "More actions",
+							IconButton { icon = "more-horizontal", label = "More actions", tone = if more_open:get() then "secondary" else "quiet", size = "sm", on_click = function() more_open:set(not more_open:peek()) end },
 						},
 					},
-
-					ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, pointer_events = "none",
-						ui.each(visible_cell_ids, card, { key = function(id) return id end, w_full = true, h_full = true, relative = true }),
-					},
-					-- Floating selection toolbar (top-left).
-					ui.div { absolute = true, left = Theme.canvas_inset, top = Theme.canvas_inset, pointer_events = "none",
-						pill({
-							ui.row { items = "center", gap = "$space.1",
-								Button { "Run", size = "sm", disabled = function() return selected:get() == "" or active_metablock:get() ~= "" end, on_click = run_selected },
-									IconButton { icon = "file-code", label = "Open code", tone = "quiet", size = "sm", disabled = function() return selected:get() == "" or active_metablock:get() ~= "" end, on_click = open_selected },
-									IconButton { icon = "trash-bin-minimalistic", label = "Delete", tone = "quiet", size = "sm", disabled = function() return selected:get() == "" end, on_click = delete_selected },
-									ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
-									IconButton { icon = "arrow-left", label = "Undo", tone = "quiet", size = "sm", disabled = function()
-										if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_busy or history.stale or history.undo_depth == 0 end
-										return #undo_stack == 0 or history_busy
-									end, on_click = undo_canvas },
-									IconButton { icon = "arrow-right", label = "Redo", tone = "quiet", size = "sm", disabled = function()
-										if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_busy or history.stale or history.redo_depth == 0 end
-										return #redo_stack == 0 or history_busy
-									end, on_click = redo_canvas },
-							},
-						}),
-					},
-					-- Breadcrumbs when inside a Group Block or MetaBlock.
-					ui.show(function() return #group_scope_stack:get() > 0 or active_metablock:get() ~= "" end,
-						ui.div { absolute = true, left = 0, right = 0, top = Theme.canvas_inset, items = "center", pointer_events = "none",
-							pill({
-								ui.row { items = "center", gap = "$space.1",
-									Button { "Project", tone = "ghost", size = "sm", on_click = function()
-										if active_metablock:peek() ~= "" then leave_metablock() end
-										leave_to_group_depth(0)
-									end },
-									ui.each(group_scope_stack, function(item, index)
-										return Button {
-											function() return tostring(item.name or item.container_id or "Group") end,
-											tone = if index == #group_scope_stack:get() then "secondary" else "ghost",
-											size = "sm",
-											on_click = function() leave_to_group_depth(index) end,
-										}
-									end),
-									ui.show(function() return active_metablock:get() ~= "" end, Text { function()
-										local view = metablock_projection:get()
-										return "› " .. tostring(view and view.name or "MetaBlock")
-									end, style = "caption", tone = "secondary" }),
-								},
-							}),
-						}
-					),
-					-- Zoom / fit / grid controls (bottom-left).
-					ui.div { absolute = true, left = Theme.canvas_inset, bottom = Theme.canvas_inset, pointer_events = "none",
-						pill({
-							ui.row { items = "center", gap = "$space.1",
-								IconButton { icon = "minus", label = "Zoom out", tone = "quiet", size = "sm", on_click = function() zoom_at(zoom:peek() / 1.15, (canvas.width or 0) / 2, (canvas.height or 0) / 2) end },
-								Text { function() return tostring(math.floor(zoom:get() * 100 + 0.5)) .. "%" end, style = "caption", tone = "secondary", shrink = 0 },
-								IconButton { icon = "plus", label = "Zoom in", tone = "quiet", size = "sm", on_click = function() zoom_at(zoom:peek() * 1.15, (canvas.width or 0) / 2, (canvas.height or 0) / 2) end },
-								ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
-								IconButton { icon = "expand-arrows", label = "Fit to view", tone = "quiet", size = "sm", on_click = fit },
-								IconButton { icon = if grid:get() then "grip-horizontal" else "close-thin", label = if grid:get() then "Hide grid" else "Show grid", tone = "quiet", size = "sm", on_click = function() grid:set(not grid:peek()) end },
-							},
-						}),
-					},
-					-- Empty state: a workspace starter, not a debug hint.
-					ui.show(function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" and active_metablock:get() == "" end,
-						ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, items = "center", justify = "center", pointer_events = "none",
-							ui.div { pointer_events = "auto", max_w = 560, p = "$space.4", rounded = "$radius.lg", bg = "$zeron.secondary.bg",
-								ui.column { w_full = true, items = "center", gap = "$space.3",
-									ui.div { w = 52, h = 52, rounded = "$radius.lg", bg = "$background", items = "center", justify = "center",
-										ui.svg { code = Logo.svg, w = 30, h = 30, tint = "currentColor", color = "$accent" }
-									},
-									Text { "Start a Graphimo workspace", style = "heading", selectable = true },
-									Text { "Open a marimo notebook or create a new one — Graphimo draws it live as a canvas of blocks you can wire and run.", style = "body", tone = "secondary", wrap = true, selectable = true },
-									ui.row { items = "center", gap = "$space.2",
-										Button { on_click = choose_notebook, Icon { name = "folder", size = 14 }, "Open notebook" },
-										Button { tone = "secondary", on_click = create_notebook, Icon { name = "document-add", size = 14 }, "New notebook" },
-									},
-									Text { "or start from a template", style = "caption", tone = "tertiary" },
-									ui.column { w_full = true, gap = "$space.1",
-										ui.each(Presets.blocks, function(block)
-											return Button {
-												function() return tostring(block.name or "Template") end,
-												tone = "secondary", size = "sm", w_full = true,
-												on_click = function()
-													if (active_notebook:peek().path or snapshot:peek().notebook.path or "") == "" then
-														notice:set("Create or open a notebook first")
-														return
-													end
-													insert_block_file(block)
-												end,
-											}
-										end),
-									},
-								},
-							},
-						}
-					),
-				},
-				ui.row { w_full = true, shrink = 0, items = "center", gap = "$space.2",
-					Text { function() return notice:get() end, style = "caption", tone = "secondary", grow = 1, wrap = true, selectable = true },
-					ui.show(function() return armed_place:peek() ~= nil end, Text { "Click the canvas to place the block · Esc cancels", style = "caption", tone = "secondary" }),
-				},
-			},
-			ui.div { w = 1, h_full = true, bg = "$border", shrink = 0 },
-			-- Right rail: always visible — Inspect shows the selection (or an empty state), Logs the events.
-			ui.column { w = Theme.inspector_w, h_full = true, shrink = 0, p = "$space.3", gap = "$space.2", bg = "$zeron.secondary.bg",
-				ui.row { w_full = true, items = "center", gap = "$space.1",
-					ui.each(Theme.rail_tabs, function(tab)
-						return Button {
-							function() return tab.label end,
-							tone = function() return if rail_tab:get() == tab.id then "primary" else "ghost" end,
-							size = "sm",
-							on_click = function() rail_tab:set(tab.id) end,
-						}
-					end),
-				},
-				ui.show(function() return rail_tab:get() == "inspect" end, ui.column { w_full = true, grow = 1, min_h = 0, overflow = "auto", gap = "$space.3",
-					ui.show(function() return active_metablock:get() ~= "" end, metablock_editor()),
-					ui.show(function() return active_metablock:get() == "" and selected:get() ~= "" end, inspector_panel()),
-					ui.show(function() return active_metablock:get() == "" and selected:get() == "" end, EmptyState {
-						icon = "bot", size = "sm",
-						title = "Nothing selected",
-						body = "Click a block on the canvas to inspect, wire and run it.",
-					}),
 				}),
-			ui.show(function() return rail_tab:get() == "logs" end, logs_panel()),
 			},
+
+			-- Breadcrumbs when inside a Group Block or MetaBlock (top-left).
+			ui.show(function() return #group_scope_stack:get() > 0 or active_metablock:get() ~= "" end,
+				ui.div { absolute = true, left = Theme.canvas_inset, top = Theme.canvas_inset, pointer_events = "none",
+					pill({
+						ui.row { items = "center", gap = "$space.1",
+							Button { "Project", tone = "ghost", size = "sm", on_click = function()
+								if active_metablock:peek() ~= "" then leave_metablock() end
+								leave_to_group_depth(0)
+							end },
+							ui.each(group_scope_stack, function(item, index)
+								return Button {
+									function() return tostring(item.name or item.container_id or "Group") end,
+									tone = if index == #group_scope_stack:get() then "secondary" else "ghost",
+									size = "sm",
+									on_click = function() leave_to_group_depth(index) end,
+								}
+							end),
+							ui.show(function() return active_metablock:get() ~= "" end, Text { function()
+								local view = metablock_projection:get()
+								return "› " .. tostring(view and view.name or "MetaBlock")
+							end, style = "caption", tone = "secondary" }),
+						},
+					}),
+				}
+			),
+
+			-- Library drawer (left), closed by default.
+			ui.show(function() return library_open:get() end,
+				drawer({ absolute = true, left = 0, top = 0, bottom = 0, w = Theme.library_w, p = "$space.3", overflow = "auto" }, {
+					ui.column { w_full = true, h_full = true, gap = "$space.2", component_library_panel() },
+				})
+			),
+
+			-- Inspector / Logs drawer (right), opened only on explicit intent.
+			ui.show(function() return inspector_open:get() end,
+				drawer({ absolute = true, right = 0, top = 0, bottom = 0, w = Theme.inspector_w, p = "$space.3", overflow = "auto" }, {
+					ui.column { w_full = true, h_full = true, gap = "$space.2",
+						ui.row { w_full = true, items = "center", gap = "$space.1",
+							ui.each(Theme.rail_tabs, function(tab)
+								return Button {
+									function() return tab.label end,
+									tone = function() return if rail_tab:get() == tab.id then "primary" else "ghost" end,
+									size = "sm",
+									on_click = function() rail_tab:set(tab.id) end,
+								}
+							end),
+							ui.div { grow = 1 },
+							IconButton { icon = "close-thin", label = "Close panel", tone = "quiet", size = "sm", on_click = function() inspector_open:set(false) end },
+						},
+						ui.show(function() return rail_tab:get() == "inspect" end, ui.column { w_full = true, grow = 1, min_h = 0, overflow = "auto", gap = "$space.3",
+							ui.show(function() return active_metablock:get() ~= "" end, metablock_editor()),
+							ui.show(function() return active_metablock:get() == "" and selected:get() ~= "" end, inspector_panel()),
+							ui.show(function() return active_metablock:get() == "" and selected:get() == "" end, EmptyState {
+								icon = "bot", size = "sm",
+								title = "Nothing selected",
+								body = "Click a block on the canvas to select it; double-click or press Enter to inspect it.",
+							}),
+						}),
+						ui.show(function() return rail_tab:get() == "logs" end, logs_panel()),
+					},
+				})
+			),
+
+			-- Empty state: two actions + templates, nothing else.
+			ui.show(function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" and active_metablock:get() == "" end,
+				ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, items = "center", justify = "center", pointer_events = "none",
+					ui.div { pointer_events = "auto", max_w = 380, p = "$space.4", rounded = "$radius.lg", bg = "$zeron.secondary.bg",
+						ui.column { w_full = true, items = "center", gap = "$space.3",
+							ui.row { items = "center", gap = "$space.2",
+								Button { on_click = choose_notebook, Icon { name = "folder", size = 14 }, "Open notebook" },
+								Button { tone = "secondary", on_click = create_notebook, Icon { name = "document-add", size = 14 }, "New notebook" },
+							},
+							Text { "or start from a template", style = "caption", tone = "tertiary" },
+							ui.column { w_full = true, gap = "$space.1",
+								ui.each(Presets.blocks, function(block)
+									return Button {
+										function() return tostring(block.name or "Template") end,
+										tone = "secondary", size = "sm", w_full = true,
+										on_click = function()
+											if (active_notebook:peek().path or snapshot:peek().notebook.path or "") == "" then
+												notice:set("Create or open a notebook first")
+												return
+											end
+											insert_block_file(block)
+										end,
+									}
+								end),
+							},
+						},
+					},
+				}
+			),
+
+			-- Transient toasts: notice / placement hint (bottom center), zoom level (bottom right).
+			ui.show(function() return notice:get() ~= "" or armed_place:peek() ~= nil end,
+				ui.div { absolute = true, left = 0, right = 0, bottom = Theme.canvas_inset, items = "center", pointer_events = "none",
+					pill({
+						Text { function()
+							local n = notice:get()
+							return if n ~= "" then n else "Click the canvas to place the block · Esc cancels"
+						end, style = "caption", tone = "secondary", selectable = true },
+					}),
+				}
+			),
+			ui.show(function() return zoom_toast:get() ~= "" end,
+				ui.div { absolute = true, right = Theme.canvas_inset, bottom = Theme.canvas_inset, pointer_events = "none",
+					pill({
+						Text { function() return zoom_toast:get() end, style = "caption", tone = "secondary", selectable = true },
+					}),
+				}
+			),
 		},
+
 
 		Dialog {
 			open = group_dialog,
@@ -3662,6 +3808,22 @@ local Page = ui.component(function()
 					return table.concat(details, " · ")
 				end,
 				style = "caption", tone = "secondary", wrap = true,
+			},
+		},
+		Dialog {
+			open = settings_open,
+			title = "Settings",
+			body = "Interface and navigation preferences — applied immediately and saved.",
+			confirm = { label = "Done", on_click = function() settings_open:set(false) end },
+			ui.column { w_full = true, gap = "$space.3",
+				settings_row("Open inspector on selection", "inspector", { { "never", "Never" }, { "always", "Always" } }),
+				settings_row("Node quick actions", "quick_actions", { { "selection", "On selection" }, { "never", "Never" } }),
+				settings_toggle("Show grid", "grid", function(v) grid:set(v) end),
+				settings_toggle("Scroll to pan", "scroll_pan", nil),
+				settings_toggle("Pinch / Cmd + wheel to zoom", "pinch_zoom", nil),
+				settings_toggle("Space + drag to pan", "space_pan", nil),
+				settings_toggle("Fit content when opening a notebook", "fit_on_open", nil),
+				settings_toggle("Library open by default", "library_open", function(v) library_open:set(v) end),
 			},
 		},
 	}

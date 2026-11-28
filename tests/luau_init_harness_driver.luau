@@ -92,7 +92,7 @@ local function collect_buttons(tree)
 	walk(tree, function(node)
 		local props = node.props or {}
 		if type(props.on_click) == "function" then
-			table.insert(buttons, { label = tostring(props[1] or ""), fn = props.on_click, kind = node.__kind or "?" })
+			table.insert(buttons, { label = tostring(props[1] or props.label or ""), fn = props.on_click, kind = node.__kind or "?" })
 		end
 	end)
 	return buttons
@@ -159,7 +159,7 @@ guard("open notebook flow", function()
 	walk(tree, function(node)
 		local props = node.props or {}
 		if type(props.on_click) == "function" and node.__kind == "button" then
-			local label = tostring(props[1] or "")
+			local label = tostring(props[1] or props.label or "")
 			if string.find(label, "Open notebook", 1, true) then props.on_click() end
 		end
 	end)
@@ -171,6 +171,11 @@ drain_after(200)
 -- same tree. Presets must be active before its Insert/Add block buttons are
 -- collected.
 local tree = page.build({})
+guard("page.build (populated) library toggle", function()
+	for _, button in collect_buttons(tree) do
+		if button.label == "Library" then guard("library toggle on_click", button.fn) end
+	end
+end)
 guard("page.build (populated) presets tab", function()
 	for _, button in collect_buttons(tree) do
 		if button.label == "Presets" then guard("tab presets on_click", button.fn) end
@@ -218,6 +223,7 @@ if on_key_handler then
 		{ key = "delete" }, { key = "backspace" }, { key = "escape" }, { key = "r" }, { key = "o" },
 		{ key = "arrowleft" }, { key = "arrowright", shift = true }, { key = "arrowup" }, { key = "arrowdown" },
 		{ key = "+" }, { key = "-" }, { key = "0", cmd = true }, { key = "enter" },
+		{ key = "1", shift = true }, { key = "2", shift = true }, { key = "+", cmd = true }, { key = "-", cmd = true }, { key = " " },
 	}
 	for _, k in keys do
 		guard("on_key " .. k.key, function() on_key_handler(fake_event(k)) end)
