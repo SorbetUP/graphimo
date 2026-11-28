@@ -92,6 +92,32 @@ def test_plugin_uses_only_valid_ds_button_tones() -> None:
                     )
 
 
+# The host ships its icon set in the app bundle; an unknown icon name renders
+# as nothing and can collapse the IconButton hit area (clicks then fall
+# through to whatever is underneath). Validate every literal against the ds.
+DS_ICON_SVGS = Path(
+    "/Applications/Zeron.app/Contents/Resources/ui/ds/icon_svgs.luau"
+)
+
+
+def test_plugin_uses_only_valid_ds_icon_names() -> None:
+    if not DS_ICON_SVGS.exists():
+        pytest.skip("the Zeron app bundle is required to list ds icon names")
+    known = set(re.findall(r'\["([^"]+)"\]\s*=', DS_ICON_SVGS.read_text(encoding="utf-8")))
+    assert known, "no icon names parsed from the ds bundle"
+    for path in sorted((ROOT / "plugin").glob("*.luau")):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            # Only icon props passed to ds components; plain data tables (e.g.
+            # Theme.categories) reference Logo.roles keys, not ds icons.
+            if not re.search(r"\b(IconButton|EmptyState|Icon)\b", line):
+                continue
+            for name in re.findall(r'icon\s*=\s*"([^"]+)"', line):
+                assert name in known, (
+                    f"{path.name}:{lineno}: unknown ds icon {name!r} — the button "
+                    f"renders no glyph and its hit area can collapse"
+                )
+
+
 def test_luau_init_harness_builds_page_and_survives_handlers() -> None:
     luau = shutil.which("luau")
     if luau is None:

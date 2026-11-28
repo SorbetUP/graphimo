@@ -2225,6 +2225,8 @@ local Page = ui.component(function()
 			return true
 		elseif (key == "b" or (key == "3" and not e.shift)) and not command then
 			tool:set("add")
+			library_open:set(true)
+			notice:set("Pick a block in the library, then click the canvas to place it")
 			return true
 		elseif key == "a" and not command then
 			library_open:set(not library_open:peek())
@@ -2320,6 +2322,7 @@ local Page = ui.component(function()
 			end
 			if item and callable then
 				armed_place:set(nil)
+				tool:set("select")
 				add_selected_component(item, callable, { x = x, y = y })
 				return
 			end
@@ -3686,7 +3689,11 @@ local Page = ui.component(function()
 					ui.row { items = "center", gap = "$space.1",
 						IconButton { icon = "cursor", label = "Select (V)", tone = "normal", lit = function() return tool:get() == "select" end, size = "sm", on_click = function() tool:set("select") end },
 						IconButton { icon = "hand-shake", label = "Pan (H)", tone = "normal", lit = function() return tool:get() == "pan" end, size = "sm", on_click = function() tool:set("pan") end },
-						IconButton { icon = "square", label = "Add block (B)", tone = "normal", lit = function() return tool:get() == "add" end, size = "sm", on_click = function() tool:set("add") end },
+						IconButton { icon = "plus", label = "Add block (B)", tone = "normal", lit = function() return tool:get() == "add" end, size = "sm", on_click = function()
+							tool:set("add")
+							library_open:set(true)
+							notice:set("Pick a block in the library, then click the canvas to place it")
+						end },
 						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
 						IconButton { icon = "widget", label = "Library (A)", tone = "normal", lit = function() return library_open:get() end, size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
 						ContextMenu {
