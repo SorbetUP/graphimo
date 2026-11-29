@@ -192,33 +192,30 @@ def test_card_geometry_scales_with_zoom() -> None:
 
 
 def test_card_quick_actions_stay_compact_and_delete_remains_available() -> None:
-    """Delete stays directly visible while secondary actions use one menu.
+    """Run, Open code and Delete stay directly visible on selected cards.
 
-    At smaller zooms, the card toolbar is hidden; Delete remains available
+    At smaller zooms, the card toolbar is hidden; all actions remain available
     through the existing block context menu.
     """
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
     card_start = init.index("local function card(id)")
     card_end = init.index("-- Port rows:", card_start)
     header = init[card_start:card_end]
-    assert 'icon = "more-horizontal", label = "Block actions"' in header
     assert 'zoom:get() >= 0.85' in header, "native toolbar should only show when header can contain it"
     assert 'IconButton { icon = "trash-bin-minimalistic", label = "Delete"' in header, (
         "Delete must stay directly visible inside the selected card's header"
     )
-    assert '{ label = "Run", icon = "action-play"' in header
-    assert '{ label = "Open code", icon = "file-code"' in header
-    assert '{ label = "Delete", icon = "trash-bin-minimalistic"' not in header, (
-        "the menu should hold secondary actions; Delete is the visible header action"
-    )
+    assert 'IconButton { icon = "action-play", label = "Run"' in header
+    assert 'IconButton { icon = "file-code", label = "Open code"' in header
+    assert 'more-horizontal", label = "Block actions"' not in header
 
     # Installed DS tokens: sm buttons are 22pt; card/header scale with zoom.
-    # At the 85% visibility threshold, the visible 22pt Delete button and
-    # 22pt menu trigger fit beside the logo and paddings without a third action.
+    # At the 85% visibility threshold, the three visible 22pt actions fit beside
+    # the logo and paddings.
     zoom = 0.85
     card_width = 260 * zoom
     header_height = 64 * zoom
-    required_width = 3 + 2 * 12 + 28 + 3 * 8 + 2 * 22 + 4
+    required_width = 3 + 2 * 12 + 28 + 3 * 8 + 3 * 22 + 2 * 4
     required_height = 2 * 12 + 22
     assert card_width >= required_width, "visible controls must fit inside the card width"
     assert header_height >= required_height, "visible controls must fit inside the header height"

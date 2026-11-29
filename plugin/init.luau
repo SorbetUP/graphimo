@@ -1962,7 +1962,6 @@ local Page = ui.component(function()
 	local add_selected_component
 
 	local function card(id)
-		local card_actions_open = ui.use_state(false)
 		local function cell() return Canvas.node(snapshot:get().cells or {}, id) end
 		local function port_rows(value)
 			local inputs = if type(value) == "table" then Canvas.input_ports(value) else {}
@@ -2014,22 +2013,13 @@ local Page = ui.component(function()
 							local label, tone = status_of(cell())
 							return Badge { label, tone = tone, dot = true, size = "sm", shape = "pill" }
 						end)),
-						-- Keep Delete visible at the card edge; the secondary actions share
-						-- one menu so the header has room at its minimum usable zoom.
+						-- Keep the three frequent actions directly available on the selected
+						-- card; at the minimum toolbar zoom they still fit in the header.
 						ui.show(function()
 							return selected_many:get()[id] == true and (ui_settings:get() or {}).quick_actions ~= "never" and zoom:get() >= 0.85
 						end, ui.row { items = "center", gap = "$space.1", shrink = 0, pointer_events = "auto",
-							ContextMenu {
-								items = function()
-									return {
-										{ label = "Run", icon = "action-play", disabled = if active_metablock:peek() ~= "" then "available in project scope" else nil, on_select = function() run_selected() end },
-										{ label = "Open code", icon = "file-code", disabled = if active_metablock:peek() ~= "" then "available in project scope" else nil, on_select = function() open_code_panel() end },
-									}
-								end,
-								open = card_actions_open,
-								label = "Block actions",
-								IconButton { icon = "more-horizontal", label = "Block actions", tone = "quiet", size = "sm", on_click = function() card_actions_open:set(not card_actions_open:peek()) end },
-							},
+							IconButton { icon = "action-play", label = "Run", tone = "quiet", size = "sm", disabled = function() return active_metablock:get() ~= "" end, on_click = function() run_selected() end },
+							IconButton { icon = "file-code", label = "Open code", tone = "quiet", size = "sm", disabled = function() return active_metablock:get() ~= "" end, on_click = function() open_code_panel() end },
 							IconButton { icon = "trash-bin-minimalistic", label = "Delete", tone = "quiet", size = "sm", on_click = function() delete_selected() end },
 						}),
 					},
