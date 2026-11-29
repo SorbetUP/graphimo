@@ -121,9 +121,19 @@ do
 	check("right press records pending only", st.right ~= nil and not has_effect(fx1, "context_menu") and st.drag == nil)
 	Interaction.move(st, { button = 2, local_x = 51, local_y = 50 }, {})
 	check("tiny right move stays pending", st.drag == nil and st.right ~= nil)
-	local _, fx2 = Interaction.release(st, { button = 2 })
+	local _, fx2 = Interaction.release(st, { button = 2, x = 150, y = 250, local_x = 50, local_y = 50 })
 	check("exactly one menu on release", has_effect(fx2, "context_menu"))
+	local menu = effect_of(fx2, "context_menu")
+	check("menu effect carries pointer coordinates", menu ~= nil and menu.x == 150 and menu.y == 250 and menu.local_x == 50 and menu.local_y == 50)
 	check("right click never pans", st.drag == nil)
+end
+
+-- Keyboard menu invocation uses the same explicit, self-contained effect.
+do
+	local st = Interaction.new()
+	local _, effects = Interaction.context_menu(st, { x = 310, y = 420, local_x = 20, local_y = 30 })
+	local menu = effect_of(effects, "context_menu")
+	check("keyboard context menu carries anchor coordinates", menu ~= nil and menu.x == 310 and menu.y == 420 and menu.local_x == 20 and menu.local_y == 30)
 end
 
 -- 8b. Right drag past threshold = pan immediately (first delta applied), no menu on release.

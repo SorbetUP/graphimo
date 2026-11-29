@@ -23,7 +23,7 @@ local REQUIRED_CTX = {
 	"canvas_keyboard", "wire_cursor", "select_cell", "selected_ids", "clone_positions",
 	"interactive_cells", "open_inspector", "components", "add_selected_component",
 	"push_history", "save_positions", "apply_metablock_intent", "refresh_graph",
-	"observe", "Service", "zeron", "zoom_at",
+	"observe", "Service", "zeron", "zoom_at", "show_context_menu",
 }
 
 function Host.attach(ctx)
@@ -215,7 +215,9 @@ function Host.attach(ctx)
 				ctx.wire_cursor:set(nil)
 				wire_connect(e.x, e.y, e.from)
 			elseif e.type == "context_menu" then
-				-- rendered by the ds ContextMenu; emitted once, on release only
+				ctx.show_context_menu({
+					x = e.x, y = e.y, local_x = e.local_x, local_y = e.local_y,
+				})
 			end
 		end
 	end
@@ -245,7 +247,10 @@ function Host.attach(ctx)
 
 	local function on_release(e)
 		local x, y = Canvas.point(e, ctx.zoom:peek(), ctx.pan_x:peek(), ctx.pan_y:peek())
-		local _, effects = Interaction.release(ix, { button = e.button, local_x = e.local_x or 0, local_y = e.local_y or 0, wx = x, wy = y })
+		local _, effects = Interaction.release(ix, {
+			button = e.button, x = e.x, y = e.y,
+			local_x = e.local_x or 0, local_y = e.local_y or 0, wx = x, wy = y,
+		})
 		dispatch(effects)
 		if ix.drag == nil then ctx.wire_cursor:set(nil) end
 	end
@@ -293,6 +298,9 @@ function Host.attach(ctx)
 		space = function(down)
 			Interaction.space(ix, down)
 			sync()
+		end,
+		open_context_menu = function(point)
+			dispatch(select(2, Interaction.context_menu(ix, point)))
 		end,
 		on_press = on_press,
 		on_move = on_move,

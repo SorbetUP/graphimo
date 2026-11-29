@@ -266,7 +266,7 @@ function Interaction.move(st: State, e, opts)
 	return st, {}
 end
 
--- RELEASE. e: { button, local_x, local_y, wx, wy }
+-- RELEASE. e: { button, x, y, local_x, local_y, wx, wy }
 function Interaction.release(st: State, e)
 	-- A release from a button that does not own the gesture changes nothing —
 	-- check ownership BEFORE clearing anything.
@@ -278,9 +278,16 @@ function Interaction.release(st: State, e)
 			return st, {} -- the right button is still held; keep the pending gesture
 		end
 		st.right = nil
-		-- Plain right click: exactly one menu signal, never a pan. The ds
-		-- ContextMenu renders it; the effect is for observability/tests.
-		return st, fx({ type = "context_menu" })
+		-- Plain right click: exactly one menu request, never a pan. Carry both
+		-- window and canvas coordinates so the host can open the menu at the
+		-- pointer and build entries for the canvas target.
+		return st, fx({
+			type = "context_menu",
+			x = e.x or 0,
+			y = e.y or 0,
+			local_x = e.local_x or 0,
+			local_y = e.local_y or 0,
+		})
 	end
 	local d = st.drag
 	if not d then return st, {} end
@@ -309,6 +316,18 @@ function Interaction.release(st: State, e)
 		return st, fx({ type = "end_wire", x = e.wx or 0, y = e.wy or 0, from = { cell_id = d.cell_id, port = d.port, variable = d.variable, output_index = d.output_index } })
 	end
 	return st, {} -- pan: nothing to finalize
+end
+
+-- Explicit keyboard invocation (Menu key / Shift+F10) follows the same
+-- effect path as a right-click release, without fabricating a pointer gesture.
+function Interaction.context_menu(st: State, e)
+	return st, fx({
+		type = "context_menu",
+		x = e.x or 0,
+		y = e.y or 0,
+		local_x = e.local_x or 0,
+		local_y = e.local_y or 0,
+	})
 end
 
 -- WHEEL, normalized: exactly one gesture per event; with both scroll-pan and

@@ -26,7 +26,7 @@ end
 local ui_stub = { use_state = function(v) return state(v) end }
 
 local function make_ctx()
-	local calls = { added = {}, notices = {}, selected = {}, histories = {}, saves = 0, library = state(false), category = state("nodes") }
+	local calls = { added = {}, notices = {}, selected = {}, histories = {}, menus = {}, saves = 0, library = state(false), category = state("nodes") }
 	local cells = {
 		{ id = "c1", source = "x = 1", refs = { "y" }, defs = { "x" } },
 	}
@@ -73,6 +73,7 @@ local function make_ctx()
 		Service = { execute = function(_z, _p, action, args) return { action = action, args = args, source = "new_source" } end },
 		zeron = {},
 		zoom_at = function(z, _x, _y) ctx.zoom:set(z) end,
+		show_context_menu = function(point) table.insert(calls.menus, point) end,
 	}
 	ctx.select_cell = function(id, additive)
 		table.insert(calls.selected, { id = id, additive = additive })
@@ -145,14 +146,23 @@ end
 do
 	local ctx = make_ctx()
 	local host = Host.attach(ctx)
+	host.open_context_menu({ x = 310, y = 420, local_x = 20, local_y = 30 })
+	check("explicit menu request reaches renderer", #ctx._calls.menus == 1 and ctx._calls.menus[1].x == 310 and ctx._calls.menus[1].y == 420)
+	check("keyboard menu request is not a gesture", host.ix.drag == nil and host.ix.right == nil)
+	ctx._calls.menus = {}
 	host.on_press({ button = 2, local_x = 50, local_y = 50 })
-	host.on_release({ button = 2, local_x = 50, local_y = 50 })
+	check("right press does not open menu", #ctx._calls.menus == 0)
+	host.on_release({ button = 0, x = 150, y = 250, local_x = 50, local_y = 50 })
+	check("wrong-button release leaves right click pending", #ctx._calls.menus == 0 and host.ix.right ~= nil)
+	host.on_release({ button = 2, x = 150, y = 250, local_x = 50, local_y = 50 })
 	check("right click: no pan", ctx.pan_x:peek() == 0 and ctx.pan_y:peek() == 0)
+	check("right release opens menu once at pointer", #ctx._calls.menus == 1 and ctx._calls.menus[1].x == 150 and ctx._calls.menus[1].y == 250 and ctx._calls.menus[1].local_x == 50 and ctx._calls.menus[1].local_y == 50)
 	host.on_press({ button = 2, local_x = 50, local_y = 50 })
 	host.on_move({ button = 2, local_x = 90, local_y = 80 })
 	check("right drag pans immediately", ctx.pan_x:peek() == 40 and ctx.pan_y:peek() == 30, ctx.pan_x:peek() .. "," .. ctx.pan_y:peek())
 	host.on_release({ button = 2, local_x = 90, local_y = 80 })
 	check("right drag release keeps pan", ctx.pan_x:peek() == 40)
+	check("right drag does not open menu", #ctx._calls.menus == 1)
 end
 
 -- 6. Marquee through handlers selects intersecting cell; shift preserves.
@@ -191,4 +201,4 @@ end
 if #failures > 0 then
 	error("INTERACTION HOST TESTS FAILED:\n" .. table.concat(failures, "\n"), 0)
 end
-print("INTERACTION_HOST_OK (8 scenarios)")
+print("INTERACTION_HOST_OK (9 scenarios)")

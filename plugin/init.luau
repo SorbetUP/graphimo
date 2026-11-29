@@ -14,6 +14,7 @@ local Glass = require("@ds/glass")
 local Markdown = require("@ds/markdown")
 local SearchField = require("@ds/search_field")
 local ContextMenu = require("@ds/context_menu")
+local MenuAt = require("@ds/menu_at")
 local Dialog = require("@ds/dialog").Dialog
 local TextField = require("@ds/text_field")
 local Badge = require("@ds/badge").Badge
@@ -2295,6 +2296,19 @@ local Page = ui.component(function()
 		elseif key == "enter" then
 			open_inspector()
 			return true
+		elseif key == "contextmenu" or key == "menu" or (key == "f10" and e.shift == true) then
+			local cell = Canvas.node(snapshot:peek().cells or {}, selected:peek())
+			local local_x, local_y = 0, 0
+			if cell then
+				local p = positions:peek()[cell.id] or { x = 0, y = 0 }
+				local_x = pan_x:peek() + (p.x + Canvas.width / 2) * zoom:peek()
+				local_y = pan_y:peek() + (p.y + Canvas.height(cell) / 2) * zoom:peek()
+			end
+			host.open_context_menu({
+				x = (canvas.x or 0) + local_x, y = (canvas.y or 0) + local_y,
+				local_x = local_x, local_y = local_y,
+			})
+			return true
 		elseif e.shift and key == "1" then
 			fit()
 			return true
@@ -2465,6 +2479,13 @@ local Page = ui.component(function()
 			end })
 		end
 		return items
+	end
+
+	local function show_canvas_menu(at)
+		-- MenuAt.Host is mounted outside the interactive canvas. The reducer
+		-- reaches this only after a right-button release that stayed under the
+		-- drag threshold, so no native ContextMenu can race that decision.
+		return MenuAt.show({ x = at.x, y = at.y, local_x = at.local_x, local_y = at.local_y }, canvas_menu(at))
 	end
 
 	run_selected = function()
@@ -2767,6 +2788,7 @@ local Page = ui.component(function()
 		canvas = canvas, canvas_keyboard = canvas_keyboard, wire_cursor = wire_cursor,
 		select_cell = select_cell, selected_ids = selected_ids, clone_positions = clone_positions,
 		interactive_cells = interactive_cells, open_inspector = open_inspector,
+		show_context_menu = show_canvas_menu,
 		components = components, add_selected_component = add_selected_component,
 		push_history = push_history, save_positions = save_positions,
 		apply_metablock_intent = apply_metablock_intent, refresh_graph = refresh_graph,
@@ -3585,6 +3607,9 @@ local Page = ui.component(function()
 	end
 
 	return ui.column { w_full = true, h_full = true, min_h = 0, gap = 0,
+		-- A zero-size, pointer-transparent host receives menus opened through
+		-- MenuAt.show; the canvas itself has no native context-menu handler.
+		MenuAt.Host {},
 		-- The canvas is the page; every other surface floats above it on demand.
 		ui.div { ref = canvas, grow = 1, min_h = 0, w_full = true, relative = true, overflow = "hidden",
 			ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function(c, w, h)
@@ -3603,9 +3628,7 @@ local Page = ui.component(function()
 					c:stroke(ui.path():move(x0, y0):line(x1, y0):line(x1, y1):line(x0, y1):line(x0, y0), "$accent", 1.5, { join = "round" })
 				end
 			end, pointer_events = "none" },
-			ContextMenu {
-				items = canvas_menu,
-				label = "Graphimo canvas actions",
+			ui.div {
 				absolute = true, left = 0, top = 0, right = 0, bottom = 0, pointer_events = "auto",
 				on_press = host.on_press, on_pointer_move = host.on_move, on_release = host.on_release,
 				on_wheel = host.on_wheel,

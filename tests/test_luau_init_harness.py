@@ -41,6 +41,7 @@ DS_COMPONENTS = [
     "markdown",
     "search_field",
     "context_menu",
+    "menu_at",
     "dialog",
     "text_field",
     "badge",
@@ -57,7 +58,9 @@ def _generate_harness() -> None:
     init_source = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
     # The CLI rejects "@ds/..." aliases; point them at local shim files.
     init_source = re.sub(r'require\("@ds/([^"]+)"\)', r'require("./ds_\1")', init_source)
-    (HARNESS / "init_entry.luau").write_text(UI_PRELUDE + init_source + "\nreturn true\n", encoding="utf-8")
+    (HARNESS / "init_entry.luau").write_text(
+        UI_PRELUDE + init_source + "\nreturn true\n", encoding="utf-8"
+    )
     (HARNESS / "zeron.luau").write_text(
         'return require("../luau_harness_zeron")\n', encoding="utf-8"
     )
@@ -94,12 +97,26 @@ def test_plugin_uses_only_valid_ds_button_tones() -> None:
                     )
 
 
+def test_canvas_context_menu_is_opened_only_by_interaction_host() -> None:
+    source = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    assert 'local MenuAt = require("@ds/menu_at")' in source
+    assert "MenuAt.Host {}," in source
+    assert "show_context_menu = show_canvas_menu" in source
+    assert "MenuAt.show({ x = at.x, y = at.y" in source
+    assert 'key == "contextmenu" or key == "menu"' in source
+    assert "host.open_context_menu({" in source
+    canvas_start = source.index("-- The canvas is the page;")
+    canvas_end = source.index("ui.each(visible_cell_ids, card", canvas_start)
+    canvas_surface = source[canvas_start:canvas_end]
+    assert "on_press = host.on_press" in canvas_surface
+    assert "on_release = host.on_release" in canvas_surface
+    assert "ContextMenu {" not in canvas_surface
+
+
 # The host ships its icon set in the app bundle; an unknown icon name renders
 # as nothing and can collapse the IconButton hit area (clicks then fall
 # through to whatever is underneath). Validate every literal against the ds.
-DS_ICON_SVGS = Path(
-    "/Applications/Zeron.app/Contents/Resources/ui/ds/icon_svgs.luau"
-)
+DS_ICON_SVGS = Path("/Applications/Zeron.app/Contents/Resources/ui/ds/icon_svgs.luau")
 
 
 def test_plugin_uses_only_valid_ds_icon_names() -> None:
@@ -152,7 +169,9 @@ def test_async_responses_have_generation_guards() -> None:
     """Stale async responses (old notebook poll, old refresh) must be dropped."""
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
     assert "mine ~= refresh_generation" in init, "refresh callbacks must check the generation token"
-    assert "generation ~= notebook_generation" in init, "wait_for_notebook must check the notebook generation"
+    assert "generation ~= notebook_generation" in init, (
+        "wait_for_notebook must check the notebook generation"
+    )
 
 
 def test_hit_testing_uses_visible_cells_and_tool_invariants() -> None:
@@ -164,7 +183,9 @@ def test_hit_testing_uses_visible_cells_and_tool_invariants() -> None:
     assert 'if tool ~= "add" then st.armed = nil end' in interaction, (
         "the reducer must enforce tool ~= 'add' => armed == nil"
     )
-    assert "InteractionHost.attach" in init, "init.luau must route events through the interaction host"
+    assert "InteractionHost.attach" in init, (
+        "init.luau must route events through the interaction host"
+    )
     draw_call = re.search(r"Canvas\.draw_edges\(c,[^\n]*", init)
     assert draw_call and "pending" in draw_call.group(0), "draw_edges must receive the pending wire"
 
