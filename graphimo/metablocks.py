@@ -363,7 +363,7 @@ def _validate_layout(value: Any) -> dict[str, dict[str, Any]]:
             raise MetaBlockStateError("Graphimo layout has an invalid element ID")
         if not isinstance(rect, dict) or not {"x", "y"}.issubset(rect):
             raise MetaBlockStateError("Graphimo element layout requires x and y")
-        allowed = {"x", "y", "width", "height", "collapsed", "group"}
+        allowed = {"x", "y", "width", "height", "collapsed", "group", "title"}
         if set(rect) - allowed:
             raise MetaBlockStateError("Graphimo element layout contains unsupported fields")
         normalized: dict[str, Any] = {}
@@ -382,6 +382,10 @@ def _validate_layout(value: Any) -> dict[str, dict[str, Any]]:
             if not isinstance(rect["group"], str):
                 raise MetaBlockStateError("Graphimo layout group metadata must be text")
             normalized["group"] = rect["group"]
+        if "title" in rect:
+            if not isinstance(rect["title"], str) or len(rect["title"]) > 128:
+                raise MetaBlockStateError("Graphimo element title must be text of at most 128 characters")
+            normalized["title"] = rect["title"]
         result[element_id] = normalized
     return result
 

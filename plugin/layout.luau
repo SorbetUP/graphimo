@@ -34,7 +34,7 @@ function Layout.load(zeron, notebook_path, done)
 end
 
 function Layout.save(zeron, notebook_path, cells, done)
-	local allowed = { x = true, y = true, collapsed = true, width = true, height = true, group = true }
+	local allowed = { x = true, y = true, collapsed = true, width = true, height = true, group = true, title = true }
 	local clean = {}
 	for cell_id, state in cells do
 		local entry = {}

@@ -391,10 +391,19 @@ def test_layout_persists_per_scope_and_preserves_other_document_metadata(tmp_pat
         encoding="utf-8",
     )
 
-    host.write_layout("root", {"element_1": {"x": 11, "y": 12, "width": 240, "height": 96}})
+    host.write_layout(
+        "root",
+        {"element_1": {"x": 11, "y": 12, "width": 240, "height": 96, "title": "Training input"}},
+    )
 
     assert host.read_layout("root") == {
-        "element_1": {"x": 11.0, "y": 12.0, "width": 240.0, "height": 96.0}
+        "element_1": {
+            "x": 11.0,
+            "y": 12.0,
+            "width": 240.0,
+            "height": 96.0,
+            "title": "Training input",
+        }
     }
     document = json.loads(host.presentation_path.read_text(encoding="utf-8"))
     assert document["layout"]["nested"]["old"]["width"] == 3
@@ -446,6 +455,7 @@ def test_layout_reads_migrates_and_mirrors_existing_plugin_layouts(tmp_path: Pat
         ("root", {"../outside": {"x": 0, "y": 0, "width": 1, "height": 1}}, "element ID"),
         ("root", {"block": {"x": float("nan"), "y": 0, "width": 1, "height": 1}}, "finite"),
         ("root", {"block": {"x": 0, "y": 0, "width": 0, "height": 1}}, "positive"),
+        ("root", {"block": {"x": 0, "y": 0, "title": "x" * 129}}, "at most 128"),
     ],
 )
 def test_layout_rejects_invalid_scope_and_geometry(

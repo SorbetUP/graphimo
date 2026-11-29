@@ -13,6 +13,8 @@ local BaseBlock = require("./base_block")
 local Library = require("./component_library")
 local MetaBlockProjection = require("./metablock_projection")
 local Presets = require("./presets")
+local AutoSave = require("./auto_save")
+local TitleEditor = require("./title_editor")
 local Text = require("@ds/text")
 local Button = require("@ds/button")
 local Glass = require("@ds/glass")
@@ -31,6 +33,7 @@ local Icon = require("@ds/icon")
 local Logo = require("./logo")
 local Theme = require("./theme")
 local Surface = require("./page_surface")
+local active_code_editor_commands = {}
 
 local active_notebook = zeron.store("active-notebook-v1", { url = "", session_id = "", path = "", log_path = "" })
 local saved_logs = zeron.store("logs-v1", {})
@@ -782,6 +785,7 @@ local Page = ui.component(function()
 						x = if local_cell then local_cell.x else saved_cell.x or (80 + ((index - 1) % 4) * 320),
 						y = if local_cell then local_cell.y else saved_cell.y or (80 + math.floor((index - 1) / 4) * 230),
 						collapsed = if local_cell then local_cell.collapsed else saved_cell.collapsed or false,
+						title = if local_cell and type(local_cell.title) == "string" then local_cell.title else saved_cell.title,
 					}
 				end
 				positions:set(merged)
@@ -918,22 +922,29 @@ local Page = ui.component(function()
 	-- helper at runtime. Forward-declare it so the closure captures the local
 	-- upvalue instead of resolving a nil global.
 	local clone_positions
-	local function save_positions()
+	local function save_positions(done)
 		-- Capture path AND layout now: a fallback must never write data read
 		-- later from another notebook/scope.
 		local path = project_root_path:peek() ~= "" and project_root_path:peek() or snapshot:peek().notebook.path
-		if not path or path == "" or not is_local_url(url:peek()) then return end
+		if not path or path == "" or not is_local_url(url:peek()) then
+			if done then done(false, "Canvas layout is not available for this project") end
+			return
+		end
 		local layout = clone_positions(positions:peek())
 		local active_group = group_scope_stack:peek()[#group_scope_stack:peek()]
 		local scope_id = if active_metablock:peek() ~= "" then MetaBlockProjection.scope_layout_id(active_metablock:peek(), active_metablock_scope:peek()) elseif active_group then active_group.scope_id else "root"
 		observe("Save canvas layout", function()
 			return Service.execute(zeron, path, "layout.set", { scope_id = scope_id, layout = layout })
-		end, function() log("Canvas layout saved through Graphimo Core") end, function(err)
+		end, function()
+			log("Canvas layout saved through Graphimo Core")
+			if done then done(true) end
+		end, function(err)
 			-- No legacy fallback write: a failed save stays a failed save, with a
 			-- visible diagnostic — it must never persist another context's layout.
 			local message = "Layout save failed: " .. tostring(err)
 			log(message, "error")
 			notice:set(message)
+			if done then done(false, err) end
 		end)
 	end
 
@@ -1922,6 +1933,12 @@ local Page = ui.component(function()
 		return if first ~= "" then truncate(first, 30) else "Empty cell"
 	end
 
+	local function displayed_cell_title(value, id)
+		local saved = positions:get()[id]
+		if saved and type(saved.title) == "string" and saved.title ~= "" then return saved.title end
+		return cell_title(value, id)
+	end
+
 	local function cell_subtitle(value)
 		local role = cell_role(value)
 		if role == "node_instance" and type(value.graphimo_instance) == "table" then
@@ -2006,7 +2023,27 @@ local Page = ui.component(function()
 							end),
 						},
 						ui.column { grow = 1, min_w = 0, gap = "$space.1",
-							Text { function() return cell_title(cell(), id) end, style = "body", weight = 600, truncate = true, selectable = true, pointer_events = "auto" },
+							TitleEditor {
+								title = function() return displayed_cell_title(cell(), id) end,
+								on_save = function(title, done)
+									local before_layout = positions:peek()
+									local next_layout = table.clone(before_layout)
+									local next_cell = table.clone(next_layout[id] or {})
+									next_cell.x = next_cell.x or 0
+									next_cell.y = next_cell.y or 0
+									next_cell.title = title
+									next_layout[id] = next_cell
+									positions:set(next_layout)
+									save_positions(function(ok, err)
+										if ok then
+											notice:set("Block title saved")
+										else
+											positions:set(before_layout)
+										end
+										done(ok, err)
+									end)
+								end,
+							},
 							Text { function() return cell_subtitle(cell()) end, style = "caption", tone = "secondary", truncate = true, selectable = true, pointer_events = "auto" },
 						},
 						ui.show(function()
@@ -2038,7 +2075,7 @@ local Page = ui.component(function()
 										local label = Canvas.input_label(value, row.input)
 										return (string.gsub(label, " %((%w+)%)", ""))
 									end,
-									style = "caption", mono = true,
+									style = "mono",
 									tone = function() return if value and row.input and Canvas.input_bound(value, row.input) then "primary" else "tertiary" end,
 									truncate = true, grow = 1,
 								},
@@ -2050,7 +2087,7 @@ local Page = ui.component(function()
 									return hint
 								end, style = "caption", tone = "tertiary", truncate = true },
 							},
-							Text { function() return if row.output then Canvas.output_label(value, row.output) else "" end, style = "caption", mono = true, tone = "secondary", truncate = true },
+							Text { function() return if row.output then Canvas.output_label(value, row.output) else "" end, style = "mono", tone = "secondary", truncate = true },
 						}
 					end, { key = function(row, index) return tostring(row.input or "") .. "|" .. tostring(row.output or "") .. "|" .. tostring(index) end }),
 				-- Output preview / errors at the bottom of the card.
@@ -3645,31 +3682,30 @@ local Page = ui.component(function()
 
 
 	local function code_panel()
-		local function current() return Canvas.node(snapshot:get().cells or {}, code_cell_id:get()) end
 		local editor_commands = {}
 		local function save_code(source)
-			local cell = current()
+			local cell_id = code_cell_id:peek()
+			local cell = Canvas.node(snapshot:peek().cells or {}, cell_id)
 			if not cell then notice:set("Cannot save: this cell is no longer in the notebook"); return end
 			if code_save_busy:peek() then return end
 			local before = code_saved:peek()
 			if source == before then code_dirty:set(false); return end
-			local cell_id = code_cell_id:peek()
 			local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 			code_save_busy:set(true)
 			CodeEditorSave.persist(Service, zeron, path, cell_id, before, source, observe, {
 				on_success = function()
-				code_save_busy:set(false)
-				push_history({ kind = "edit", cell_id = cell_id, before = before, after = source })
-				code_saved:set(source)
-				code_dirty:set(code_buffer:peek() ~= source)
-				code_conflict:set(false)
-				notice:set(if code_dirty:peek() then "Saved. Newer edits are still unsaved." else "Code saved to the notebook")
-				refresh_graph()
+					code_save_busy:set(false)
+					push_history({ kind = "edit", cell_id = cell_id, before = before, after = source })
+					code_saved:set(source)
+					code_dirty:set(code_buffer:peek() ~= source)
+					code_conflict:set(false)
+					notice:set(if code_dirty:peek() then "Saved. Newer edits are still unsaved." else "Code saved to the notebook")
+					refresh_graph()
 				end,
 				on_conflict = function()
-				code_save_busy:set(false)
-				code_saved:set(before)
-				code_dirty:set(code_buffer:peek() ~= before)
+					code_save_busy:set(false)
+					code_saved:set(before)
+					code_dirty:set(code_buffer:peek() ~= before)
 					code_conflict:set(true)
 					ui.after(0, function()
 						code_saved:set(before)
@@ -3689,9 +3725,10 @@ local Page = ui.component(function()
 				end,
 			})
 		end
+		active_code_editor_commands.persist = save_code
 		return ui.column { w_full = true, h_full = true, min_h = 0, gap = "$space.2",
 			ui.row { w_full = true, items = "center", gap = "$space.1",
-				Text { function() return cell_title(current(), code_cell_id:get()) end, style = "label", truncate = true, grow = 1 },
+				Text { function() return cell_title(Canvas.node(snapshot:get().cells or {}, code_cell_id:get()), code_cell_id:get()) end, style = "label", truncate = true, grow = 1 },
 				Button { function() return if code_save_busy:get() then "Saving…" else "Save" end, tone = "primary", size = "sm", disabled = function() return not code_dirty:get() or code_save_busy:get() or code_conflict:get() end, on_click = function()
 					local save = editor_commands.save
 					if save then save() else save_code(code_buffer:peek()) end
@@ -3723,6 +3760,21 @@ local Page = ui.component(function()
 			},
 		}
 	end
+
+	AutoSave.attach(ui, {
+		enabled = panel_mode,
+		value = code_buffer,
+		saved = code_saved,
+		dirty = code_dirty,
+		busy = code_save_busy,
+		conflicted = code_conflict,
+		delay = 900,
+		save = function(source)
+			local commands = active_code_editor_commands
+			if commands.save then commands.save()
+			elseif commands.persist then commands.persist(source) end
+		end,
+	})
 
 	return ui.column { w_full = true, h_full = true, min_h = 0, gap = 0,
 		-- A zero-size, pointer-transparent host receives menus opened through

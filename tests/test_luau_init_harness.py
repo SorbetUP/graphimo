@@ -27,6 +27,8 @@ PLUGIN_MODULES = [
     "canvas_context_menu",
     "snapshot_normalizer",
     "code_editor_save",
+    "auto_save",
+    "title_editor",
     "scope_layout",
     "panel_drawers",
     "page_surface",
@@ -240,6 +242,23 @@ def test_code_panel_exposes_save_and_keeps_failed_edits_dirty() -> None:
     )
 
 
+def test_code_and_title_autosave_are_wired_to_the_core_layout() -> None:
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    auto_save = (ROOT / "plugin" / "auto_save.luau").read_text(encoding="utf-8")
+    title_editor = (ROOT / "plugin" / "title_editor.luau").read_text(encoding="utf-8")
+    assert 'AutoSave.attach(ui, {' in init and 'delay = 900' in init
+    assert "options.save(latest)" in auto_save and "mine ~= generation" in auto_save
+    assert 'TitleEditor {' in init and 'save_positions(function(ok, err)' in init
+    assert 'ui.after(700' in title_editor and 'on_commit = function(value) persist(value) end' in title_editor
+    assert 'title' in (ROOT / "graphimo" / "metablocks.py").read_text(encoding="utf-8")
+
+
+def test_text_monospace_uses_the_supported_style_variant() -> None:
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    assert "mono = true" not in init, "Text accepts style='mono', not a mono boolean prop"
+    assert init.count('style = "mono"') >= 2
+
+
 def test_async_responses_have_generation_guards() -> None:
     """Stale async responses (old notebook poll, old refresh) must be dropped."""
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
@@ -253,7 +272,7 @@ def test_save_positions_captures_forward_declared_clone_helper() -> None:
     """Luau locals are lexical: a local declared later is not captured earlier."""
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
     declaration = init.index("local clone_positions\n")
-    save_function = init.index("local function save_positions()")
+    save_function = init.index("local function save_positions(done)")
     helper_assignment = init.index("clone_positions = function(value)")
     helper_use = init.index("local layout = clone_positions(positions:peek())")
     assert declaration < save_function < helper_use < helper_assignment, (
@@ -272,7 +291,7 @@ def test_marimo_kernel_is_attached_before_notebook_inspection() -> None:
     """
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
     refresh_start = init.index("refresh_graph = function(on_session_ready)")
-    refresh_end = init.index("local function save_positions()", refresh_start)
+    refresh_end = init.index("local function save_positions(done)", refresh_start)
     refresh = init[refresh_start:refresh_end]
 
     inspect_function = refresh.index("local function inspect_after_attach()")
