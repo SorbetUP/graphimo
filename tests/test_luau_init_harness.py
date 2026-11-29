@@ -226,6 +226,20 @@ def test_card_quick_actions_stay_compact_and_delete_remains_available() -> None:
     )
 
 
+def test_code_panel_exposes_save_and_keeps_failed_edits_dirty() -> None:
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    start = init.index("local function code_panel()")
+    end = init.index("\n\treturn ui.column { w_full = true, h_full = true, min_h = 0, gap = 0,", start)
+    panel = init[start:end]
+    assert 'Button { function() return if code_save_busy:get() then "Saving…" else "Save" end' in panel
+    assert "local editor_commands = {}" in panel and "commands = editor_commands" in panel
+    assert "if save then save() else save_code(code_buffer:peek()) end" in panel
+    assert "code_saved:set(before)" in panel and "code_dirty:set(code_buffer:peek() ~= before)" in panel
+    assert "code_conflict:get() end, on_click = function()" in panel, (
+        "a conflict must expose Reload latest and block a stale retry"
+    )
+
+
 def test_async_responses_have_generation_guards() -> None:
     """Stale async responses (old notebook poll, old refresh) must be dropped."""
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")

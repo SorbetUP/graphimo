@@ -393,6 +393,7 @@ local Page = ui.component(function()
 	local code_saved = ui.use_state("")
 	local code_dirty = ui.use_state(false)
 	local code_conflict = ui.use_state(false)
+	local code_save_busy = ui.use_state(false)
 	local library_open = ui.use_state((ui_settings:get() or {}).library_open == true)
 	local function apply_drawer_state(next_state)
 		library_open:set(next_state.library_open)
@@ -468,6 +469,7 @@ local Page = ui.component(function()
 		code_saved:set(cell.source or "")
 		code_dirty:set(false)
 		code_conflict:set(false)
+		code_save_busy:set(false)
 		open_right_panel("code")
 	end
 
@@ -741,7 +743,7 @@ local Page = ui.component(function()
 			value = SnapshotNormalizer.normalize(value, active_notebook:peek(), session_id:peek(), url:peek(), graph_path)
 			value.cells = MetaBlockProjection.annotate_parent_cells(value.cells, metablock_labels)
 			local edited_cell = Canvas.node(value.cells, code_cell_id:peek())
-			if panel_mode:peek() == "code" and not code_dirty:peek() and edited_cell then
+		if panel_mode:peek() == "code" and not code_dirty:peek() and not code_save_busy:peek() and edited_cell then
 				local source = edited_cell.source or ""
 				code_buffer:set(source)
 				code_saved:set(source)
@@ -3644,33 +3646,56 @@ local Page = ui.component(function()
 
 	local function code_panel()
 		local function current() return Canvas.node(snapshot:get().cells or {}, code_cell_id:get()) end
+		local editor_commands = {}
 		local function save_code(source)
 			local cell = current()
 			if not cell then notice:set("Cannot save: this cell is no longer in the notebook"); return end
+			if code_save_busy:peek() then return end
 			local before = code_saved:peek()
 			if source == before then code_dirty:set(false); return end
 			local cell_id = code_cell_id:peek()
 			local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
+			code_save_busy:set(true)
 			CodeEditorSave.persist(Service, zeron, path, cell_id, before, source, observe, {
 				on_success = function()
+				code_save_busy:set(false)
 				push_history({ kind = "edit", cell_id = cell_id, before = before, after = source })
-				code_buffer:set(source)
 				code_saved:set(source)
-				code_dirty:set(false)
+				code_dirty:set(code_buffer:peek() ~= source)
 				code_conflict:set(false)
-				notice:set("Code saved to the notebook")
+				notice:set(if code_dirty:peek() then "Saved. Newer edits are still unsaved." else "Code saved to the notebook")
 				refresh_graph()
 				end,
 				on_conflict = function()
+				code_save_busy:set(false)
+				code_saved:set(before)
+				code_dirty:set(code_buffer:peek() ~= before)
 					code_conflict:set(true)
+					ui.after(0, function()
+						code_saved:set(before)
+						code_dirty:set(code_buffer:peek() ~= before)
+					end)
 					notice:set("Save conflict: the marimo source changed. Reload the latest cell before saving again.")
 				end,
-				on_failure = function(err) notice:set("Could not save code: " .. tostring(err)) end,
+				on_failure = function(err)
+					code_save_busy:set(false)
+					code_saved:set(before)
+					code_dirty:set(code_buffer:peek() ~= before)
+					ui.after(0, function()
+						code_saved:set(before)
+						code_dirty:set(code_buffer:peek() ~= before)
+					end)
+					notice:set("Could not save code: " .. tostring(err))
+				end,
 			})
 		end
 		return ui.column { w_full = true, h_full = true, min_h = 0, gap = "$space.2",
 			ui.row { w_full = true, items = "center", gap = "$space.1",
 				Text { function() return cell_title(current(), code_cell_id:get()) end, style = "label", truncate = true, grow = 1 },
+				Button { function() return if code_save_busy:get() then "Saving…" else "Save" end, tone = "primary", size = "sm", disabled = function() return not code_dirty:get() or code_save_busy:get() or code_conflict:get() end, on_click = function()
+					local save = editor_commands.save
+					if save then save() else save_code(code_buffer:peek()) end
+				end },
 				Button { "Reload latest", tone = "secondary", size = "sm", disabled = function() return not code_conflict:get() end, on_click = function()
 					local source = CodeEditorSave.latest_source(snapshot:peek(), code_cell_id:peek())
 					if source == nil then notice:set("This cell is no longer in the current notebook snapshot"); return end
@@ -3678,6 +3703,7 @@ local Page = ui.component(function()
 					code_saved:set(source)
 					code_dirty:set(false)
 					code_conflict:set(false)
+					code_save_busy:set(false)
 				end },
 				IconButton { icon = "close-thin", label = "Close code panel", tone = "quiet", size = "sm", on_click = close_right_panel },
 			},
@@ -3691,6 +3717,7 @@ local Page = ui.component(function()
 				saved = code_saved,
 				dirty = code_dirty,
 				on_save = save_code,
+				commands = editor_commands,
 				grow = 1,
 				min_h = 0,
 			},
