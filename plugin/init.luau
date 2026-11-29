@@ -35,6 +35,12 @@ local Surface = require("./page_surface")
 local active_notebook = zeron.store("active-notebook-v1", { url = "", session_id = "", path = "", log_path = "" })
 local saved_logs = zeron.store("logs-v1", {})
 local saved_problems = zeron.store("problems-v1", {})
+-- The UI event log is also archived by the host in rotating files. Older
+-- releases duplicated up to 1,200 entries inside Zeron's shared plugin store;
+-- decoding that nested value can exceed the plugin's startup script budget.
+-- Clear the legacy cache before any Page reads the shared store, and keep new
+-- UI events in memory only. The host log remains the durable source.
+saved_logs:set({})
 -- Canvas-first UI preferences: drawers closed by default and no permanent
 -- zoom/status chrome. Persisted across sessions.
 local ui_settings
@@ -375,7 +381,7 @@ local Page = ui.component(function()
 	local service_event_cursor = ui.use_state("0")
 	local service_polling = ui.use_state(false)
 	local visible_cell_ids = ui.use_state({})
-	local log_entries = ui.use_state(saved_logs:peek() or {})
+	local log_entries = ui.use_state({})
 	local problem_entries = ui.use_state(saved_problems:peek() or {})
 	local server_log_text = ui.use_state("")
 	local problem_log_text = ui.use_state("")
@@ -527,9 +533,8 @@ local Page = ui.component(function()
 		local entry = tostring(os.time()) .. " [" .. string.upper(level) .. "] " .. tostring(message)
 		local entries = table.clone(log_entries:peek())
 		table.insert(entries, entry)
-		while #entries > 1200 do table.remove(entries, 1) end
+		while #entries > 200 do table.remove(entries, 1) end
 		log_entries:set(entries)
-		saved_logs:set(entries)
 		if level == "error" then
 			local problems = table.clone(problem_entries:peek())
 			table.insert(problems, entry)

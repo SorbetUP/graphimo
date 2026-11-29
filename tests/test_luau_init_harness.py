@@ -105,6 +105,20 @@ def test_plugin_uses_only_valid_ds_button_tones() -> None:
                     )
 
 
+def test_ui_logs_are_not_rehydrated_from_plugin_store() -> None:
+    """Large legacy UI logs must not be decoded on every Graphimo startup."""
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    clear = init.index('saved_logs:set({})')
+    page = init.index('zeron.page({')
+    assert clear < page, "legacy persisted UI logs must be cleared before Page reads store state"
+    assert 'local log_entries = ui.use_state({})' in init
+    log_start = init.index('local function log(message, level)')
+    log_end = init.index('\n\tlocal function ', log_start + 1)
+    log_body = init[log_start:log_end]
+    assert 'saved_logs:set(' not in log_body, "new UI logs must stay in memory, not grow shared storage"
+    assert 'while #entries > 200' in log_body
+
+
 def test_canvas_context_menu_is_opened_only_by_interaction_host() -> None:
     source = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
     assert 'local MenuAt = require("@ds/menu_at")' in source
