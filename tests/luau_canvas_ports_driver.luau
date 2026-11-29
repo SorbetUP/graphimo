@@ -69,15 +69,17 @@ local c = {
 	circle = function() end,
 }
 local cells = { instance_cell, plain }
+-- Unknown ports are never drawn at the wrong anchor: port() returns nil and
+-- the edge is skipped with a diagnostic instead.
+assert(Canvas.port(instance_cell, "data", false) == nil, "unknown input port must return nil, not the first port")
+assert(Canvas.port(instance_cell, "nope", true) == nil, "unknown output port must return nil")
 Canvas.draw_edges(c, cells, edges, 1, 0, 0, "", nil)
--- 2 strokes (halo + line) + 1 arrowhead per edge
-assert(#strokes == 6, "each edge draws a halo, a line and an arrowhead, got " .. #strokes)
+-- edge 1 (valid ports): halo + line + arrowhead = 3 strokes; edge 2 targets a
+-- nonexistent input port on inst and must be skipped entirely
+assert(#strokes == 3, "only the edge with valid ports draws (halo + line + arrowhead), got " .. #strokes)
 local arrow1 = strokes[3]
 local tip1 = arrow1.points[2]
 assert(tip1.x == 0 and tip1.y == Canvas.port(plain, "data", false), "edge 1 arrow tip must be the annotated input_ref port on the target left edge")
-local arrow2 = strokes[6]
-local tip2 = arrow2.points[2]
-assert(tip2.x == 0 and tip2.y == Canvas.port(instance_cell, "data", false), "edge 2 arrow tip must land on the instance input row")
 print("CANVAS_PORTS_OK")
 
 -- Port dots must share the exact Canvas.port geometry used by edges and

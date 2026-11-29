@@ -114,19 +114,20 @@ end
 do
 	local ctx = make_ctx()
 	local host = Host.attach(ctx)
-	-- press on node body: cell c1 at (100,100), width 260, height >= 64+22+14
+	-- press on node body: cell c1 at (100,100), width 260; press is only pending
 	host.on_press({ button = 0, local_x = 150, local_y = 120 })
 	check("node press selects c1", #ctx._calls.selected == 1 and ctx._calls.selected[1].id == "c1")
-	host.on_move({ button = 0, local_x = 180, local_y = 150 }) -- world (180,150), delta +30,+30
+	check("press alone does not move or save", ctx.positions:peek().c1.x == 100 and ctx._calls.saves == 0 and #ctx._calls.histories == 0)
+	host.on_move({ button = 0, local_x = 180, local_y = 150 }) -- past threshold -> real drag, delta +30,+30
 	check("positions moved", ctx.positions:peek().c1.x == 130 and ctx.positions:peek().c1.y == 130)
 	host.on_release({ button = 0, local_x = 180, local_y = 150 })
 	check("exactly one history entry", #ctx._calls.histories == 1 and ctx._calls.histories[1].kind == "layout")
 	check("history before has original pos", ctx._calls.histories[1].before.c1.x == 100 and ctx._calls.histories[1].after.c1.x == 130)
-	check("positions saved once", ctx._calls.saves == 1)
-	-- click without move: no history entry
+	check("positions saved once on drag", ctx._calls.saves == 1)
+	-- plain click without move: no history AND no save
 	host.on_press({ button = 0, local_x = 150, local_y = 120 })
 	host.on_release({ button = 0, local_x = 150, local_y = 120 })
-	check("plain click creates no history", #ctx._calls.histories == 1)
+	check("plain click: no history, no save", #ctx._calls.histories == 1 and ctx._calls.saves == 1)
 end
 
 -- 4. Escape during node drag rolls positions back.
@@ -134,7 +135,7 @@ do
 	local ctx = make_ctx()
 	local host = Host.attach(ctx)
 	host.on_press({ button = 0, local_x = 150, local_y = 120 })
-	host.on_move({ button = 0, local_x = 180, local_y = 150 })
+	host.on_move({ button = 0, local_x = 180, local_y = 150 }) -- past threshold: real drag
 	host.escape()
 	check("escape rolls back positions", ctx.positions:peek().c1.x == 100 and ctx.positions:peek().c1.y == 100)
 	check("escape leaves select tool", ctx.tool:peek() == "select")
@@ -160,7 +161,7 @@ do
 	local host = Host.attach(ctx)
 	ctx.selected_many:set({ other = true }); ctx.selected:set("other")
 	host.on_press({ button = 0, shift = true, local_x = 0, local_y = 0 })
-	host.on_move({ button = 0, local_x = 500, local_y = 500 })
+	host.on_move({ button = 0, local_x = 500, local_y = 500 }) -- past threshold: marquee starts
 	host.on_release({ button = 0, local_x = 500, local_y = 500 })
 	local many = ctx.selected_many:peek()
 	check("shift marquee adds c1 and keeps other", many.c1 == true and many.other == true)

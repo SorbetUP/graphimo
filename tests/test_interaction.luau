@@ -81,18 +81,24 @@ do
 	check("escape closes library when cancelling add", has_effect(fx, "close_library"))
 end
 
--- 6. Select + drag background = marquee; release finalizes with release coords and additive flag.
+-- 6. Select + drag background = marquee (after the threshold); plain click = deselect only.
 do
 	local st = Interaction.new()
 	local _, fx1 = Interaction.press(st, { button = 0, shift = true, local_x = 10, local_y = 10, wx = 5, wy = 5 }, nil, OPTS)
-	check("marquee starts", st.drag ~= nil and st.drag.kind == "marquee")
-	check("shift marquee keeps selection", not has_effect(fx1, "deselect"))
-	Interaction.move(st, { button = 0, local_x = 110, local_y = 90, wx = 55, wy = 45 })
+	check("background press is pending", st.drag ~= nil and st.drag.kind == "pending_background")
+	check("shift press keeps selection", not has_effect(fx1, "deselect"))
+	local _, fx2 = Interaction.move(st, { button = 0, local_x = 110, local_y = 90, wx = 55, wy = 45 })
+	check("threshold crossing starts marquee", st.drag.kind == "marquee" and has_effect(fx2, "marquee"))
 	local _, fx3 = Interaction.release(st, { button = 0, wx = 60, wy = 50 })
 	local sm = effect_of(fx3, "select_marquee")
 	check("select_marquee uses release coords", sm ~= nil and sm.rect.x1 == 60 and sm.rect.y1 == 50)
 	check("select_marquee additive", sm ~= nil and sm.additive == true)
 	check("marquee cleared", st.drag == nil and st.marquee == nil)
+	-- zero-size background click: no marquee, no selection change beyond deselect
+	local st2 = Interaction.new()
+	Interaction.press(st2, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, nil, OPTS)
+	local _, fx4 = Interaction.release(st2, { button = 0, wx = 5, wy = 5 })
+	check("zero-size background click: no select_marquee", not has_effect(fx4, "select_marquee") and has_effect(fx4, "deselect"))
 end
 
 -- 7. Pan tool drag = pan.
@@ -168,6 +174,11 @@ do
 	local st = Interaction.new()
 	local _, fx = Interaction.press(st, { button = 0, clicks = 2, local_x = 100, local_y = 100, wx = 50, wy = 50 }, { type = "node", id = "c9" }, OPTS)
 	check("double click opens inspector", has_effect(fx, "open_inspector"))
+	check("node press is pending, not yet a drag", st.drag ~= nil and st.drag.kind == "pending_node")
+	local _, fxm = Interaction.move(st, { button = 0, local_x = 130, local_y = 130, wx = 80, wy = 80 })
+	check("threshold crossing starts the node drag", st.drag.kind == "node" and has_effect(fxm, "start_node_drag"))
+	local _, fxr = Interaction.release(st, { button = 0, wx = 80, wy = 80 })
+	check("node drag release carries before_positions", effect_of(fxr, "end_node_drag") ~= nil)
 	local st2 = Interaction.new()
 	local opts2 = { middle_pan = true, space_pan = true, session_active = true, in_metablock = false, pan_x = 0, pan_y = 0, selected = { c9 = true, c8 = true } }
 	local _, fx2 = Interaction.press(st2, { button = 0, local_x = 100, local_y = 100, wx = 50, wy = 50 }, { type = "node", id = "c9" }, opts2)
@@ -183,7 +194,8 @@ do
 	check("placement beats node hit", has_effect(fx, "place_block") and st.drag == nil and st.tool == "select")
 end
 
--- 14. Gesture ownership: second press ignored; wrong-button release ignored.
+-- 14. Gesture ownership: second press ignored (even while a right click is pending);
+-- wrong-button release ignored; unknown buttons ignored entirely.
 do
 	local st = Interaction.new()
 	Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, { type = "node", id = "c1" }, OPTS)
@@ -194,24 +206,44 @@ do
 	check("wrong-button release keeps gesture", st.drag == drag_before)
 	Interaction.release(st, { button = 0, wx = 5, wy = 5 })
 	check("owner release ends gesture", st.drag == nil)
+	-- right pending blocks a left press
+	local st2 = Interaction.new()
+	Interaction.press(st2, { button = 2, local_x = 50, local_y = 50 }, nil, OPTS)
+	Interaction.press(st2, { button = 0, local_x = 60, local_y = 60, wx = 30, wy = 30 }, { type = "node", id = "c1" }, OPTS)
+	check("left press ignored while right pending", st2.drag == nil and st2.right ~= nil)
+	Interaction.release(st2, { button = 0, wx = 30, wy = 30 })
+	check("left release does not cancel right pending", st2.right ~= nil)
+	local _, fx = Interaction.release(st2, { button = 2 })
+	check("right release then emits the menu", has_effect(fx, "context_menu"))
+	-- unknown button
+	local st3 = Interaction.new()
+	local _, fx3 = Interaction.press(st3, { button = 7, local_x = 1, local_y = 1, wx = 1, wy = 1 }, { type = "node", id = "c1" }, OPTS)
+	check("unknown button ignored", st3.drag == nil and #fx3 == 0)
 end
 
--- 15. Escape during a node drag emits rollback data (before_positions), not just clears.
+-- 15. Escape during a real node drag (after threshold) emits rollback data; a plain pending click just clears.
 do
 	local st = Interaction.new()
 	Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, { type = "node", id = "c1" }, OPTS)
+	Interaction.move(st, { button = 0, local_x = 30, local_y = 30, wx = 25, wy = 25 }) -- past threshold -> node drag
+	check("drag started", st.drag.kind == "node")
 	st.drag.before_positions = { c1 = { x = 5, y = 5 } }
 	st.drag.origins = { c1 = { x = 5, y = 5 } }
 	local _, fx = Interaction.escape(st)
 	local c = effect_of(fx, "cancel_node_drag")
 	check("escape during node drag emits rollback", c ~= nil and c.before_positions ~= nil and c.before_positions.c1.x == 5)
 	check("escape clears drag", st.drag == nil)
+	local st2 = Interaction.new()
+	Interaction.press(st2, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, { type = "node", id = "c1" }, OPTS)
+	local _, fx2 = Interaction.escape(st2)
+	check("escape on pending click: plain cancel, no rollback", has_effect(fx2, "cancel_gesture") and not has_effect(fx2, "cancel_node_drag"))
 end
 
--- 16. Tool switch during a node drag cancels with rollback.
+-- 16. Tool switch during a real node drag cancels with rollback.
 do
 	local st = Interaction.new()
 	Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, { type = "node", id = "c1" }, OPTS)
+	Interaction.move(st, { button = 0, local_x = 30, local_y = 30, wx = 25, wy = 25 })
 	st.drag.before_positions = { c1 = { x = 5, y = 5 } }
 	local _, fx = Interaction.tool_selected(st, "pan")
 	check("tool switch cancels drag with rollback", has_effect(fx, "cancel_node_drag") and st.drag == nil and st.tool == "pan")

@@ -682,17 +682,20 @@ local Page = ui.component(function()
 				end)
 			end
 			local function apply_layout(saved_positions)
-				-- Never stomp local positions while a gesture is in flight:
-				-- the user's drag wins over a (possibly stale) disk layout.
-				if host and host.ix.drag then return end
+				if mine ~= refresh_generation then return end -- stale layout answer
+				-- Merge, never overwrite: a local position (possibly mid-drag or
+				-- just moved) always wins over the disk layout; disk only fills
+				-- nodes that have no local position yet.
+				local local_positions = positions:peek()
 				local merged, active = {}, {}
 				for index, cell in value.cells do
 					active[cell.id] = true
+					local local_cell = local_positions[cell.id]
 					local saved_cell = saved_positions[cell.id] or {}
 					merged[cell.id] = {
-						x = saved_cell.x or (80 + ((index - 1) % 4) * 320),
-						y = saved_cell.y or (80 + math.floor((index - 1) / 4) * 230),
-						collapsed = saved_cell.collapsed or false,
+						x = if local_cell then local_cell.x else saved_cell.x or (80 + ((index - 1) % 4) * 320),
+						y = if local_cell then local_cell.y else saved_cell.y or (80 + math.floor((index - 1) / 4) * 230),
+						collapsed = if local_cell then local_cell.collapsed else saved_cell.collapsed or false,
 					}
 				end
 				positions:set(merged)
@@ -767,6 +770,7 @@ local Page = ui.component(function()
 					observe("Load canvas layout", function()
 						return Service.execute(zeron, project_path, "layout.get", { scope_id = layout_scope })
 					end, function(layout)
+						if mine ~= refresh_generation then return end -- stale layout
 						apply_layout(layout.layout or {})
 					end, function(layout_error)
 						log("Could not load scope layout: " .. tostring(layout_error), "error")
@@ -794,26 +798,21 @@ local Page = ui.component(function()
 	end
 
 	local function save_positions()
+		-- Capture path AND layout now: a fallback must never write data read
+		-- later from another notebook/scope.
 		local path = project_root_path:peek() ~= "" and project_root_path:peek() or snapshot:peek().notebook.path
 		if not path or path == "" or not is_local_url(url:peek()) then return end
+		local layout = clone_positions(positions:peek())
 		local active_group = group_scope_stack:peek()[#group_scope_stack:peek()]
 		local scope_id = if active_metablock:peek() ~= "" then MetaBlockProjection.scope_layout_id(active_metablock:peek(), active_metablock_scope:peek()) elseif active_group then active_group.scope_id else "root"
 		observe("Save canvas layout", function()
-			return Service.execute(zeron, path, "layout.set", { scope_id = scope_id, layout = positions:peek() })
+			return Service.execute(zeron, path, "layout.set", { scope_id = scope_id, layout = layout })
 		end, function() log("Canvas layout saved through Graphimo Core") end, function(err)
-			if active_metablock:peek() ~= "" then
-				local message = "MetaBlock layout save failed: " .. tostring(err)
-				log(message, "error")
-				notice:set(message)
-				return
-			end
-			Layout.save(zeron, path, positions:peek(), function(ok, layout_error)
-				if ok then log("Canvas layout saved through the legacy compatibility path") else
-					local message = "Layout save failed: " .. tostring(layout_error or err)
-					log(message, "error")
-					notice:set(message)
-				end
-			end)
+			-- No legacy fallback write: a failed save stays a failed save, with a
+			-- visible diagnostic — it must never persist another context's layout.
+			local message = "Layout save failed: " .. tostring(err)
+			log(message, "error")
+			notice:set(message)
 		end)
 	end
 
@@ -847,14 +846,16 @@ local Page = ui.component(function()
 			metablock_revision:set((results.projection or {}).revision or "")
 			metablock_history:set((results.projection or {}).history or { undo_depth = 0, redo_depth = 0, stale = false })
 			local saved_layout = (results.layout or {}).layout or {}
+			local local_positions = positions:peek()
 			local merged, ids = {}, {}
 			for index, cell in projected.cells do
 				ids[cell.id] = true
+				local local_cell = local_positions[cell.id]
 				local saved_cell = saved_layout[cell.id] or {}
 				merged[cell.id] = {
-					x = saved_cell.x or (80 + ((index - 1) % 4) * 320),
-					y = saved_cell.y or (80 + math.floor((index - 1) / 4) * 230),
-					collapsed = saved_cell.collapsed or false,
+					x = if local_cell then local_cell.x else saved_cell.x or (80 + ((index - 1) % 4) * 320),
+					y = if local_cell then local_cell.y else saved_cell.y or (80 + math.floor((index - 1) / 4) * 230),
+					collapsed = if local_cell then local_cell.collapsed else saved_cell.collapsed or false,
 				}
 			end
 			local visible = {}
@@ -878,11 +879,18 @@ local Page = ui.component(function()
 		end)
 	end
 
+	local function switch_scope_reset()
+		if host then host.reset() end
+		selected_many:set({})
+		selected:set("")
+	end
+
 	local function open_metablock(metablock_id, scope)
 		checkpoint_request_sequence += 1
 		if active_metablock:peek() == "" then notebook_snapshot:set(snapshot:peek()) end
 		active_metablock:set(metablock_id)
 		active_metablock_scope:set(scope or "root")
+		switch_scope_reset()
 		metablock_history:set({ undo_depth = 0, redo_depth = 0, stale = false })
 		metablock_event_cursor:set("0")
 		metablock_event_entries:set({})
@@ -902,6 +910,7 @@ local Page = ui.component(function()
 		checkpoint_request_sequence += 1
 		active_metablock:set("")
 		active_metablock_scope:set("root")
+		switch_scope_reset()
 		metablock_projection:set(nil)
 		metablock_history:set({ undo_depth = 0, redo_depth = 0, stale = false })
 		metablock_event_cursor:set("0")
@@ -1505,6 +1514,16 @@ local Page = ui.component(function()
 	start_notebook = function(path, nested, on_started)
 		notebook_generation += 1 -- invalidates any in-flight wait_for_notebook / refresh of the previous notebook
 		local generation = notebook_generation -- captured BEFORE the request, not read when the answer arrives
+		-- The old notebook's cells must become non-interactive immediately:
+		-- no click may reach a cell of A while mutations already target B.
+		session_id:set("")
+		snapshot:set({ notebook = {}, cells = {}, edges = {} })
+		notebook_snapshot:set({ notebook = {}, cells = {}, edges = {} })
+		positions:set({})
+		visible_cell_ids:set({})
+		selected_many:set({})
+		selected:set("")
+		components:set({})
 		if not nested then
 			project_root_path:set(path)
 			group_scope_stack:set({})
@@ -1640,6 +1659,7 @@ local Page = ui.component(function()
 		if not service_polling:peek() then return end
 		local path = snapshot:peek().notebook.path or active_notebook:peek().path or ""
 		if path == "" then return end
+		local generation = notebook_generation -- this poll belongs to this notebook only
 		local ok, request = pcall(function()
 			return Service.events(zeron, path, service_event_cursor:peek(), 128, 750)
 		end)
@@ -1648,9 +1668,11 @@ local Page = ui.component(function()
 			return
 		end
 		request:after(function(result)
+			if generation ~= notebook_generation then return end -- stale poll of a previous notebook
 			if type(result) == "table" and result.ok ~= false then append_service_events(result) end
 			if service_polling:peek() then ui.after(100, poll_service_events) end
 		end, function(err)
+			if generation ~= notebook_generation then return end
 			if service_polling:peek() then
 				log("Graphimo event polling failed: " .. tostring(err), "warn")
 				ui.after(1500, poll_service_events)
@@ -1774,7 +1796,7 @@ local Page = ui.component(function()
 			absolute = true,
 			left = function() local p = positions:get()[id] or {}; return pan_x:get() + (p.x or 0) * zoom:get() end,
 			top = function() local p = positions:get()[id] or {}; return pan_y:get() + (p.y or 0) * zoom:get() end,
-			w = Canvas.width * zoom:get(),
+			w = function() return Canvas.width * zoom:get() end,
 			h = function()
 				local value = cell()
 				return Canvas.height(value or {}) * zoom:get()
@@ -2696,6 +2718,7 @@ local Page = ui.component(function()
 	end
 
 	add_selected_component = function(item, callable, point)
+		local generation = notebook_generation -- captured BEFORE the request
 		if not item or not callable then
 			for _, candidate in components:peek() do
 				if candidate.id == component_id:peek() then
@@ -2719,6 +2742,7 @@ local Page = ui.component(function()
 				path = item.id, callable = callable.name, output_name = out, bindings = bindings,
 			})
 		end, function(value)
+			if generation ~= notebook_generation then return end -- stale mutation: belongs to another notebook
 			if type(value) == "table" and type(value.cell_id) == "string" and type(value.source) == "string" then
 				local at = point or default_cell_position(#cells_now() + 1)
 				local next_positions = clone_positions(positions:peek())
@@ -3066,7 +3090,7 @@ local Page = ui.component(function()
 				return Button {
 					method.name, tone = if active_metablock_scope:get() == method.name then "primary" else "secondary",
 					size = "sm", w_full = true,
-					on_click = function() active_metablock_scope:set(method.name); selected:set(""); refresh_metablock() end,
+					on_click = function() active_metablock_scope:set(method.name); switch_scope_reset(); refresh_metablock() end,
 				}
 			end),
 			ui.each(model_groups, function(group)
@@ -3074,7 +3098,7 @@ local Page = ui.component(function()
 					"Group · " .. group.name,
 					tone = if active_metablock_scope:get() == "group:" .. group.id then "primary" else "secondary",
 					size = "sm", w_full = true,
-					on_click = function() active_metablock_scope:set("group:" .. group.id); selected:set(""); refresh_metablock() end,
+					on_click = function() active_metablock_scope:set("group:" .. group.id); switch_scope_reset(); refresh_metablock() end,
 				}
 			end),
 			Text { "Components", style = "heading" },

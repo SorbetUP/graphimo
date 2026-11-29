@@ -131,8 +131,11 @@ end
 -- opts: { middle_pan, space_pan, session_active, in_metablock, pan_x, pan_y, selected }
 function Interaction.press(st: State, e, hit, opts)
 	opts = opts or {}
-	-- One pointer owns at most one gesture: a second button press is ignored.
-	if st.drag then return st, {} end
+	-- Unknown buttons are ignored entirely (never treated as a left click).
+	if e.button ~= nil and e.button ~= 0 and e.button ~= 1 and e.button ~= 2 then return st, {} end
+	-- One pointer owns at most one gesture: a second button press is ignored,
+	-- whether the active gesture is a classified drag or a pending right click.
+	if st.drag ~= nil or st.right ~= nil then return st, {} end
 	if e.button == 2 then
 		-- Right down is only a *pending* gesture: the menu-vs-pan decision is
 		-- made on move (threshold) or release, never here.
@@ -169,7 +172,10 @@ function Interaction.press(st: State, e, hit, opts)
 		return st, fx({ type = "select", id = hit.cell_id, additive = e.shift == true })
 	end
 	if hit and hit.type == "node" then
-		st.drag = { kind = "node", button = e.button, x = e.wx or 0, y = e.wy or 0, id = hit.id }
+		-- A node press is only a *pending* gesture: the drag starts when the
+		-- pointer moves past the threshold, so a plain click never drags,
+		-- never saves, never creates history.
+		st.drag = { kind = "pending_node", button = e.button, id = hit.id, sx = e.local_x or 0, sy = e.local_y or 0, wx = e.wx or 0, wy = e.wy or 0, shift = e.shift == true }
 		local effects = {}
 		-- Only (re)select when needed: an already-selected node keeps the
 		-- multi-selection for the drag.
@@ -177,7 +183,6 @@ function Interaction.press(st: State, e, hit, opts)
 		if e.shift == true or not already then
 			table.insert(effects, { type = "select", id = hit.id, additive = e.shift == true })
 		end
-		table.insert(effects, { type = "start_node_drag", id = hit.id, x = e.wx or 0, y = e.wy or 0 })
 		if e.clicks == 2 then table.insert(effects, { type = "open_inspector" }) end
 		return st, effects
 	end
@@ -188,12 +193,14 @@ function Interaction.press(st: State, e, hit, opts)
 	end
 	if st.tool == "select" then
 		-- Select + drag on the background is a marquee, not a pan: Select and
-		-- Pan are genuinely different modes.
-		st.drag = { kind = "marquee", button = e.button, shift = e.shift == true, x0 = e.wx or 0, y0 = e.wy or 0, x1 = e.wx or 0, y1 = e.wy or 0 }
-		st.marquee = { x0 = st.drag.x0, y0 = st.drag.y0, x1 = st.drag.x1, y1 = st.drag.y1 }
-		local effects = fx({ type = "marquee", rect = st.marquee })
-		if e.shift ~= true then table.insert(effects, { type = "deselect" }) end
-		return st, effects
+		-- Pan are genuinely different modes. Also pending until the threshold,
+		-- so a zero-size marquee can never select by accident.
+		st.drag = { kind = "pending_background", button = e.button, shift = e.shift == true, sx = e.local_x or 0, sy = e.local_y or 0, x0 = e.wx or 0, y0 = e.wy or 0, x1 = e.wx or 0, y1 = e.wy or 0 }
+		st.marquee = nil
+		-- Deselect immediately on a plain background click; the marquee
+		-- itself only appears once the drag threshold is crossed.
+		if e.shift ~= true then return st, fx({ type = "deselect" }) end
+		return st, {}
 	end
 	return st, {}
 end
@@ -218,6 +225,28 @@ function Interaction.move(st: State, e, opts)
 	if not d then return st, {} end
 	-- A move from a button that does not own the gesture is ignored.
 	if e.button ~= nil and e.button ~= d.button then return st, {} end
+	if d.kind == "pending_node" then
+		local dx, dy = (e.local_x or 0) - d.sx, (e.local_y or 0) - d.sy
+		if dx * dx + dy * dy >= Interaction.RIGHT_DRAG_THRESHOLD * Interaction.RIGHT_DRAG_THRESHOLD then
+			-- Threshold crossed: the pending click becomes a real node drag,
+			-- and the current delta is applied immediately (not lost).
+			st.drag = { kind = "node", button = d.button, id = d.id, x = e.wx or 0, y = e.wy or 0 }
+			return st, fx(
+				{ type = "start_node_drag", id = d.id, x = e.wx or 0, y = e.wy or 0 },
+				{ type = "node_move", dx = (e.wx or 0) - d.wx, dy = (e.wy or 0) - d.wy }
+			)
+		end
+		return st, {}
+	end
+	if d.kind == "pending_background" then
+		local dx, dy = (e.local_x or 0) - d.sx, (e.local_y or 0) - d.sy
+		if dx * dx + dy * dy >= Interaction.RIGHT_DRAG_THRESHOLD * Interaction.RIGHT_DRAG_THRESHOLD then
+			st.drag = { kind = "marquee", button = d.button, shift = d.shift, x0 = d.x0, y0 = d.y0, x1 = e.wx or 0, y1 = e.wy or 0 }
+			st.marquee = { x0 = st.drag.x0, y0 = st.drag.y0, x1 = st.drag.x1, y1 = st.drag.y1 }
+			return st, fx({ type = "marquee", rect = st.marquee })
+		end
+		return st, {}
+	end
 	if d.kind == "pan" then
 		return st, fx({ type = "pan_to", x = (d.px or 0) + (e.local_x or 0) - d.x, y = (d.py or 0) + (e.local_y or 0) - d.y })
 	end
@@ -239,22 +268,32 @@ end
 
 -- RELEASE. e: { button, local_x, local_y, wx, wy }
 function Interaction.release(st: State, e)
-	-- A release from a button that does not own the gesture changes nothing.
+	-- A release from a button that does not own the gesture changes nothing —
+	-- check ownership BEFORE clearing anything.
 	if st.drag and e.button ~= nil and e.button ~= st.drag.button then
 		return st, {}
 	end
 	if st.right then
-		st.right = nil
-		if e.button == nil or e.button == 2 then
-			-- Plain right click: exactly one menu signal, never a pan. The ds
-			-- ContextMenu renders it; the effect is for observability/tests.
-			return st, fx({ type = "context_menu" })
+		if e.button ~= nil and e.button ~= 2 then
+			return st, {} -- the right button is still held; keep the pending gesture
 		end
-		return st, {}
+		st.right = nil
+		-- Plain right click: exactly one menu signal, never a pan. The ds
+		-- ContextMenu renders it; the effect is for observability/tests.
+		return st, fx({ type = "context_menu" })
 	end
 	local d = st.drag
 	if not d then return st, {} end
 	st.drag = nil
+	if d.kind == "pending_node" then
+		-- A click, not a drag: no history, no save, nothing but the selection.
+		return st, {}
+	end
+	if d.kind == "pending_background" then
+		-- Below-threshold background press: plain click (deselect unless shift).
+		if d.shift ~= true then return st, fx({ type = "deselect" }) end
+		return st, {}
+	end
 	if d.kind == "marquee" then
 		st.marquee = nil
 		-- Finalize with the release coordinates, not the last move.

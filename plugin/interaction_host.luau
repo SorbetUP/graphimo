@@ -65,13 +65,15 @@ function Host.attach(ctx)
 			local cell = cells[index]
 			local pos = ps[cell.id] or { x = 0, y = 0 }
 			for _, key in Canvas.output_ports(cell) do
-				if Canvas.near(x, y, pos.x + Canvas.width, pos.y + Canvas.port(cell, key, true), 12 / ctx.zoom:peek()) then
+				local py = Canvas.port(cell, key, true)
+				if py ~= nil and Canvas.near(x, y, pos.x + Canvas.width, pos.y + py, 12 / ctx.zoom:peek()) then
 					local instance = if type(cell.graphimo_instance) == "table" then cell.graphimo_instance else nil
 					return { type = "output_port", cell_id = cell.id, port = key, variable = if instance then instance.result_var else key, output_index = if instance then tonumber(key) else nil }
 				end
 			end
 			for _, name in Canvas.input_ports(cell) do
-				if Canvas.near(x, y, pos.x, pos.y + Canvas.port(cell, name, false), 12 / ctx.zoom:peek()) then
+				local py = Canvas.port(cell, name, false)
+				if py ~= nil and Canvas.near(x, y, pos.x, pos.y + py, 12 / ctx.zoom:peek()) then
 					return { type = "input_port", cell_id = cell.id, port = name }
 				end
 			end
@@ -87,7 +89,8 @@ function Host.attach(ctx)
 		for _, cell in ctx.interactive_cells() do
 			local pos = ctx.positions:peek()[cell.id] or { x = 0, y = 0 }
 			for _, name in Canvas.input_ports(cell) do
-				if cell.id ~= from.cell_id and Canvas.near(x, y, pos.x, pos.y + Canvas.port(cell, name, false), 14 / ctx.zoom:peek()) then
+				local py = Canvas.port(cell, name, false)
+				if cell.id ~= from.cell_id and py ~= nil and Canvas.near(x, y, pos.x, pos.y + py, 14 / ctx.zoom:peek()) then
 					if ctx.active_metablock:peek() ~= "" then
 						ctx.apply_metablock_intent({
 							type = "connect",
@@ -158,8 +161,12 @@ function Host.attach(ctx)
 					local origin = ps[moving_id]
 					if origin then origins[moving_id] = { x = origin.x or 0, y = origin.y or 0 } end
 				end
-				local pos = ps[e.id] or { x = 0, y = 0 }
-				if not origins[e.id] then origins[e.id] = { x = pos.x or 0, y = pos.y or 0 } end
+				-- Force-include the pressed node only if it is still selected:
+				-- a Shift-click may have just toggled it off, and it must not drag.
+				if not origins[e.id] and ctx.selected_many:peek()[e.id] == true then
+					local pos = ps[e.id] or { x = 0, y = 0 }
+					origins[e.id] = { x = pos.x or 0, y = pos.y or 0 }
+				end
 				ix.drag.origins = origins
 				ix.drag.before_positions = ctx.clone_positions(ps)
 			elseif e.type == "node_move" then
@@ -178,8 +185,11 @@ function Host.attach(ctx)
 					local old = before[id]
 					if not old or old.x ~= point.x or old.y ~= point.y then changed = true; break end
 				end
-				if changed then ctx.push_history({ kind = "layout", before = before, after = after }) end
-				ctx.save_positions()
+				-- A plain click (no movement) must not save or create history.
+				if changed then
+					ctx.push_history({ kind = "layout", before = before, after = after })
+					ctx.save_positions()
+				end
 			elseif e.type == "cancel_node_drag" then
 				-- Roll back a node drag abandoned mid-gesture (Escape/tool switch).
 				if e.before_positions then ctx.positions:set(ctx.clone_positions(e.before_positions)) end

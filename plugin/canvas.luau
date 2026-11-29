@@ -136,12 +136,20 @@ function Canvas.near(x, y, a, b, radius)
 	return (x - a) ^ 2 + (y - b) ^ 2 <= radius ^ 2
 end
 
-function Canvas.port(cell, key, output)
+-- Offset of a port within the card (no cell position): nil when the port does
+-- not exist — callers must treat nil as "unknown port", never draw at port 0.
+function Canvas.port_offset(cell, key, output)
 	local list = if output then Canvas.output_ports(cell) else Canvas.input_ports(cell)
 	for index, name in list do
-		if name == key then return (cell.y or 0) + Canvas.header_height + (index - 1) * Canvas.port_row + Canvas.port_row / 2 end
+		if name == key then return Canvas.header_height + (index - 1) * Canvas.port_row + Canvas.port_row / 2 end
 	end
-	return (cell.y or 0) + Canvas.header_height + Canvas.port_row / 2
+	return nil
+end
+
+function Canvas.port(cell, key, output)
+	local offset = Canvas.port_offset(cell, key, output)
+	if offset == nil then return nil end
+	return (cell.y or 0) + offset
 end
 
 function Canvas.draw_grid(c, w, h, zoom, pan_x, pan_y, visible)
@@ -162,7 +170,9 @@ function Canvas.draw_ports(c, cells, zoom, pan_x, pan_y)
 	end
 	for _, cell in cells do
 		for _, name in Canvas.input_ports(cell) do
-			local x, y = screen(cell.x or 0, Canvas.port(cell, name, false))
+			local py = Canvas.port(cell, name, false)
+			if py == nil then continue end -- unknown port: never drawn at port 0
+			local x, y = screen(cell.x or 0, py)
 			if Canvas.input_bound(cell, name) then
 				c:circle(x, y, 4.5 * zoom, "$accent")
 			else
@@ -172,7 +182,9 @@ function Canvas.draw_ports(c, cells, zoom, pan_x, pan_y)
 			end
 		end
 		for _, key in Canvas.output_ports(cell) do
-			local x, y = screen((cell.x or 0) + Canvas.width, Canvas.port(cell, key, true))
+			local py = Canvas.port(cell, key, true)
+			if py == nil then continue end
+			local x, y = screen((cell.x or 0) + Canvas.width, py)
 			c:circle(x, y, 4.5 * zoom, "$accent")
 			c:circle(x, y, 2.8 * zoom, "$background")
 		end
@@ -201,8 +213,11 @@ function Canvas.draw_edges(c, cells, edges, zoom, pan_x, pan_y, selected, pendin
 			local source_port = edge.source_variable or edge.variable
 			if type(edge.output_index) == "number" then source_port = tostring(edge.output_index) end
 			local target_port = edge.input_ref or edge.target_variable or edge.variable
-			local x1, y1 = screen((from.x or 0) + Canvas.width, Canvas.port(from, source_port, true))
-			local x2, y2 = screen(to.x or 0, Canvas.port(to, target_port, false))
+			local py1 = Canvas.port(from, source_port, true)
+			local py2 = Canvas.port(to, target_port, false)
+			if py1 == nil or py2 == nil then continue end -- unknown port: edge not drawn at the wrong place
+			local x1, y1 = screen((from.x or 0) + Canvas.width, py1)
+			local x2, y2 = screen(to.x or 0, py2)
 			local bend = math.max(52 * zoom, math.abs(x2 - x1) * 0.42)
 			local path = ui.path():move(x1, y1):cubic(x1 + bend, y1, x2 - bend, y2, x2, y2)
 			local stale = edge.status == "stale"
@@ -224,8 +239,9 @@ function Canvas.draw_edges(c, cells, edges, zoom, pan_x, pan_y, selected, pendin
 	end
 	if pending then
 		local from = index[pending.from_cell_id]
-		if from then
-			local x1, y1 = screen((from.x or 0) + Canvas.width, Canvas.port(from, pending.port or pending.variable, true))
+		local pending_py = if from then Canvas.port(from, pending.port or pending.variable, true) else nil
+		if from and pending_py ~= nil then
+			local x1, y1 = screen((from.x or 0) + Canvas.width, pending_py)
 			local x2, y2 = screen(pending.x, pending.y)
 			local bend = math.max(52 * zoom, math.abs(x2 - x1) * 0.42)
 			c:stroke(ui.path():move(x1, y1):cubic(x1 + bend, y1, x2 - bend, y2, x2, y2), "$accent", 2 * zoom, { cap = "round" })
