@@ -1,6 +1,7 @@
 -- Thin Zeron transport to Graphimo's authenticated local Python service.
 -- All project actions are handled by GraphimoClient and GraphimoApplication.
 local Service = {}
+local Bridge = require("./marimo_bridge")
 
 local function failure(message, code)
 	return { ok = false, error = { code = code or "service_error", message = tostring(message) } }
@@ -130,6 +131,36 @@ function Service.telemetry_config(zeron, project_path, marimo_url, marimo_token,
 		marimo_token = marimo_token,
 		session_id = session_id,
 	}, 15)
+end
+
+local function is_loopback_url(value)
+	local rest = string.match(value or "", "^https?://(.+)$")
+	if not rest then return false end
+	local cut = #rest + 1
+	for _, ch in { ":", "/", "?", "#" } do
+		local at = string.find(rest, ch, 1, true)
+		if at and at < cut then cut = at end
+	end
+	local host = string.sub(rest, 1, cut - 1)
+	return host == "localhost" or host == "127.0.0.1" or host == "[::1]"
+end
+
+-- Establish the service's live MarimoKernelPort before any notebook.* action,
+-- then configure the kernel-side publisher with the service credentials.
+-- Kept in this transport module so the large Graphimo UI component does not
+-- retain another closure/local and exceed Zeron's Luau register limit.
+function Service.attach_live_kernel(zeron, project_path, marimo_url, marimo_token, session_id, on_ready, on_failure)
+	if not is_loopback_url(marimo_url) then
+		if on_failure then on_failure("Graphimo requires a local 127.0.0.1 marimo kernel") end
+		return
+	end
+	if type(session_id) ~= "string" or session_id == "" then
+		if on_failure then on_failure("No live marimo session is selected") end
+		return
+	end
+	return Service.telemetry_config(zeron, project_path, marimo_url, marimo_token or "", session_id):after(function(config)
+		return Bridge.configure_telemetry(zeron, marimo_url, marimo_token or "", session_id, config):after(on_ready, on_failure)
+	end, on_failure)
 end
 
 return Service

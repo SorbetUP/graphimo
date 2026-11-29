@@ -6,8 +6,11 @@ local Theme = {}
 -- Layout geometry.
 Theme.topbar_h = 52
 Theme.library_w = 300
-Theme.inspector_w = 320
 Theme.canvas_inset = 8 -- floating pills offset inside the canvas well
+
+function Theme.right_drawer_width(canvas_width)
+	return math.min(380, math.max(260, (tonumber(canvas_width) or 900) * 0.38))
+end
 
 -- Left-rail library categories. `icon` is a Logo.roles key.
 Theme.categories = {
@@ -16,12 +19,6 @@ Theme.categories = {
 	{ id = "metablocks", label = "MetaBlocks", icon = "metablock" },
 	{ id = "presets", label = "Presets", icon = "preset" },
 	{ id = "artifacts", label = "Artifacts", icon = "library" },
-}
-
--- Right-rail tabs.
-Theme.rail_tabs = {
-	{ id = "inspect", label = "Inspect" },
-	{ id = "logs", label = "Logs" },
 }
 
 -- Status label -> dot color token for canvas cards.

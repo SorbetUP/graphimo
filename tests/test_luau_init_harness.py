@@ -24,6 +24,12 @@ PLUGIN_MODULES = [
     "service_bridge",
     "layout",
     "canvas",
+    "canvas_context_menu",
+    "snapshot_normalizer",
+    "code_editor_save",
+    "scope_layout",
+    "panel_drawers",
+    "page_surface",
     "base_block",
     "component_library",
     "metablock_projection",
@@ -49,6 +55,7 @@ DS_COMPONENTS = [
     "section_title",
     "icon_button",
     "icon",
+    "code_editor",
 ]
 UI_PRELUDE = 'local ui = require("../luau_harness_runtime").ui\n'
 
@@ -66,6 +73,7 @@ def _generate_harness() -> None:
     )
     for module in PLUGIN_MODULES:
         source = (ROOT / "plugin" / f"{module}.luau").read_text(encoding="utf-8")
+        source = re.sub(r'require\("@ds/([^"]+)"\)', r'require("./ds_\1")', source)
         (HARNESS / f"{module}.luau").write_text(UI_PRELUDE + source, encoding="utf-8")
     for component in DS_COMPONENTS:
         (HARNESS / f"ds_{component}.luau").write_text(
@@ -125,10 +133,14 @@ def test_plugin_uses_only_valid_ds_icon_names() -> None:
     known = set(re.findall(r'\["([^"]+)"\]\s*=', DS_ICON_SVGS.read_text(encoding="utf-8")))
     assert known, "no icon names parsed from the ds bundle"
     for path in sorted((ROOT / "plugin").glob("*.luau")):
+        # Theme.categories stores Graphimo Logo.roles keys, not Design System
+        # icon names. They are resolved by Logo.roles in the renderer.
+        if path.name == "theme.luau":
+            continue
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             # Only icon props passed to ds components; plain data tables (e.g.
             # Theme.categories) reference Logo.roles keys, not ds icons.
-            if not re.search(r"\b(IconButton|EmptyState|Icon)\b", line):
+            if not re.search(r"\b(IconButton|EmptyState|Icon)\b", line) and not re.search(r"\bicon\s*=", line):
                 continue
             for name in re.findall(r'icon\s*=\s*"([^"]+)"', line):
                 assert name in known, (
@@ -165,12 +177,115 @@ def test_card_geometry_scales_with_zoom() -> None:
     assert "Canvas.port_row * zoom" in init, "card port rows must scale with zoom"
 
 
+def test_card_quick_actions_stay_compact_and_delete_remains_available() -> None:
+    """Delete stays directly visible while secondary actions use one menu.
+
+    At smaller zooms, the card toolbar is hidden; Delete remains available
+    through the existing block context menu.
+    """
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    card_start = init.index("local function card(id)")
+    card_end = init.index("-- Port rows:", card_start)
+    header = init[card_start:card_end]
+    assert 'icon = "more-horizontal", label = "Block actions"' in header
+    assert 'zoom:get() >= 0.85' in header, "native toolbar should only show when header can contain it"
+    assert 'IconButton { icon = "trash-bin-minimalistic", label = "Delete"' in header, (
+        "Delete must stay directly visible inside the selected card's header"
+    )
+    assert '{ label = "Run", icon = "action-play"' in header
+    assert '{ label = "Open code", icon = "file-code"' in header
+    assert '{ label = "Delete", icon = "trash-bin-minimalistic"' not in header, (
+        "the menu should hold secondary actions; Delete is the visible header action"
+    )
+
+    # Installed DS tokens: sm buttons are 22pt; card/header scale with zoom.
+    # At the 85% visibility threshold, the visible 22pt Delete button and
+    # 22pt menu trigger fit beside the logo and paddings without a third action.
+    zoom = 0.85
+    card_width = 260 * zoom
+    header_height = 64 * zoom
+    required_width = 3 + 2 * 12 + 28 + 3 * 8 + 2 * 22 + 4
+    required_height = 2 * 12 + 22
+    assert card_width >= required_width, "visible controls must fit inside the card width"
+    assert header_height >= required_height, "visible controls must fit inside the header height"
+
+    context_menu = (ROOT / "plugin" / "canvas_context_menu.luau").read_text(encoding="utf-8")
+    assert 'label = "Delete", icon = "trash-bin-minimalistic", on_select = actions.delete' in context_menu, (
+        "Delete must stay available from the block context menu at smaller zooms"
+    )
+
+
 def test_async_responses_have_generation_guards() -> None:
     """Stale async responses (old notebook poll, old refresh) must be dropped."""
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
     assert "mine ~= refresh_generation" in init, "refresh callbacks must check the generation token"
     assert "generation ~= notebook_generation" in init, (
         "wait_for_notebook must check the notebook generation"
+    )
+
+
+def test_save_positions_captures_forward_declared_clone_helper() -> None:
+    """Luau locals are lexical: a local declared later is not captured earlier."""
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    declaration = init.index("local clone_positions\n")
+    save_function = init.index("local function save_positions()")
+    helper_assignment = init.index("clone_positions = function(value)")
+    helper_use = init.index("local layout = clone_positions(positions:peek())")
+    assert declaration < save_function < helper_use < helper_assignment, (
+        "save_positions must capture the forward-declared local clone_positions"
+    )
+    assert "local function clone_positions(value)" not in init, (
+        "a later local function declaration would shadow the forward reference"
+    )
+
+
+def test_marimo_kernel_is_attached_before_notebook_inspection() -> None:
+    """A displayed notebook path is not proof that Graphimo has a live port.
+
+    Attaching through telemetry_config must precede notebook.inspect, and the
+    reconnect callback must wait for refresh_graph to finish that attach path.
+    """
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    refresh_start = init.index("refresh_graph = function(on_session_ready)")
+    refresh_end = init.index("local function save_positions()", refresh_start)
+    refresh = init[refresh_start:refresh_end]
+
+    inspect_function = refresh.index("local function inspect_after_attach()")
+    inspect_action = refresh.index('"notebook.inspect"', inspect_function)
+    attach_call = refresh.index("Service.attach_live_kernel(zeron, graph_path")
+    inspect_call = refresh.index("inspect_after_attach()", attach_call)
+    assert inspect_function < inspect_action < attach_call < inspect_call, (
+        "refresh_graph must define the inspection callback, attach the live port, "
+        "then invoke inspection only from successful attachment"
+    )
+    assert inspect_call > attach_call, (
+        "notebook.inspect must only run from the successful kernel-attach callback"
+    )
+
+    tool_start = init.index('zeron.tool({ name = "graphimo_inspect"')
+    tool_end = init.index('zeron.tool({ name = "graphimo_execute"', tool_start)
+    inspect_tool = init[tool_start:tool_end]
+    tool_attach = inspect_tool.index("Service.attach_live_kernel(")
+    tool_inspect = inspect_tool.index('"notebook.inspect"')
+    assert tool_attach < tool_inspect, (
+        "the agent-facing graphimo_inspect tool must attach before inspecting cells"
+    )
+
+    wait_start = init.index("local function wait_for_notebook(")
+    start_start = init.index("start_notebook = function(", wait_start)
+    notebook_start = init[wait_start:start_start]
+    assert "refresh_graph(on_session_ready)" in notebook_start, (
+        "finding the live marimo session must resume Add only after refresh_graph attaches it"
+    )
+    assert "attempt + 1, generation, on_session_ready" in notebook_start, (
+        "the reconnect callback must survive every session polling retry"
+    )
+
+    add_start = init.index("local function add_empty_block(")
+    add_end = init.index("add_selected_component = function(", add_start)
+    add_flow = init[add_start:add_end]
+    assert "Service.attach_live_kernel(zeron, path" in add_flow and "perform_add" in add_flow, (
+        "Add must attach the live port before notebook.add_cell when the path came from UI state"
     )
 
 
@@ -206,6 +321,97 @@ def test_interaction_state_machine_scenarios() -> None:
     )
     assert result.returncode == 0 and "INTERACTION_OK" in result.stdout, (
         f"interaction scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
+def test_canvas_context_menu_scenarios() -> None:
+    """Exercise the actual grid/block menu model and verify each entry wires
+    to the action supplied by the Graphimo page."""
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for the context menu scenarios")
+    result = subprocess.run(
+        [luau, "tests/test_canvas_context_menu.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "CANVAS_CONTEXT_MENU_OK" in result.stdout, (
+        f"canvas context menu scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
+def test_snapshot_normalizer_scenarios() -> None:
+    """Hydrate missing notebook envelope metadata without losing graph data."""
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for the snapshot scenarios")
+    result = subprocess.run(
+        [luau, "tests/test_snapshot_normalizer.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "SNAPSHOT_NORMALIZER_OK" in result.stdout, (
+        f"snapshot normalization scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
+def test_code_editor_save_scenarios() -> None:
+    """Exercise guarded editor save, success callbacks and conflict reload."""
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for code editor scenarios")
+    result = subprocess.run(
+        [luau, "tests/test_code_editor_save.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "CODE_EDITOR_SAVE_OK" in result.stdout, (
+        f"code editor save scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
+def test_scope_layout_scenarios() -> None:
+    """Keep same-scope positions through refresh and clear them on transition."""
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for scope layout scenarios")
+    result = subprocess.run(
+        [luau, "tests/test_scope_layout.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "SCOPE_LAYOUT_OK" in result.stdout, (
+        f"scope layout scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
+def test_panel_drawer_scenarios() -> None:
+    """Opening Library and Code/Logs switches one exclusive drawer slot."""
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for panel drawer scenarios")
+    result = subprocess.run(
+        [luau, "tests/test_panel_drawers.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "PANEL_DRAWERS_OK" in result.stdout, (
+        f"panel drawer scenarios failed:\n{result.stdout}\n{result.stderr}"
     )
 
 

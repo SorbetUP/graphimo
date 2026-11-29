@@ -14,6 +14,13 @@ local Canvas = require("./canvas")
 
 local Host = {}
 
+-- Flip to true to print the raw pointer events in the notice bar. Use it once on
+-- the live Zeron host to see which button / coordinates the runtime really sends.
+local DEBUG_POINTER = false
+local function describe(e)
+	return string.format("button=%s ctrl=%s x=%s y=%s lx=%s ly=%s", tostring(e.button), tostring(e.ctrl), tostring(e.x), tostring(e.y), tostring(e.local_x), tostring(e.local_y))
+end
+
 -- Dependencies that must be present at attach time: a missing one is a
 -- programming error and must fail immediately, not on the first user click.
 local REQUIRED_CTX = {
@@ -21,9 +28,9 @@ local REQUIRED_CTX = {
 	"notice", "library_open", "library_category", "tool", "armed_place", "space_held",
 	"zoom", "pan_x", "pan_y", "positions", "selected", "selected_many", "canvas",
 	"canvas_keyboard", "wire_cursor", "select_cell", "selected_ids", "clone_positions",
-	"interactive_cells", "open_inspector", "components", "add_selected_component",
+	"interactive_cells", "open_code_panel", "components", "add_selected_component", "add_empty_block", "add_control",
 	"push_history", "save_positions", "apply_metablock_intent", "refresh_graph",
-	"observe", "Service", "zeron", "zoom_at", "show_context_menu",
+	"observe", "Service", "zeron", "zoom_at", "show_context_menu", "reconnect_notebook",
 }
 
 function Host.attach(ctx)
@@ -124,7 +131,11 @@ function Host.attach(ctx)
 		for _, e in effects or {} do
 			if e.type == "open_library" then
 				ctx.library_category:set(e.category or "nodes")
-				ctx.library_open:set(true)
+				if ctx.open_library_drawer then ctx.open_library_drawer()
+				else
+					if ctx.close_right_panel then ctx.close_right_panel() end
+					ctx.library_open:set(true)
+				end
 			elseif e.type == "close_library" then
 				ctx.library_open:set(false)
 			elseif e.type == "notice" then
@@ -133,8 +144,8 @@ function Host.attach(ctx)
 				ctx.select_cell(e.id, e.additive == true)
 			elseif e.type == "deselect" then
 				ctx.selected_many:set({}); ctx.selected:set("")
-			elseif e.type == "open_inspector" then
-				ctx.open_inspector()
+			elseif e.type == "open_code" then
+				ctx.open_code_panel()
 			elseif e.type == "place_block" then
 				local found = false
 				for _, candidate in ctx.components:peek() do
@@ -148,6 +159,12 @@ function Host.attach(ctx)
 					end
 				end
 				if not found then ctx.notice:set("That block is no longer in the library — reopen Add and pick again") end
+			elseif e.type == "create_empty_block" then
+				ctx.add_empty_block({ x = e.x, y = e.y })
+			elseif e.type == "reconnect_notebook" then
+				ctx.reconnect_notebook({ x = e.x, y = e.y })
+			elseif e.type == "place_control" then
+				ctx.add_control(e.control_kind, { x = e.x, y = e.y })
 			elseif e.type == "pan_to" then
 				ctx.pan_x:set(e.x); ctx.pan_y:set(e.y)
 			elseif e.type == "wire_cursor" then
@@ -228,12 +245,13 @@ function Host.attach(ctx)
 	end
 
 	local function on_press(e)
+		if DEBUG_POINTER then ctx.notice:set("press " .. describe(e)) end
 		local keyboard_target = ctx.canvas_keyboard:peek()
 		if keyboard_target then keyboard_target:focus() end
 		local x, y = Canvas.point(e, ctx.zoom:peek(), ctx.pan_x:peek(), ctx.pan_y:peek())
-		local hit = if e.button == 2 then nil else hit_test(x, y)
+		local hit = if Interaction.button(e) == 2 then nil else hit_test(x, y)
 		local _, effects = Interaction.press(ix, {
-			button = e.button, shift = e.shift == true, clicks = e.clicks,
+			button = e.button, ctrl = e.ctrl, shift = e.shift == true, clicks = e.clicks,
 			local_x = e.local_x or 0, local_y = e.local_y or 0, wx = x, wy = y,
 		}, hit, press_opts())
 		dispatch(effects)
@@ -241,14 +259,17 @@ function Host.attach(ctx)
 
 	local function on_move(e)
 		local x, y = Canvas.point(e, ctx.zoom:peek(), ctx.pan_x:peek(), ctx.pan_y:peek())
-		local _, effects = Interaction.move(ix, { button = e.button, local_x = e.local_x or 0, local_y = e.local_y or 0, wx = x, wy = y }, { pan_x = ctx.pan_x:peek(), pan_y = ctx.pan_y:peek() })
+		local _, effects = Interaction.move(ix, { button = e.button, ctrl = e.ctrl, local_x = e.local_x or 0, local_y = e.local_y or 0, wx = x, wy = y }, { pan_x = ctx.pan_x:peek(), pan_y = ctx.pan_y:peek() })
 		dispatch(effects)
 	end
 
 	local function on_release(e)
+		if DEBUG_POINTER then ctx.notice:set("release " .. describe(e)) end
 		local x, y = Canvas.point(e, ctx.zoom:peek(), ctx.pan_x:peek(), ctx.pan_y:peek())
 		local _, effects = Interaction.release(ix, {
-			button = e.button, x = e.x, y = e.y,
+			button = e.button, ctrl = e.ctrl,
+			-- Fall back to canvas origin + local point when the runtime omits window coords.
+			x = e.x or ((ctx.canvas.x or 0) + (e.local_x or 0)), y = e.y or ((ctx.canvas.y or 0) + (e.local_y or 0)),
 			local_x = e.local_x or 0, local_y = e.local_y or 0, wx = x, wy = y,
 		})
 		dispatch(effects)
@@ -286,11 +307,20 @@ function Host.attach(ctx)
 			dispatch(select(2, Interaction.tool_selected(ix, next)))
 		end,
 		toggle_library = function(open)
-			ctx.library_open:set(open)
+			if open and ctx.open_library_drawer then ctx.open_library_drawer()
+			elseif not open and ctx.close_library_drawer then ctx.close_library_drawer()
+			else
+				if open and ctx.close_right_panel then ctx.close_right_panel() end
+				ctx.library_open:set(open)
+			end
 			dispatch(select(2, Interaction.library_toggled(ix, open)))
 		end,
+		open_code_panel = function() ctx.open_code_panel() end,
 		choose_item = function(component_id, callable)
 			dispatch(select(2, Interaction.library_item_chosen(ix, component_id, callable)))
+		end,
+		choose_control = function(control_kind)
+			dispatch(select(2, Interaction.control_chosen(ix, control_kind)))
 		end,
 		escape = function()
 			dispatch(select(2, Interaction.escape(ix)))

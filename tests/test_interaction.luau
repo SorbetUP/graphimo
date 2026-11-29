@@ -24,20 +24,33 @@ end
 
 local OPTS = { middle_pan = true, space_pan = true, session_active = true, in_metablock = false, pan_x = 0, pan_y = 0, selected = {} }
 
--- 1. Add pressed, then click empty grid without choosing: select + library closes, no creation.
+-- 1. Add is independent of Library. An unarmed click creates an empty Python block.
 do
 	local st = Interaction.new()
 	local _, fx1 = Interaction.add_pressed(st)
 	check("add sets tool", st.tool == "add", st.tool)
-	check("add opens library on nodes", effect_of(fx1, "open_library") and effect_of(fx1, "open_library").category == "nodes")
+	check("add does not open library", not has_effect(fx1, "open_library"))
 	local _, fx2 = Interaction.press(st, { button = 0, local_x = 100, local_y = 100, wx = 50, wy = 50 }, nil, OPTS)
-	check("empty click in add leaves add", st.tool == "select")
-	check("empty click in add closes library", has_effect(fx2, "close_library"))
-	check("no creation effect", not has_effect(fx2, "place_block"))
+	check("empty click creates ordinary block", effect_of(fx2, "create_empty_block") ~= nil)
+	check("empty click keeps add active", st.tool == "add")
+	check("library visibility is untouched", not has_effect(fx2, "close_library"))
 	check("no drag on empty add click", st.drag == nil)
 end
 
--- 2. Full creation flow: add -> choose -> canvas click -> placed, back to select.
+-- Add recovers an expired marimo attachment before attempting a mutation.
+do
+	local st = Interaction.new()
+	Interaction.add_pressed(st)
+	local opts = table.clone(OPTS)
+	opts.session_active = false
+	local _, effects = Interaction.press(st, { button = 0, local_x = 120, local_y = 90, wx = 60, wy = 45 }, nil, opts)
+	local reconnect = effect_of(effects, "reconnect_notebook")
+	check("missing session requests reconnect at canvas world position", reconnect ~= nil and reconnect.x == 60 and reconnect.y == 45)
+	check("missing session never creates directly", not has_effect(effects, "create_empty_block"))
+	check("MetaBlock scope refuses before reconnect", has_effect(select(2, Interaction.press(st, { button = 0 }, nil, { session_active = false, in_metablock = true })), "notice"))
+end
+
+-- 2. Choosing a callable arms persistent Add; multiple canvas clicks place it.
 do
 	local st = Interaction.new()
 	Interaction.add_pressed(st)
@@ -48,7 +61,9 @@ do
 	local _, fx2 = Interaction.press(st, { button = 0, local_x = 400, local_y = 300, wx = 200, wy = 150 }, nil, OPTS)
 	local placed = effect_of(fx2, "place_block")
 	check("canvas click places", placed ~= nil and placed.x == 200 and placed.y == 150)
-	check("back to select after place", st.tool == "select" and st.armed == nil)
+	check("add remains armed after place", st.tool == "add" and st.armed ~= nil and st.armed.component_id == "stdlib.http")
+	local _, fx3 = Interaction.press(st, { button = 0, local_x = 500, local_y = 350, wx = 250, wy = 175 }, nil, OPTS)
+	check("second click places same callable", effect_of(fx3, "place_block") ~= nil and st.tool == "add")
 end
 
 -- 3. Invariant: tool switch clears armed.
@@ -60,14 +75,25 @@ do
 	check("pan clears armed", st.armed == nil and st.tool == "pan")
 end
 
--- 4. Library close cancels add.
+-- Controls use the same persistent canvas placement flow as node callables.
+do
+	local st = Interaction.new()
+	local _, choose_fx = Interaction.control_chosen(st, "slider")
+	check("control choice arms Add and closes Library", st.tool == "add" and st.armed.kind == "control" and has_effect(choose_fx, "close_library"))
+	local _, place_fx = Interaction.press(st, { button = 0, wx = 120, wy = 80 }, nil, OPTS)
+	local placed = effect_of(place_fx, "place_control")
+	check("control click carries its kind and position", placed ~= nil and placed.control_kind == "slider" and placed.x == 120 and placed.y == 80)
+	check("control placement keeps Add armed", st.tool == "add" and st.armed.kind == "control")
+end
+
+-- 4. Closing Library does not change the active tool or armed placement.
 do
 	local st = Interaction.new()
 	Interaction.add_pressed(st)
 	Interaction.library_item_chosen(st, "a.b", "c")
 	local _, fx = Interaction.library_toggled(st, false)
-	check("library close cancels add", st.tool == "select" and st.armed == nil)
-	check("library close notices", has_effect(fx, "notice"))
+	check("library close preserves add", st.tool == "add" and st.armed ~= nil)
+	check("library close has no tool side effect", #fx == 0)
 end
 
 -- 5. Escape from armed placement: clears armed/tool, closes library, resets space.
@@ -179,11 +205,11 @@ do
 	check("end_wire carries source", w ~= nil and w.from.cell_id == "c1" and w.from.port == "out")
 end
 
--- 12. Double-click node opens inspector; node press on unselected node selects, on selected keeps multi.
+-- 12. Double-click node opens code; node press on unselected node selects, on selected keeps multi.
 do
 	local st = Interaction.new()
 	local _, fx = Interaction.press(st, { button = 0, clicks = 2, local_x = 100, local_y = 100, wx = 50, wy = 50 }, { type = "node", id = "c9" }, OPTS)
-	check("double click opens inspector", has_effect(fx, "open_inspector"))
+	check("double click opens code", has_effect(fx, "open_code"))
 	check("node press is pending, not yet a drag", st.drag ~= nil and st.drag.kind == "pending_node")
 	local _, fxm = Interaction.move(st, { button = 0, local_x = 130, local_y = 130, wx = 80, wy = 80 })
 	check("threshold crossing starts the node drag", st.drag.kind == "node" and has_effect(fxm, "start_node_drag"))
@@ -201,7 +227,7 @@ do
 	Interaction.add_pressed(st)
 	Interaction.library_item_chosen(st, "a.b", "c")
 	local _, fx = Interaction.press(st, { button = 0, local_x = 100, local_y = 100, wx = 50, wy = 50 }, { type = "node", id = "c9" }, OPTS)
-	check("placement beats node hit", has_effect(fx, "place_block") and st.drag == nil and st.tool == "select")
+	check("placement beats node hit and keeps Add active", has_effect(fx, "place_block") and st.drag == nil and st.tool == "add")
 end
 
 -- 14. Gesture ownership: second press ignored (even while a right click is pending);
@@ -286,7 +312,26 @@ do
 	check("reset clears all", st.tool == "select" and st.armed == nil and st.drag == nil and st.right == nil and st.marquee == nil and st.space == false)
 end
 
+-- 19. Button normalization and lost-release recovery (right click must never deadlock the canvas).
+do
+	check("string buttons normalized", Interaction.button({ button = "right" }) == 2 and Interaction.button({ button = "left" }) == 0 and Interaction.button({ button = "middle" }) == 1)
+	check("unknown button stays unknown", Interaction.button({ button = 7 }) == 7)
+	local st = Interaction.new()
+	Interaction.press(st, { button = "right", local_x = 50, local_y = 50 }, nil, OPTS)
+	check("named right button is pending", st.right ~= nil)
+	-- release lost, then the user right-clicks again: must recover and open the menu.
+	Interaction.press(st, { button = 2, local_x = 60, local_y = 60 }, nil, OPTS)
+	check("second right press recovers the lost release", st.right ~= nil and st.drag == nil)
+	local _, fx = Interaction.release(st, { button = 2, x = 5, y = 6, local_x = 60, local_y = 60 })
+	check("menu opens after recovery", has_effect(fx, "context_menu"))
+	-- a stale node drag of the same button is rolled back, then the new press proceeds.
+	local st2 = Interaction.new()
+	Interaction.press(st2, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, { type = "node", id = "c1" }, OPTS)
+	local _, fx2 = Interaction.press(st2, { button = 0, local_x = 90, local_y = 90, wx = 45, wy = 45 }, nil, OPTS)
+	check("stale same-button drag is cancelled", has_effect(fx2, "cancel_gesture") or has_effect(fx2, "cancel_node_drag"))
+end
+
 if #failures > 0 then
 	error("INTERACTION TESTS FAILED:\n" .. table.concat(failures, "\n"), 0)
 end
-print("INTERACTION_OK (" .. 18 .. " scenarios)")
+print("INTERACTION_OK (" .. 20 .. " scenarios)")

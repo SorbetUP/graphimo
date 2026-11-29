@@ -8,7 +8,6 @@ local json = runtime.json
 local make_state = runtime.make_state
 
 local inspect_payload = {
-	notebook = { path = "/tmp/lfw-demo/nb.py", session_id = "lfwprobe", url = "http://127.0.0.1:2721" },
 	cells = {
 		{ id = "cLib", source = "# Graphimo node library: ml/digits_torch.py:load_digits\nimport x\n", status = "idle", refs = {}, defs = { "__graphimo_c_abc_load_digits" } },
 		{
@@ -41,7 +40,20 @@ local components_payload = {
 }
 
 local add_counter = 0
+local restore_counter = 0
+local service_requests = {}
+local restored_ids = {}
 local function service_result(request_text)
+	local request = json.decode(request_text)
+	table.insert(service_requests, request)
+	if request.operation == "telemetry_config" then
+		return {
+			service_url = "http://127.0.0.1:0",
+			service_token = "test-token",
+			project_id = "test-project",
+			session_id = request.session_id,
+		}
+	end
 	if string.find(request_text, '"operation":"batch"', 1, true) then
 		return { operations = {
 			{ id = "groups", status = "ok", result = { items = {} } },
@@ -71,7 +83,19 @@ local function service_result(request_text)
 	end
 	if string.find(request_text, '"action":"notebook.run"', 1, true) then return { ok = true } end
 	if string.find(request_text, '"action":"notebook.delete"', 1, true) then return { ok = true } end
-	if string.find(request_text, '"action":"notebook.restore_cells"', 1, true) then return { cell_ids = { "r1", "r2" } } end
+	if request.action == "notebook.restore_cells" then
+		local cell_ids = {}
+		for _, record in request.args.records or {} do
+			restore_counter += 1
+			local cell_id = "paste" .. tostring(restore_counter)
+		table.insert(cell_ids, cell_id)
+			table.insert(restored_ids, cell_id)
+			table.insert(inspect_payload.cells, {
+				id = cell_id, source = record.source, status = "idle", refs = {}, defs = {},
+			})
+		end
+		return { cell_ids = cell_ids }
+	end
 	if string.find(request_text, '"action":"control.add"', 1, true) then
 		return { control_cell_id = "cc1", value_cell_id = "vc1", control_source = "# Graphimo control: slider\n", value_source = "v = 1\n", label = "Slider", value_name = "v" }
 	end
@@ -99,6 +123,17 @@ local function fake_run(program, args, opts)
 		local joined = table.concat(args, " ")
 		if string.find(joined, "/api/sessions", 1, true) then
 			stdout = json.encode({ lfwprobe = { session_id = "sess-1", path = "/tmp/lfw-demo/nb.py", filename = "/tmp/lfw-demo/nb.py" } }) .. "\n"
+		elseif string.find(joined, "/api/kernel/execute", 1, true) then
+			-- The live-kernel attach path configures telemetry through the real
+			-- marimo bridge before notebook.inspect can populate the graph.
+			stdout = table.concat({
+				"event: stdout",
+				'data: {"data":"GRAPHIMO_RESULT:{\\"ok\\":true}"}',
+				"",
+				"event: done",
+				'data: {"success":true}',
+				"",
+			}, "\n")
 		end
 	end
 	local p = {}
@@ -106,7 +141,8 @@ local function fake_run(program, args, opts)
 	return p
 end
 
-local factory = setmetatable({ registry = { pages = {}, tools = {}, opened_route = nil, run_log = run_log } }, {
+local opened_urls = {}
+local factory = setmetatable({ registry = { pages = {}, tools = {}, opened_route = nil, opened_urls = opened_urls, run_log = run_log, service_requests = service_requests, restored_ids = restored_ids, inspect_payload = inspect_payload } }, {
 	__call = function(self, _id)
 		return {
 			store = function(_key, def) return make_state(def) end,
@@ -114,7 +150,7 @@ local factory = setmetatable({ registry = { pages = {}, tools = {}, opened_route
 			page = function(p) table.insert(self.registry.pages, p) end,
 			run = fake_run,
 			open = function(route) self.registry.opened_route = route end,
-			open_url = function(_url) end,
+			open_url = function(open_url) table.insert(opened_urls, open_url) end,
 			primary = function() return nil end,
 			secondary = function() return nil end,
 		}

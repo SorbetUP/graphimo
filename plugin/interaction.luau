@@ -9,7 +9,8 @@
 --
 -- state:
 --   tool:    "select" | "pan" | "add"
---   armed:   nil | { component_id, callable }  -- block picked in the library, waiting for a canvas click
+--   armed:   nil | { kind = "component", component_id, callable }
+--          | { kind = "control", control_kind }
 --   space:   boolean                            -- space held (temporary pan)
 --   drag:    nil | { kind = "pan" | "node" | "wire" | "marquee", button, ... }
 --   right:   nil | { x, y }                     -- right button down; becomes a pan past the threshold
@@ -17,7 +18,7 @@
 --
 -- Invariants:
 --   tool ~= "add"        => armed == nil
---   library closed by the user => add mode cancelled
+--   library visibility is independent from the active tool and placement choice
 --   armed placement      => wins over node/port hit-testing on press
 --   right moved >= threshold => pan, never a context menu
 --   right released unmoved   => context menu effect, never a pan
@@ -31,7 +32,7 @@ Interaction.ZOOM_MIN, Interaction.ZOOM_MAX = 0.35, 2
 
 type State = {
 	tool: string,
-	armed: ({ component_id: string, callable: string }?)?,
+	armed: ({ kind: string, component_id: string?, callable: string?, control_kind: string? }?)?,
 	space: boolean,
 	drag: ({ [string]: any }?)?,
 	right: ({ x: number, y: number }?)?,
@@ -64,6 +65,33 @@ local function cancel_effect(drag)
 	return { type = "cancel_gesture" }
 end
 
+-- Normalise the pointer button. The runtime contract is not documented, so accept
+-- DOM numbers (0 left, 1 middle, 2 right) and common names. Unknown values stay
+-- unknown (ignored).
+local BUTTON_NAMES = { left = 0, primary = 0, main = 0, middle = 1, auxiliary = 1, right = 2, secondary = 2, context = 2 }
+function Interaction.button(e)
+	local b = e.button
+	if type(b) == "string" then b = BUTTON_NAMES[string.lower(b)] end
+	if b == nil then return nil end
+	return b
+end
+
+-- A press of a button whose gesture is still open means its release was lost
+-- (pointer left the window, a native menu stole it...). Recover instead of
+-- leaving the canvas deadlocked. Presses of OTHER buttons are still ignored.
+local function recover_lost_release(st: State, button)
+	if st.right ~= nil and button == 2 then
+		st.right = nil
+		return {}
+	end
+	local d = st.drag
+	if d ~= nil and d.button == button then
+		st.drag, st.marquee = nil, nil
+		return { cancel_effect(d) }
+	end
+	return {}
+end
+
 -- SELECT_TOOL. Invariant: tool ~= "add" => armed == nil. An active gesture is
 -- cancelled (with rollback data when it moved nodes).
 function Interaction.tool_selected(st: State, tool: string)
@@ -75,20 +103,21 @@ function Interaction.tool_selected(st: State, tool: string)
 	return st, effects
 end
 
--- ADD_PRESSED (dock + button, B): open the library on Nodes, nothing armed yet.
+-- ADD_PRESSED (dock + button, B): activate persistent placement without
+-- coupling the tool to the library panel. An unarmed Add click creates a plain
+-- Python cell; choosing a library callable arms that type for repeated placement.
 function Interaction.add_pressed(st: State)
 	st.armed = nil
 	st.tool = "add"
 	return st, fx(
-		{ type = "open_library", category = "nodes" },
-		{ type = "notice", text = "Pick a block in the library, then click the canvas to place it" }
+		{ type = "notice", text = "Add mode · click the canvas to create an empty Python block, or choose a block from the Library" }
 	)
 end
 
--- LIBRARY_ITEM_CHOSEN: one click on a block arms it and closes the library —
--- a single creation flow, no separate "add now" / "place later" semantics.
+-- LIBRARY_ITEM_CHOSEN: arm a callable and close the panel. Add remains active
+-- after placement so repeated clicks create repeated instances.
 function Interaction.library_item_chosen(st: State, component_id: string, callable: string)
-	st.armed = { component_id = component_id, callable = callable }
+	st.armed = { kind = "component", component_id = component_id, callable = callable }
 	st.tool = "add"
 	return st, fx(
 		{ type = "close_library" },
@@ -96,13 +125,17 @@ function Interaction.library_item_chosen(st: State, component_id: string, callab
 	)
 end
 
--- LIBRARY_TOGGLED by the user (toggle button, A, X). Closing the panel cancels
--- add mode, whichever control closed it.
+function Interaction.control_chosen(st: State, control_kind: string)
+	st.armed = { kind = "control", control_kind = control_kind }
+	st.tool = "add"
+	return st, fx(
+		{ type = "close_library" },
+		{ type = "notice", text = "Click on the canvas to place this control; Add stays active" }
+	)
+end
+
+-- Library visibility does not own or cancel the Add tool.
 function Interaction.library_toggled(st: State, open: boolean)
-	if not open and st.tool == "add" then
-		st.tool, st.armed = "select", nil
-		return st, fx({ type = "notice", text = "Add cancelled" })
-	end
 	return st, {}
 end
 
@@ -113,8 +146,8 @@ function Interaction.escape(st: State)
 	st.space = false
 	local cancelled = st.armed ~= nil or st.tool == "add"
 	st.armed, st.tool = nil, "select"
+	table.insert(effects, { type = "close_library" })
 	if cancelled then
-		table.insert(effects, { type = "close_library" })
 		table.insert(effects, { type = "notice", text = "Placement cancelled" })
 	end
 	return st, effects
@@ -129,20 +162,21 @@ end
 -- hit: nil | { type = "node", id } | { type = "output_port", cell_id, port, variable, output_index }
 --      | { type = "input_port", cell_id, port }
 -- opts: { middle_pan, space_pan, session_active, in_metablock, pan_x, pan_y, selected }
-function Interaction.press(st: State, e, hit, opts)
+local function press_inner(st: State, e, hit, opts)
+	local button = Interaction.button(e)
 	opts = opts or {}
 	-- Unknown buttons are ignored entirely (never treated as a left click).
-	if e.button ~= nil and e.button ~= 0 and e.button ~= 1 and e.button ~= 2 then return st, {} end
+	if button ~= nil and button ~= 0 and button ~= 1 and button ~= 2 then return st, {} end
 	-- One pointer owns at most one gesture: a second button press is ignored,
 	-- whether the active gesture is a classified drag or a pending right click.
 	if st.drag ~= nil or st.right ~= nil then return st, {} end
-	if e.button == 2 then
+	if button == 2 then
 		-- Right down is only a *pending* gesture: the menu-vs-pan decision is
 		-- made on move (threshold) or release, never here.
 		st.right = { x = e.local_x or 0, y = e.local_y or 0 }
 		return st, {}
 	end
-	if e.button == 1 then
+	if button == 1 then
 		-- Middle button: pan only if enabled, otherwise fully ignored (never
 		-- falls into the left-button select/place branches).
 		if opts.middle_pan ~= false then
@@ -152,17 +186,28 @@ function Interaction.press(st: State, e, hit, opts)
 	end
 	local pan_now = st.tool == "pan" or (st.space and opts.space_pan ~= false)
 	if pan_now then
-		st.drag = { kind = "pan", button = e.button, x = e.local_x or 0, y = e.local_y or 0, px = opts.pan_x or 0, py = opts.pan_y or 0 }
+		st.drag = { kind = "pan", button = button, x = e.local_x or 0, y = e.local_y or 0, px = opts.pan_x or 0, py = opts.pan_y or 0 }
 		return st, {}
 	end
-	-- Armed placement wins over everything, even over an existing node.
-	if st.armed and opts.session_active and not opts.in_metablock then
-		local armed = st.armed
-		st.armed, st.tool = nil, "select"
-		return st, fx({ type = "place_block", component_id = armed.component_id, callable = armed.callable, x = e.wx or 0, y = e.wy or 0 })
+	-- Add is a persistent canvas tool and wins over every hit-test. If no
+	-- callable has been chosen yet, create an empty ordinary Python cell.
+	if st.tool == "add" then
+		if opts.in_metablock then
+			return st, fx({ type = "notice", text = "Leave the MetaBlock scope to add a notebook block" })
+		end
+		if not opts.session_active then
+			return st, fx({ type = "reconnect_notebook", x = e.wx or 0, y = e.wy or 0 })
+		end
+		if st.armed then
+			if st.armed.kind == "control" then
+				return st, fx({ type = "place_control", control_kind = st.armed.control_kind, x = e.wx or 0, y = e.wy or 0 })
+			end
+			return st, fx({ type = "place_block", component_id = st.armed.component_id, callable = st.armed.callable, x = e.wx or 0, y = e.wy or 0 })
+		end
+		return st, fx({ type = "create_empty_block", x = e.wx or 0, y = e.wy or 0 })
 	end
 	if hit and hit.type == "output_port" then
-		st.drag = { kind = "wire", button = e.button, cell_id = hit.cell_id, port = hit.port, variable = hit.variable, output_index = hit.output_index, cursor = { x = e.wx or 0, y = e.wy or 0 } }
+		st.drag = { kind = "wire", button = button, cell_id = hit.cell_id, port = hit.port, variable = hit.variable, output_index = hit.output_index, cursor = { x = e.wx or 0, y = e.wy or 0 } }
 		return st, fx(
 			{ type = "select", id = hit.cell_id, additive = e.shift == true },
 			{ type = "wire_cursor", cursor = { x = e.wx or 0, y = e.wy or 0 } }
@@ -175,7 +220,7 @@ function Interaction.press(st: State, e, hit, opts)
 		-- A node press is only a *pending* gesture: the drag starts when the
 		-- pointer moves past the threshold, so a plain click never drags,
 		-- never saves, never creates history.
-		st.drag = { kind = "pending_node", button = e.button, id = hit.id, sx = e.local_x or 0, sy = e.local_y or 0, wx = e.wx or 0, wy = e.wy or 0, shift = e.shift == true }
+		st.drag = { kind = "pending_node", button = button, id = hit.id, sx = e.local_x or 0, sy = e.local_y or 0, wx = e.wx or 0, wy = e.wy or 0, shift = e.shift == true }
 		local effects = {}
 		-- Only (re)select when needed: an already-selected node keeps the
 		-- multi-selection for the drag.
@@ -183,7 +228,7 @@ function Interaction.press(st: State, e, hit, opts)
 		if e.shift == true or not already then
 			table.insert(effects, { type = "select", id = hit.id, additive = e.shift == true })
 		end
-		if e.clicks == 2 then table.insert(effects, { type = "open_inspector" }) end
+		if e.clicks == 2 then table.insert(effects, { type = "open_code" }) end
 		return st, effects
 	end
 	-- Empty canvas.
@@ -195,7 +240,7 @@ function Interaction.press(st: State, e, hit, opts)
 		-- Select + drag on the background is a marquee, not a pan: Select and
 		-- Pan are genuinely different modes. Also pending until the threshold,
 		-- so a zero-size marquee can never select by accident.
-		st.drag = { kind = "pending_background", button = e.button, shift = e.shift == true, sx = e.local_x or 0, sy = e.local_y or 0, x0 = e.wx or 0, y0 = e.wy or 0, x1 = e.wx or 0, y1 = e.wy or 0 }
+		st.drag = { kind = "pending_background", button = button, shift = e.shift == true, sx = e.local_x or 0, sy = e.local_y or 0, x0 = e.wx or 0, y0 = e.wy or 0, x1 = e.wx or 0, y1 = e.wy or 0 }
 		st.marquee = nil
 		-- Deselect immediately on a plain background click; the marquee
 		-- itself only appears once the drag threshold is crossed.
@@ -205,11 +250,19 @@ function Interaction.press(st: State, e, hit, opts)
 	return st, {}
 end
 
+function Interaction.press(st: State, e, hit, opts)
+	local effects = recover_lost_release(st, Interaction.button(e))
+	local _, rest = press_inner(st, e, hit, opts)
+	for _, f in rest do table.insert(effects, f) end
+	return st, effects
+end
+
 -- MOVE. e: { button, local_x, local_y, wx, wy }
 -- opts: { pan_x, pan_y }
 function Interaction.move(st: State, e, opts)
+	local button = Interaction.button(e)
 	opts = opts or {}
-	if st.right and (e.button == nil or e.button == 2) then
+	if st.right and (button == nil or button == 2) then
 		local rx, ry = st.right.x, st.right.y
 		local dx, dy = (e.local_x or 0) - rx, (e.local_y or 0) - ry
 		if dx * dx + dy * dy >= Interaction.RIGHT_DRAG_THRESHOLD * Interaction.RIGHT_DRAG_THRESHOLD then
@@ -224,7 +277,7 @@ function Interaction.move(st: State, e, opts)
 	local d = st.drag
 	if not d then return st, {} end
 	-- A move from a button that does not own the gesture is ignored.
-	if e.button ~= nil and e.button ~= d.button then return st, {} end
+	if button ~= nil and button ~= d.button then return st, {} end
 	if d.kind == "pending_node" then
 		local dx, dy = (e.local_x or 0) - d.sx, (e.local_y or 0) - d.sy
 		if dx * dx + dy * dy >= Interaction.RIGHT_DRAG_THRESHOLD * Interaction.RIGHT_DRAG_THRESHOLD then
@@ -268,13 +321,14 @@ end
 
 -- RELEASE. e: { button, x, y, local_x, local_y, wx, wy }
 function Interaction.release(st: State, e)
+	local button = Interaction.button(e)
 	-- A release from a button that does not own the gesture changes nothing —
 	-- check ownership BEFORE clearing anything.
-	if st.drag and e.button ~= nil and e.button ~= st.drag.button then
+	if st.drag and button ~= nil and button ~= st.drag.button then
 		return st, {}
 	end
 	if st.right then
-		if e.button ~= nil and e.button ~= 2 then
+		if button ~= nil and button ~= 2 then
 			return st, {} -- the right button is still held; keep the pending gesture
 		end
 		st.right = nil

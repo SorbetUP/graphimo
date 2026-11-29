@@ -1,0 +1,7 @@
+interface:
+  display_name: "Graphimo Runtime Debug"
+  short_description: "Trace Graphimo bugs through code and live Zeron"
+  default_prompt: "Use $graphimo-runtime-debug to reproduce this Graphimo issue, trace its runtime path, and verify a narrow fix."
+
+policy:
+  allow_implicit_invocation: true

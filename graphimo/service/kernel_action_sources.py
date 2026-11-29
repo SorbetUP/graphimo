@@ -53,7 +53,7 @@ def notebook_action_source(action: str, encoded_payload: str) -> str:
         common.extend(
             [
                 "    source = payload.get('source')",
-                "    if not isinstance(source, str) or not source.strip(): raise ValueError('cell source must be non-empty text')",
+                "    if not isinstance(source, str) or (not source.strip() and source != ''): raise ValueError('cell source must be empty or non-whitespace text')",
                 "    if len(source.encode('utf-8')) > 1048576: raise ValueError('cell source exceeds 1 MiB')",
                 "    compile(source, '<graphimo-service-cell>', 'exec')",
                 "    cell_id = ctx.create_cell(source, hide_code=False)",

@@ -26,7 +26,7 @@ end
 local ui_stub = { use_state = function(v) return state(v) end }
 
 local function make_ctx()
-	local calls = { added = {}, notices = {}, selected = {}, histories = {}, menus = {}, saves = 0, library = state(false), category = state("nodes") }
+	local calls = { added = {}, empty_added = {}, reconnects = {}, controls = {}, notices = {}, selected = {}, histories = {}, menus = {}, saves = 0, library = state(false), panel = state(""), category = state("nodes") }
 	local cells = {
 		{ id = "c1", source = "x = 1", refs = { "y" }, defs = { "x" } },
 	}
@@ -39,6 +39,9 @@ local function make_ctx()
 		snapshot = state({ notebook = { path = "/tmp/nb.py" }, cells = cells, edges = {} }),
 		notice = state(""),
 		library_open = calls.library,
+		close_right_panel = function() calls.panel:set("") end,
+		open_library_drawer = function() calls.panel:set(""); calls.library:set(true) end,
+		close_library_drawer = function() calls.panel:set(""); calls.library:set(false) end,
 		library_category = calls.category,
 		tool = state("select"),
 		armed_place = state(nil),
@@ -60,11 +63,14 @@ local function make_ctx()
 			return c
 		end,
 		interactive_cells = function() return cells end,
-		open_inspector = function() calls.inspector = (calls.inspector or 0) + 1 end,
+		open_code_panel = function() calls.code_panel = (calls.code_panel or 0) + 1; calls.library:set(false); calls.panel:set("code") end,
 		components = state({ { id = "stdlib.http", callables = { { name = "fetch", signature = "(url)" } } } }),
 		add_selected_component = function(item, callable, point)
 			table.insert(calls.added, { id = item.id, callable = callable.name, x = point.x, y = point.y })
 		end,
+		add_empty_block = function(point) table.insert(calls.empty_added, point) end,
+		reconnect_notebook = function(point) table.insert(calls.reconnects, point) end,
+		add_control = function(kind, point) table.insert(calls.controls, { kind = kind, point = point }) end,
 		push_history = function(h) table.insert(calls.histories, h) end,
 		save_positions = function() calls.saves += 1 end,
 		apply_metablock_intent = function() end,
@@ -89,6 +95,21 @@ local function make_ctx()
 	return ctx
 end
 
+-- The Library and Code/Logs use one right-drawer slot. Opening either side
+-- closes the other, and closing Library must not reveal an old panel.
+do
+	local ctx = make_ctx()
+	local host = Host.attach(ctx)
+	host.open_code_panel()
+	check("opening Code closes Library", ctx.library_open:peek() == false and ctx._calls.panel:peek() == "code")
+	host.toggle_library(true)
+	check("opening Library closes Code", ctx.library_open:peek() == true and ctx._calls.panel:peek() == "")
+	host.toggle_library(false)
+	check("closing Library leaves no hidden Code drawer", ctx.library_open:peek() == false and ctx._calls.panel:peek() == "")
+	host.open_code_panel()
+	check("Code can reopen after Library closes", ctx.library_open:peek() == false and ctx._calls.panel:peek() == "code")
+end
+
 -- 1. attach rejects a missing dependency immediately (the nil-dependency bug class).
 do
 	local ctx = make_ctx()
@@ -97,18 +118,56 @@ do
 	check("attach fails fast on missing dep", not ok and string.find(tostring(err), "add_selected_component") ~= nil, tostring(err))
 end
 
--- 2. Full add flow through the real handlers: effects actually execute.
+-- 2. Add stays persistent, creates an empty block by default, and can place a
+-- chosen library callable repeatedly without opening the Library itself.
 do
 	local ctx = make_ctx()
 	local host = Host.attach(ctx)
 	host.arm_add()
-	check("arm_add opens library on nodes", ctx.library_open:peek() == true and ctx.library_category:peek() == "nodes")
+	check("arm_add is independent of library", ctx.tool:peek() == "add" and ctx.library_open:peek() == false)
+	host.on_press({ button = 0, local_x = 400, local_y = 300 })
+	check("unarmed Add creates empty Python block", #ctx._calls.empty_added == 1 and ctx._calls.empty_added[1].x == 400 and ctx._calls.empty_added[1].y == 300)
+	check("empty block keeps Add active", ctx.tool:peek() == "add")
+	host.toggle_library(true)
+	check("opening Library preserves Add", ctx.tool:peek() == "add" and ctx.library_open:peek() == true)
 	host.choose_item("stdlib.http", "fetch")
 	check("choose closes library and arms", ctx.library_open:peek() == false and ctx.armed_place:peek() ~= nil)
 	-- canvas click on empty space at world (200,150) => local (200,150) at zoom 1 pan 0
 	host.on_press({ button = 0, local_x = 200, local_y = 150 })
-	check("place_block executed exactly one add", #ctx._calls.added == 1 and ctx._calls.added[1].id == "stdlib.http" and ctx._calls.added[1].x == 200 and ctx._calls.added[1].y == 150, #ctx._calls.added)
-	check("tool back to select", ctx.tool:peek() == "select" and ctx.armed_place:peek() == nil)
+	check("place_block executed", #ctx._calls.added == 1 and ctx._calls.added[1].id == "stdlib.http" and ctx._calls.added[1].x == 200 and ctx._calls.added[1].y == 150, #ctx._calls.added)
+	check("tool and callable remain armed", ctx.tool:peek() == "add" and ctx.armed_place:peek() ~= nil)
+	host.on_press({ button = 0, local_x = 250, local_y = 180 })
+	check("second placement reuses callable", #ctx._calls.added == 2 and ctx._calls.added[2].id == "stdlib.http")
+end
+
+-- Add's shared warning is raised before add_empty_block for either missing
+-- active session or an active MetaBlock scope.
+do
+	local no_session = make_ctx()
+	no_session.session_id:set("")
+	local host_no_session = Host.attach(no_session)
+	host_no_session.arm_add()
+	host_no_session.on_press({ button = 0, local_x = 100, local_y = 110 })
+	check("empty session requests reconnect at clicked position", #no_session._calls.empty_added == 0 and #no_session._calls.reconnects == 1 and no_session._calls.reconnects[1].x == 100 and no_session._calls.reconnects[1].y == 110)
+
+	local in_metablock = make_ctx()
+	in_metablock.active_metablock:set("model-scope")
+	local host_metablock = Host.attach(in_metablock)
+	host_metablock.arm_add()
+	host_metablock.on_press({ button = 0, local_x = 100, local_y = 110 })
+	check("MetaBlock scope refuses notebook block creation", #in_metablock._calls.empty_added == 0 and #in_metablock._calls.reconnects == 0 and in_metablock.notice:peek() == "Leave the MetaBlock scope to add a notebook block")
+end
+
+-- 3. Controls use the same choose-then-place flow as node callables.
+do
+	local ctx = make_ctx()
+	local host = Host.attach(ctx)
+	host.toggle_library(true)
+	host.choose_control("slider")
+	check("control choice closes Library and arms Add", ctx.library_open:peek() == false and ctx.tool:peek() == "add" and ctx.armed_place:peek().kind == "control")
+	host.on_press({ button = 0, local_x = 450, local_y = 320 })
+	check("canvas click places selected control", #ctx._calls.controls == 1 and ctx._calls.controls[1].kind == "slider" and ctx._calls.controls[1].point.x == 450 and ctx._calls.controls[1].point.y == 320)
+	check("control placement keeps Add active", ctx.tool:peek() == "add" and ctx.armed_place:peek().kind == "control")
 end
 
 -- 3. Node drag: end carries before_positions; history only when positions changed.
@@ -177,6 +236,20 @@ do
 	check("shift marquee adds c1 and keeps other", many.c1 == true and many.other == true)
 end
 
+-- 9. Runtime button aliases and missing window coordinates survive host wiring.
+do
+	local ctx = make_ctx()
+	ctx.canvas.x, ctx.canvas.y = 30, 40
+	local host = Host.attach(ctx)
+	host.on_press({ button = "right", local_x = 10, local_y = 20 })
+	host.on_release({ button = "right", local_x = 12, local_y = 34 })
+	check("named right button opens menu", #ctx._calls.menus == 1)
+	check("menu coordinates fall back to canvas origin", ctx._calls.menus[1].x == 42 and ctx._calls.menus[1].y == 74)
+	host.arm_add()
+	host.on_press({ button = "left", local_x = 100, local_y = 110 })
+	check("named left button reaches Add placement", #ctx._calls.empty_added == 1 and ctx._calls.empty_added[1].x == 100 and ctx._calls.empty_added[1].y == 110)
+end
+
 -- 7. Wheel: consumed only when an effect is produced.
 do
 	local ctx = make_ctx()
@@ -201,4 +274,4 @@ end
 if #failures > 0 then
 	error("INTERACTION HOST TESTS FAILED:\n" .. table.concat(failures, "\n"), 0)
 end
-print("INTERACTION_HOST_OK (9 scenarios)")
+print("INTERACTION_HOST_OK (12 scenarios)")

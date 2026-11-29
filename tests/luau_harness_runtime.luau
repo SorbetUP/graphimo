@@ -3,7 +3,7 @@
 -- wrapper prepends `local ui = require("../luau_harness_runtime").ui` to every
 -- generated plugin module copy under tests/.harness/.
 
-local M = { failures = {}, after_queue = {} }
+local M = { failures = {}, after_queue = {}, focused_element = nil, clipboard_text = "", clipboard_writes = {}, component_state_sets = {} }
 
 local function fail(msg)
 	table.insert(M.failures, msg)
@@ -119,6 +119,8 @@ local function make_state(v)
 end
 M.make_state = make_state
 
+local component_frame
+
 ------------------------------------------------------------------ nodes ----
 local function comp(kind)
 	return function(props)
@@ -129,7 +131,14 @@ end
 local ui = {
 	json = json,
 	null = {},
-	use_state = function(v) return make_state(v) end,
+	use_state = function(v)
+		if not component_frame then return make_state(v) end
+		component_frame.index += 1
+		if component_frame.states[component_frame.index] == nil then
+			component_frame.states[component_frame.index] = make_state(v)
+		end
+		return component_frame.states[component_frame.index]
+	end,
 	state = function(v) return make_state(v) end,
 	computed = function(fn)
 		local s = make_state(nil)
@@ -138,13 +147,21 @@ local ui = {
 		return s
 	end,
 	ref = function()
-		return { peek = function() return { focus = function() end, width = 800, height = 600 } end,
-			get = function() return { focus = function() end, width = 800, height = 600 } end }
+		local element = { width = 800, height = 600 }
+		element.focus = function() M.focused_element = element end
+		return { peek = function() return element end, get = function() return element end }
 	end,
 	show = function(cond, child) return { __show = true, cond = cond, child = child } end,
 	each = function(list, fn, opts) return { __each = true, list = list, fn = fn, opts = opts } end,
 	after = function(_ms, fn) table.insert(M.after_queue, fn) end,
-	clipboard = { write = function(_v) return true end, read = function() return "" end },
+	clipboard = {
+		write = function(value)
+			M.clipboard_text = value
+			table.insert(M.clipboard_writes, value)
+			return true
+		end,
+		read = function() return M.clipboard_text end,
+	},
 	save_file = function(_opts)
 		local p = {}
 		function p:after(s) s({ path = "/tmp/lfw-demo/new_nb.py" }); return nil end
@@ -187,7 +204,16 @@ local ui = {
 	on_cleanup = function(_fn) end,
 	use_context = function(_key) return nil end,
 	component = function(fn, _name)
-		return function(props) return fn(props) end
+		local states = {}
+		table.insert(M.component_state_sets, states)
+		return function(props)
+			local parent = component_frame
+			component_frame = { states = states, index = 0 }
+			local ok, result = pcall(fn, props)
+			component_frame = parent
+			if not ok then error(result, 0) end
+			return result
+		end
 	end,
 	add = function(_node) end,
 	change = function(_sel, _node) end,

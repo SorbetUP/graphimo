@@ -9,6 +9,7 @@
 
 local runtime = require("./luau_harness_runtime")
 local zeron_factory = require("./luau_harness_zeron")
+local Canvas = require("./.harness/canvas")
 local after_queue = runtime.after_queue
 local failures = runtime.failures
 
@@ -41,6 +42,8 @@ local function eval_cond(cond)
 end
 
 local on_key_handler = nil
+local canvas_key_ref = nil
+local canvas_pointer_surface = nil
 local function walk(node, visit)
 	if type(node) ~= "table" then return end
 	if node.__show then
@@ -92,10 +95,24 @@ local function collect_buttons(tree)
 	walk(tree, function(node)
 		local props = node.props or {}
 		if type(props.on_click) == "function" then
-			table.insert(buttons, { label = tostring(props[1] or props.label or ""), fn = props.on_click, kind = node.__kind or "?" })
+			table.insert(buttons, { label = tostring(props.label or props[1] or ""), fn = props.on_click, kind = node.__kind or "?" })
 		end
 	end)
 	return buttons
+end
+
+local function collect_text_values(tree)
+	local values = {}
+	walk(tree, function(node)
+		if node.__kind ~= "text" then return end
+		local value = (node.props or {})[1]
+		if type(value) == "function" then
+			local ok, result = pcall(value)
+			if ok then value = result end
+		end
+		if type(value) == "string" then table.insert(values, value) end
+	end)
+	return values
 end
 
 local function exercise_tree(tree, label, skip_buttons)
@@ -106,10 +123,16 @@ local function exercise_tree(tree, label, skip_buttons)
 			guard(label .. " draw " .. kind, function() props.draw(fake_canvas(), 800, 600) end)
 		end
 		if type(props.on_mount) == "function" then
-			guard(label .. " on_mount " .. kind, function() props.on_mount({ focus = function() end }) end)
+			local element = if props.ref and type(props.ref.peek) == "function" then props.ref:peek() else { focus = function() end }
+			guard(label .. " on_mount " .. kind, function() props.on_mount(element) end)
 		end
 		if type(props.on_key) == "function" then
 			on_key_handler = props.on_key
+			canvas_key_ref = props.ref
+		end
+		if type(props.on_press) == "function" and type(props.on_release) == "function"
+			and type(props.on_pointer_move) == "function" and props.pointer_events == "auto" then
+			canvas_pointer_surface = props
 		end
 		if not skip_buttons and type(props.on_click) == "function" then
 			guard(label .. " on_click " .. kind, function() props.on_click() end)
@@ -146,6 +169,20 @@ local function drain_after(cap)
 	end
 end
 
+local function dispatch_canvas_key(event, label)
+	if not canvas_key_ref or runtime.focused_element ~= canvas_key_ref:peek() then
+		fail((label or "canvas key") .. " was not delivered because the keyboard element lacked focus")
+		return false
+	end
+	if not on_key_handler then
+		fail((label or "canvas key") .. " has no handler")
+		return false
+	end
+	local handled = on_key_handler(fake_event(event))
+	if handled ~= true then fail((label or "canvas key") .. " was not handled") end
+	return handled == true
+end
+
 --------------------------------------------------------------- scenario ----
 local page = registry.pages[1]
 guard("page.build (empty)", function()
@@ -154,8 +191,9 @@ end)
 drain_after(50)
 
 -- open the canned notebook through the real "Open notebook" handler chain
+local tree
 guard("open notebook flow", function()
-	local tree = page.build({})
+	tree = page.build({})
 	walk(tree, function(node)
 		local props = node.props or {}
 		if type(props.on_click) == "function" and node.__kind == "button" then
@@ -170,7 +208,108 @@ drain_after(200)
 -- selection opening the inspector rail) are visible to later walks of the
 -- same tree. Presets must be active before its Insert/Add block buttons are
 -- collected.
-local tree = page.build({})
+tree = tree or page.build({})
+-- The notebook.inspect fixture omits its notebook envelope; refresh runs above
+-- exercise the UI boundary normalizer against the still-live cell/edge graph.
+
+-- Capture the real page handlers, then select fixture cell c2 through the
+-- canvas host at its default world-to-screen location before any pointer or
+-- wheel smoke interactions alter the camera.
+walk(tree, function(node)
+	local props = node.props or {}
+	if type(props.on_key) == "function" then on_key_handler = props.on_key; canvas_key_ref = props.ref end
+	if type(props.on_press) == "function" and type(props.on_release) == "function"
+		and type(props.on_pointer_move) == "function" and props.pointer_events == "auto" then
+		canvas_pointer_surface = props
+	end
+end)
+
+local clicked_cell
+if not canvas_pointer_surface then
+	fail("canvas pointer event surface was not found")
+else
+	-- Fit with the actual canvas shortcut so the known fixture cell lies in the
+	-- viewport, then click its computed center through the host.
+	if canvas_key_ref then canvas_key_ref:peek().focus() end
+	dispatch_canvas_key({ key = "0", cmd = true }, "Cmd+0 before clipboard")
+	local c1, c2
+	for _, candidate in registry.inspect_payload.cells do
+		if candidate.id == "c1" then c1 = candidate elseif candidate.id == "c2" then c2 = candidate end
+	end
+	local point
+	if c1 and c2 then
+		local left, top = 400, 80
+		local right = 720 + Canvas.width
+		local bottom = math.max(top + Canvas.height(c1), top + Canvas.height(c2))
+		local scale = math.clamp(math.min((800 - 64) / (right - left), (600 - 64) / (bottom - top), 1.3), 0.35, 1.3)
+		local pan_x = (800 - (right - left) * scale) / 2 - left * scale
+		local pan_y = (600 - (bottom - top) * scale) / 2 - top * scale
+		point = { x = pan_x + (720 + Canvas.width / 2) * scale, y = pan_y + (80 + Canvas.height(c2) / 2) * scale }
+	end
+	if not point then
+		fail("c2 fixture block was unavailable for canvas selection")
+	else
+		local click = fake_event({ local_x = point.x, local_y = point.y, x = point.x, y = point.y, button = 0 })
+		canvas_pointer_surface.on_press(click)
+		canvas_pointer_surface.on_release(click)
+		if not canvas_key_ref or runtime.focused_element ~= canvas_key_ref:peek() then
+			fail("canvas host selection did not focus the keyboard element")
+		else
+			local writes_before = #runtime.clipboard_writes
+			dispatch_canvas_key({ key = "c", cmd = true }, "Cmd+C")
+			if #runtime.clipboard_writes ~= writes_before + 1 then
+				fail("Cmd+C did not write exactly one system clipboard value")
+			else
+				local ok, payload = pcall(runtime.json.decode, runtime.clipboard_text)
+				if not ok or type(payload) ~= "table" or payload.app ~= "graphimo" or type(payload.cells) ~= "table" then
+					fail("Cmd+C clipboard value is not the Graphimo cells envelope")
+				else
+					local record = payload.cells[1]
+					if #payload.cells ~= 1 or type(record) ~= "table" or record.id ~= "c2"
+						or record.source ~= c2.source or record.x ~= 720 or record.y ~= 80 then
+						fail("Cmd+C did not serialize c2 selected through the canvas host")
+					else
+						clicked_cell = table.clone(record)
+					end
+				end
+			end
+		end
+	end
+end
+
+if not clicked_cell then fail("host click plus Cmd+C did not serialize a selected fixture block") end
+
+local restore_count_before = 0
+for _, request in registry.service_requests do
+	if request.action == "notebook.restore_cells" then restore_count_before += 1 end
+end
+if dispatch_canvas_key({ key = "v", ctrl = true }, "Ctrl+V") then
+	drain_after(100)
+	local restore_count_after, restore_request = 0, nil
+	for _, request in registry.service_requests do
+		if request.action == "notebook.restore_cells" then restore_count_after += 1; restore_request = request end
+	end
+	if restore_count_after ~= restore_count_before + 1 or type(restore_request) ~= "table" then
+		fail("Ctrl+V did not issue exactly one notebook.restore_cells request")
+	else
+		local records = restore_request.args and restore_request.args.records or {}
+		if #records ~= 1 or not clicked_cell or records[1].source ~= clicked_cell.source
+			or records[1].x ~= clicked_cell.x or records[1].y ~= clicked_cell.y then
+			fail("notebook.restore_cells did not receive the copied source and position")
+		end
+		local new_id = registry.restored_ids[#registry.restored_ids]
+		local saved_layout
+		for _, request in registry.service_requests do
+			if request.action == "layout.set" and request.args and request.args.layout and new_id and request.args.layout[new_id] then
+				saved_layout = request.args.layout[new_id]
+			end
+		end
+		if not new_id or not saved_layout or saved_layout.x ~= clicked_cell.x + 40 or saved_layout.y ~= clicked_cell.y + 40 then
+			fail("paste did not save the returned cell ID at the copied position offset by +40,+40")
+		end
+	end
+end
+
 guard("page.build (populated) library toggle", function()
 	for _, button in collect_buttons(tree) do
 		if button.label == "Library" then guard("library toggle on_click", button.fn) end
@@ -215,11 +354,12 @@ end
 exercise_tree(tree, "logs", true)
 drain_after(200)
 
--- keyboard shortcuts on the canvas key handler
+-- Remaining keyboard shortcuts are smoke-tested separately; C/V are covered
+-- above by the behavioral scenario with selected state and side-effect checks.
 if on_key_handler then
 	local keys = {
 		{ key = "z", cmd = true }, { key = "z", cmd = true, shift = true }, { key = "y", ctrl = true },
-		{ key = "c", cmd = true }, { key = "v", meta = true }, { key = "a", cmd = true }, { key = "d", cmd = true },
+		{ key = "a", cmd = true }, { key = "d", cmd = true },
 		{ key = "delete" }, { key = "backspace" }, { key = "escape" }, { key = "r" }, { key = "o" },
 		{ key = "arrowleft" }, { key = "arrowright", shift = true }, { key = "arrowup" }, { key = "arrowdown" },
 		{ key = "+" }, { key = "-" }, { key = "0", cmd = true }, { key = "enter" },
@@ -239,6 +379,21 @@ for _, tool in registry.tools do
 		local result = tool.run({})
 		if type(result) == "table" and type(result.after) == "function" then result:after(function() end, function() end) end
 	end)
+end
+
+local code_tool, returned_code
+for _, tool in registry.tools do if tool.name == "open_code" then code_tool = tool end end
+if not code_tool then fail("open_code tool missing") else
+	guard("open_code returns selected source", function()
+		local result = code_tool.run({ path = "/tmp/lfw-demo/nb.py", cell_id = "c2" })
+		if type(result) == "table" and type(result.after) == "function" then
+			result:after(function(value) returned_code = value end, function(err) fail("open_code failed: " .. tostring(err)) end)
+		end
+	end)
+	if type(returned_code) ~= "table" or returned_code.source ~= "x = 1\nprint(x)" then
+		fail("open_code did not return the requested cell source")
+	end
+	if #registry.opened_urls > 0 then fail("open_code tool navigated to an external URL") end
 end
 
 drain_after(100)

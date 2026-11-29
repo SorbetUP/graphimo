@@ -1,0 +1,11 @@
+local Drawers = require("../plugin/panel_drawers")
+
+local state = Drawers.open_panel("code")
+assert(state.library_open == false and state.panel_mode == "code", "opening Code must close Library")
+state = Drawers.open_library()
+assert(state.library_open == true and state.panel_mode == "", "opening Library must close Code")
+state = Drawers.close_library()
+assert(state.library_open == false and state.panel_mode == "", "closing Library must not reveal a hidden panel")
+state = Drawers.open_panel("logs")
+assert(state.library_open == false and state.panel_mode == "logs", "opening Logs must close Library")
+print("PANEL_DRAWERS_OK")

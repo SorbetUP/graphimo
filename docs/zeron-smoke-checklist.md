@@ -6,23 +6,35 @@ change to `plugin/*.luau` or to `notebook.inspect`:
 
 ## Layout
 
-- [ ] Top bar is light: Graphimo mark + name + notebook basename on the left,
-      kernel status dot ("Kernel connected" / "No notebook"), then at most
-      Refresh / Open notebook / New notebook on the right.
-- [ ] Left rail (300 px) = Library: search field on top, category tabs
-      (Nodes / Controls / MetaBlocks / Presets / Artifacts), and only the
-      active category's content below. Presets keeps "Insert · …" pipelines and
-      "Add block · …" block files; Artifacts lists `artifact.list` / `run.list`.
-- [ ] Center = the canvas well (darker surface); Run / Open code / Delete /
-      Undo / Redo live in a floating pill at the canvas's top-left; zoom %,
-      fit and grid toggle in a pill at the bottom-left; breadcrumbs appear as a
-      centered pill when inside a Group Block or MetaBlock.
-- [ ] Right rail (320 px) appears on selection / MetaBlock / Logs tab, with
-      Inspect | Logs tabs. Inspect shows the selected node (inputs/outputs,
-      Run / Open code / Delete / Disable) or the MetaBlock editor; Logs shows
-      events, problems, the technical-cells toggle and export.
-- [ ] Library rows have a grip button ("Place on canvas"): arm it, then click
-      the canvas to drop the block at that exact position; Esc cancels.
+- [ ] The right-side Library and Code/Logs drawer share one slot and the same
+      responsive width (260–380 px). Opening one closes the other; closing it
+      does not reveal a hidden panel underneath.
+- [ ] The Library opens independently of Add in the right-side drawer, whose
+      width adapts between 260 and 380 px. At narrow, normal, and wide window
+      sizes, all five category labels remain visible; only the active category
+      scrolls vertically. Presets labels
+      distinguish inserted pipelines, created component files, and opened Groups.
+- [ ] Selecting a block does not open an inspector. The selected block's trash
+      icon remains inside its card at normal zoom; at smaller zoom, Delete stays
+      available from that block's context menu.
+- [ ] Open code opens an editable Python panel in the Library's right-side
+      slot. Save uses guarded `notebook.edit_guarded`, updates marimo and
+      refreshes Graphimo. Concurrent source changes show a conflict with a
+      Reload latest action. The action does not navigate away from Graphimo;
+      “Open marimo editor” remains a separate explicit action.
+- [ ] Camera and block positions persist by notebook and scope across closing
+      and reopening Graphimo. Switching notebook, Group, MetaBlock, or
+      MetaBlock method restores that scope's layout without reusing positions
+      from another scope with the same IDs.
+- [ ] Add activates a persistent canvas tool without opening the Library. An
+      unarmed click creates an empty Python cell at the pointer and keeps Add
+      active. Choosing a node callable or Control in the separately opened
+      Library arms it; repeated canvas clicks place repeated instances.
+      Closing the Library preserves Add; selecting another tool or Esc exits it.
+- [ ] Right-clicking empty grid shows Add block, Paste, Fit to canvas, Reset zoom
+      and Canvas settings. Right-clicking a block shows Open code, Run,
+      Copy, Duplicate and Delete; a selected multi-block group also offers
+      Create Group Block.
 
 ## Canvas
 
@@ -52,16 +64,17 @@ change to `plugin/*.luau` or to `notebook.inspect`:
 - [ ] Zoom, pan and multi-select still work; edges redraw without O(E×V) lag on
       a ~50-node graph.
 
-## Inspector
+## Code panel and notebook cells
 
-- [ ] Clicking a node opens the right rail on the Inspect tab; right-click →
-      "Inspect node…" also lands there. It shows inputs (binding kind:
-      variable / literal / default / unbound), outputs (available vs stale)
-      and Run / Open code / Delete / Disable / Enable.
-- [ ] Editing a literal on an unbound input works; disconnect works; the edge
-      disappears from the canvas immediately.
-- [ ] Disable keeps stale edges visible but marked; Enable restores them on
-      the same ports.
+- [ ] Add creates one real empty marimo cell at the pointer. Its ID appears
+      once in `notebook.inspect`; marimo's transient scratchpad is not shown as
+      a duplicate Graphimo block.
+- [ ] Opening Code leaves graph IDs and positions unchanged. Saving valid code
+      changes only that cell; a stale expected source is rejected without
+      overwriting newer notebook code.
+- [ ] A `notebook.inspect` response without a `notebook` metadata envelope
+      still displays cells and restores the saved root layout from the active
+      notebook/session context.
 
 ## Mutations
 
@@ -76,18 +89,20 @@ change to `plugin/*.luau` or to `notebook.inspect`:
 
 - [ ] Creating a `pytorch.model` MetaBlock shows the projection and runtime
       selector; `checkpoint.restore` from the picker restores weights in the
-      live kernel (verify via TorchLens inspect in the inspector).
+      live kernel (verify through the PyTorch runtime panel).
 - [ ] Events (telemetry) stream into the panel with bounded rates.
 
 ## Artifacts
 
-- [ ] The artifact panel lists recent artifacts (kind, size, metadata) via
-      `artifact.list`, supports pin/unpin, and snapshots via capture output.
+- [ ] The artifact panel shows each `artifact.list` item's `artifact_id`, kind,
+      `size_bytes`, `created_unix`, and pinned state derived from its `pins` list.
+      Load more follows `next_cursor` without repeating entries; search matches
+      artifact IDs and kinds. Switching notebooks clears the previous catalogue.
 
 ## Blocks library & keyboard
 
 - [ ] The Library's Presets category shows pipeline presets
-      ("Insert · …") and block files ("Add block · …") from
+      ("Insert pipeline · …") and component files ("Create component · …") from
       `plugin/presets.luau`; the empty-canvas template cards insert the same
       block files once a notebook is open.
 - [ ] "Insert · LFW face recognition (sklearn)" writes

@@ -3,6 +3,11 @@ local Bridge = require("./marimo_bridge")
 local Service = require("./service_bridge")
 local Layout = require("./layout")
 local Canvas = require("./canvas")
+local CanvasContextMenu = require("./canvas_context_menu")
+local SnapshotNormalizer = require("./snapshot_normalizer")
+local CodeEditorSave = require("./code_editor_save")
+local ScopeLayout = require("./scope_layout")
+local PanelDrawers = require("./panel_drawers")
 local InteractionHost = require("./interaction_host")
 local BaseBlock = require("./base_block")
 local Library = require("./component_library")
@@ -18,25 +23,25 @@ local MenuAt = require("@ds/menu_at")
 local Dialog = require("@ds/dialog").Dialog
 local TextField = require("@ds/text_field")
 local Badge = require("@ds/badge").Badge
+local CodeEditor = require("@ds/code_editor")
 local EmptyState = require("@ds/empty_state")
 local SectionTitle = require("@ds/section_title")
 local IconButton = require("@ds/icon_button").IconButton
 local Icon = require("@ds/icon")
 local Logo = require("./logo")
 local Theme = require("./theme")
+local Surface = require("./page_surface")
 
 local active_notebook = zeron.store("active-notebook-v1", { url = "", session_id = "", path = "", log_path = "" })
 local saved_logs = zeron.store("logs-v1", {})
 local saved_problems = zeron.store("problems-v1", {})
--- Canvas-first UI preferences: drawers closed by default, no auto-opened
--- inspector, no permanent zoom/status chrome. Persisted across sessions.
+-- Canvas-first UI preferences: drawers closed by default and no permanent
+-- zoom/status chrome. Persisted across sessions.
 local ui_settings
 do
 	-- zeron.store does not merge defaults into an older saved object: fill any
 	-- missing key so a settings change never leaves a nil behind.
 	local defaults = {
-		inspector = "never",
-		inspector_view = "floating",
 		middle_pan = true,
 		quick_actions = "selection",
 		grid = true,
@@ -179,11 +184,20 @@ zeron.tool({ name = "run", run = function(args)
 end })
 
 zeron.tool({ name = "open_code", run = function(args)
-	local url, _, session = config_for(args or {})
-	if args.session_id then session = args.session_id end
-	if url == "" then return { ok = false, error = { code = "selection_required", message = "Open a notebook in Graphimo first" } } end
-	zeron.open_url(string.gsub(url, "/+$", ""))
-	return { ok = true, opened = true, session_id = session, cell_id = args.cell_id }
+	args = args or {}
+	local path = project_path_for(args)
+	if path == "" then return { ok = false, error = { code = "selection_required", message = "Open a notebook in Graphimo first" } } end
+	if type(args.cell_id) ~= "string" or args.cell_id == "" then
+		return { ok = false, error = { code = "selection_required", message = "Provide a notebook cell ID" } }
+	end
+	return start_tool(function()
+		return Service.execute(zeron, path, "notebook.inspect", {}):after(function(snapshot)
+			for _, cell in snapshot.cells or {} do
+				if cell.id == args.cell_id then return { ok = true, cell_id = cell.id, source = cell.source or "" } end
+			end
+			return { ok = false, error = { code = "cell_not_found", message = "Notebook cell was not found", cell_id = args.cell_id } }
+		end)
+	end)
 end })
 
 local function service_project_path(args)
@@ -215,15 +229,15 @@ zeron.tool({ name = "graphimo_inspect", run = function(args)
 	return request:after(function(batch)
 		local result = { project_path = path, graphimo = batch }
 		if url == "" or session == "" then return result end
-		return Service.execute(zeron, path, "notebook.inspect", {}):after(function(notebook)
+		if not is_local_url(url) then return result end
+		return Service.attach_live_kernel(zeron, path, url, "", session, function()
+			return Service.execute(zeron, path, "notebook.inspect", {}):after(function(notebook)
 			if type(notebook) == "table" and notebook.ok == false then return notebook end
 			result.notebook = notebook
-			if not is_local_url(url) then return result end
-			return Service.telemetry_config(zeron, path, url, "", session):after(function(config)
-				return Bridge.configure_telemetry(zeron, url, "", session, config):after(function()
-					return result
-				end)
+			return result
 			end)
+		end, function(err)
+			return { ok = false, error = { code = "kernel_attach_failed", message = tostring(err) } }
 		end)
 	end)
 end })
@@ -365,22 +379,45 @@ local Page = ui.component(function()
 	local problem_entries = ui.use_state(saved_problems:peek() or {})
 	local server_log_text = ui.use_state("")
 	local problem_log_text = ui.use_state("")
-	-- Right rail: "inspect" (contextual) or "logs"; the rail itself appears
-	-- when a block is selected, a MetaBlock is open, or the Logs tab is active.
-	local rail_tab = ui.use_state("inspect")
+	-- The right drawer shows a selected cell's code or Logs. MetaBlock editing
+	-- uses the same drawer while a MetaBlock is active.
+	local panel_mode = ui.use_state("")
+	local code_cell_id = ui.use_state("")
+	local code_buffer = ui.use_state("")
+	local code_saved = ui.use_state("")
+	local code_dirty = ui.use_state(false)
+	local code_conflict = ui.use_state(false)
 	local library_open = ui.use_state((ui_settings:get() or {}).library_open == true)
+	local function apply_drawer_state(next_state)
+		library_open:set(next_state.library_open)
+		panel_mode:set(next_state.panel_mode)
+	end
+	local function open_library_drawer()
+		apply_drawer_state(PanelDrawers.open_library())
+	end
+	local function close_library_drawer()
+		apply_drawer_state(PanelDrawers.close_library())
+	end
+	local function open_right_panel(mode)
+		apply_drawer_state(PanelDrawers.open_panel(mode))
+	end
 	-- Left rail: which library category is shown (Theme.categories).
 	local library_category = ui.use_state("nodes")
 	local library_query = ui.use_state("")
 	local artifacts = ui.use_state({})
 	local runs = ui.use_state({})
+	local artifact_cursor = ui.use_state("")
+	local artifact_has_more = ui.use_state(false)
+	local artifact_loading = ui.use_state(false)
+	local artifact_request_generation = 0
 	local expanded_component = ui.use_state("")
 	local positions = ui.use_state({})
+	local last_scope_identity = ui.use_state("root")
 	local components = ui.use_state({})
 	local component_id = ui.use_state("")
 	local callable_name = ui.use_state("")
-	-- Armed library block: click a callable's grip, then click the canvas to
-	-- place the block at that exact position (Esc cancels).
+	-- Armed placement: either a component callable or Control, chosen from the
+	-- independently opened Library; the canvas click places it (Esc cancels).
 	local armed_place = ui.use_state(nil)
 	local selected = ui.use_state("")
 	local selected_many = ui.use_state({})
@@ -390,6 +427,8 @@ local Page = ui.component(function()
 	local zoom = ui.use_state(0.85)
 	local pan_x = ui.use_state(24)
 	local pan_y = ui.use_state(24)
+	local camera_scope = ui.use_state(nil)
+	local camera_ready = ui.use_state(false)
 	local grid = ui.use_state((ui_settings:get() or {}).grid ~= false)
 	local output_counter = ui.use_state(1)
 	local notice = ui.use_state("")
@@ -398,7 +437,6 @@ local Page = ui.component(function()
 	local literal_value = ui.use_state("")
 	local canvas = ui.ref()
 	local canvas_keyboard = ui.ref()
-	local inspector_open = ui.use_state(false)
 	local settings_open = ui.use_state(false)
 	local more_open = ui.use_state(false)
 	local tool = ui.use_state("select")
@@ -408,8 +446,6 @@ local Page = ui.component(function()
 	local space_held = ui.use_state(false)
 	local zoom_toast = ui.use_state("")
 	local fitted_once = ui.use_state(false)
-	local force_panel = ui.use_state(false)
-	local inspector_modal = ui.use_state(false)
 
 	local function update_setting(key, value)
 		local next = table.clone(ui_settings:get() or {})
@@ -417,23 +453,49 @@ local Page = ui.component(function()
 		ui_settings:set(next)
 	end
 
-	-- The inspector opens only on explicit intent (double-click, Enter, menu);
-	-- "always" additionally opens it on plain selection.
-	local function open_inspector()
-		if active_metablock:peek() ~= "" or selected:peek() ~= "" then
-			rail_tab:set("inspect")
-			inspector_open:set(true)
-		end
+	local function open_code_panel()
+		if active_metablock:peek() ~= "" then return end
+		local cell = Canvas.node(snapshot:peek().cells or {}, selected:peek())
+		if not cell then notice:set("Select a cell first"); return end
+		code_cell_id:set(cell.id)
+		code_buffer:set(cell.source or "")
+		code_saved:set(cell.source or "")
+		code_dirty:set(false)
+		code_conflict:set(false)
+		open_right_panel("code")
 	end
+
+	local function close_right_panel()
+		apply_drawer_state(PanelDrawers.close_panel(library_open:peek()))
+	end
+
+	local camera_write_generation = 0
+	local function save_current_camera()
+		local scope = camera_scope:peek()
+		if type(scope) ~= "table" or type(scope.path) ~= "string" or scope.path == "" then return end
+		Layout.save_camera(zeron, scope.path, scope.scope_id, {
+			x = pan_x:peek(), y = pan_y:peek(), zoom = zoom:peek(),
+		}, function() end)
+	end
+
+	ui.effect(function()
+		local x, y, scale = pan_x:get(), pan_y:get(), zoom:get()
+		local scope = camera_scope:get()
+		if not camera_ready:get() or type(scope) ~= "table" then return end
+		camera_write_generation += 1
+		local mine = camera_write_generation
+		ui.after(700, function()
+			if mine ~= camera_write_generation or not camera_ready:peek() then return end
+			local current = camera_scope:peek()
+			if current ~= scope then return end
+			Layout.save_camera(zeron, scope.path, scope.scope_id, { x = x, y = y, zoom = scale }, function() end)
+		end)
+	end)
 
 	-- Toasts fade out on their own; technical detail stays in Logs.
 	ui.effect(function()
 		local n = notice:get()
 		if n ~= "" then ui.after(4200, function() if notice:peek() == n then notice:set("") end end) end
-	end)
-	ui.effect(function()
-		if not inspector_open:get() then force_panel:set(false) end
-		inspector_modal:set(inspector_open:get() and (ui_settings:get() or {}).inspector_view == "modal")
 	end)
 	ui.effect(function()
 		local z = zoom_toast:get()
@@ -597,6 +659,26 @@ local Page = ui.component(function()
 	-- never overwrite newer state.
 	local refresh_generation = 0
 	local notebook_generation = 0
+	local function activate_camera_scope(path, scope_id, generation, done)
+		local previous = camera_scope:peek()
+		local changed = type(previous) ~= "table" or previous.path ~= path or previous.scope_id ~= scope_id
+		if not changed then done(nil, false); return end
+		if type(previous) == "table" then save_current_camera() end
+		camera_ready:set(false)
+		camera_scope:set({ path = path, scope_id = scope_id })
+		fitted_once:set(false)
+		Layout.load_camera(zeron, path, scope_id, function(camera)
+			if generation ~= refresh_generation then return end
+			if type(camera) == "table" then
+				pan_x:set(camera.x); pan_y:set(camera.y); zoom:set(camera.zoom)
+				fitted_once:set(true)
+			else
+				pan_x:set(24); pan_y:set(24); zoom:set(0.85)
+			end
+			camera_ready:set(true)
+			done(camera, true)
+		end)
+	end
 	local function schedule_refresh_from_events()
 		if refresh_scheduled:peek() or refresh_graph == nil then return end
 		refresh_scheduled:set(true)
@@ -630,7 +712,7 @@ local Page = ui.component(function()
 		end, function(err) notice:set("Marimo connection failed: " .. tostring(err)) end)
 	end
 
-	refresh_graph = function()
+	refresh_graph = function(on_session_ready)
 		local mine = refresh_generation + 1
 		refresh_generation = mine
 		if active_metablock:peek() ~= "" and refresh_metablock then
@@ -642,6 +724,7 @@ local Page = ui.component(function()
 			notice:set("Open or create a notebook to begin")
 			return
 		end
+		local function inspect_after_attach()
 		observe("Inspect marimo graph", function()
 			return Service.execute(zeron, graph_path, "notebook.inspect", {})
 		end, function(value)
@@ -650,7 +733,14 @@ local Page = ui.component(function()
 			for _, item in metablocks:get() or {} do
 				metablock_labels[item.metablock_id] = item.dialect_id or "MetaBlock"
 			end
+			value = SnapshotNormalizer.normalize(value, active_notebook:peek(), session_id:peek(), url:peek(), graph_path)
 			value.cells = MetaBlockProjection.annotate_parent_cells(value.cells, metablock_labels)
+			local edited_cell = Canvas.node(value.cells, code_cell_id:peek())
+			if panel_mode:peek() == "code" and not code_dirty:peek() and edited_cell then
+				local source = edited_cell.source or ""
+				code_buffer:set(source)
+				code_saved:set(source)
+			end
 			notebook_snapshot:set(value)
 			snapshot:set(value)
 			local ids = {}
@@ -659,29 +749,17 @@ local Page = ui.component(function()
 			end
 			visible_cell_ids:set(ids)
 			if value.notebook.session_id then session_id:set(value.notebook.session_id) end
+			if on_session_ready then
+				local callback = on_session_ready
+				on_session_ready = nil
+				callback()
+			end
 			if not service_polling:peek() and poll_service_events ~= nil then
 				service_polling:set(true)
 				poll_service_events()
 			end
 			local path = value.notebook.path or ""
 			local project_path = project_root_path:peek() ~= "" and project_root_path:peek() or path
-			local telemetry_session = value.notebook.session_id or session_id:peek()
-			if is_local_url(url:peek()) and telemetry_session ~= "" then
-				observe("Configure kernel telemetry", function()
-					return Service.telemetry_config(zeron, project_path, url:peek(), token:peek(), telemetry_session)
-				end, function(config)
-					if mine ~= refresh_generation then return end -- stale nested refresh
-					observe("Attach kernel telemetry", function()
-						return Bridge.configure_telemetry(zeron, url:peek(), token:peek(), telemetry_session, config)
-					end, function()
-						log("Attached asynchronous kernel telemetry for marimo session " .. telemetry_session)
-					end, function(err)
-						log("Could not attach kernel telemetry: " .. tostring(err), "error")
-					end)
-				end, function(err)
-					log("Could not obtain ephemeral telemetry credentials: " .. tostring(err), "error")
-				end)
-			end
 			local function apply_layout(saved_positions)
 				if mine ~= refresh_generation then return end -- stale layout answer
 				-- Merge, never overwrite: a local position (possibly mid-drag or
@@ -768,25 +846,35 @@ local Page = ui.component(function()
 					addon_dialects:set(dialects)
 					local active_scope = (results.scope or {}).scope or {}
 					local layout_scope = active_scope.scope_id or "root"
+					local function restore_camera(saved_positions)
+						activate_camera_scope(project_path, layout_scope, mine, function()
+							if mine ~= refresh_generation then return end
+							apply_layout(saved_positions)
+						end)
+					end
 					observe("Load canvas layout", function()
 						return Service.execute(zeron, project_path, "layout.get", { scope_id = layout_scope })
 					end, function(layout)
 						if mine ~= refresh_generation then return end -- stale layout
-						apply_layout(layout.layout or {})
+						restore_camera(layout.layout or {})
 					end, function(layout_error)
 						log("Could not load scope layout: " .. tostring(layout_error), "error")
-						apply_layout({})
+						restore_camera({})
 					end)
 				end, function(err)
 					log("Graphimo service unavailable; loading legacy canvas layout: " .. tostring(err), "error")
 					Layout.load(zeron, path, function(saved_positions, layout_error)
 						if layout_error then log("Load canvas layout failed: " .. tostring(layout_error)) end
-						apply_layout(saved_positions)
+						activate_camera_scope(project_path, "root", mine, function()
+							if mine == refresh_generation then apply_layout(saved_positions) end
+						end)
 					end)
 				end)
 			else
 				groups:set({}); metablocks:set({})
-				apply_layout({})
+				activate_camera_scope(project_path, "root", mine, function()
+					if mine == refresh_generation then apply_layout({}) end
+				end)
 			end
 		end, function(err)
 			if (active_notebook:peek().path or snapshot:peek().notebook.path or "") == "" then
@@ -796,8 +884,33 @@ local Page = ui.component(function()
 				notice:set("Could not inspect marimo: " .. tostring(err))
 			end
 		end)
+		end
+
+		local live_url = url:peek()
+		local live_session = session_id:peek()
+		if live_session == "" then live_session = (active_notebook:peek() or {}).session_id or "" end
+		if live_session == "" then
+			local message = "No live marimo session is attached; open the notebook in Graphimo first"
+			notice:set(message)
+			log(message, "error")
+			return
+		end
+		Service.attach_live_kernel(zeron, graph_path, live_url, token:peek(), live_session, function()
+			if mine ~= refresh_generation then return end
+			log("Graphimo service attached to marimo session " .. live_session)
+			inspect_after_attach()
+		end, function(err)
+			if mine ~= refresh_generation then return end
+			local message = "Could not attach marimo kernel to Graphimo: " .. tostring(err)
+			notice:set(message)
+			log(message, "error")
+		end)
 	end
 
+	-- `save_positions` is declared before the layout helpers, but it calls this
+	-- helper at runtime. Forward-declare it so the closure captures the local
+	-- upvalue instead of resolving a nil global.
+	local clone_positions
 	local function save_positions()
 		-- Capture path AND layout now: a fallback must never write data read
 		-- later from another notebook/scope.
@@ -825,6 +938,7 @@ local Page = ui.component(function()
 		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (notebook_snapshot:peek().notebook.path or active_notebook:peek().root_path or active_notebook:peek().path or "")
 		if metablock_id == "" or path == "" then return end
 		local layout_scope = MetaBlockProjection.scope_layout_id(metablock_id, scope)
+		activate_camera_scope(path, layout_scope, mine, function() end)
 		observe("Inspect MetaBlock", function()
 			return Service.batch(zeron, path, {
 				{ id = "projection", action = "metablock.project", args = { metablock_id = metablock_id, scope = scope } },
@@ -882,6 +996,16 @@ local Page = ui.component(function()
 
 	local function switch_scope_reset()
 		if host then host.reset() end
+		local next_scope
+		if active_metablock:peek() ~= "" then
+			next_scope = "metablock:" .. active_metablock:peek() .. ":" .. active_metablock_scope:peek()
+		else
+			local stack = group_scope_stack:peek()
+			local group = stack[#stack]
+			next_scope = if group then "group:" .. tostring(group.scope_id or group.container_id or "") else "root"
+		end
+		positions:set(ScopeLayout.positions_for_scope(last_scope_identity:peek(), next_scope, positions:peek()))
+		last_scope_identity:set(next_scope)
 		selected_many:set({})
 		selected:set("")
 	end
@@ -903,7 +1027,7 @@ local Page = ui.component(function()
 		generated_source_open:set(false)
 		selected:set("")
 		selected_many:set({})
-		inspector_open:set(true)
+		panel_mode:set("code")
 		refresh_metablock()
 	end
 
@@ -925,7 +1049,7 @@ local Page = ui.component(function()
 		selected:set("")
 		selected_many:set({})
 		snapshot:set(notebook_snapshot:peek())
-		rail_tab:set("inspect")
+		panel_mode:set("")
 		refresh_graph()
 	end
 
@@ -1470,7 +1594,7 @@ local Page = ui.component(function()
 		end)
 	end
 
-	local function wait_for_notebook(path, base_url, attempt, generation)
+	local function wait_for_notebook(path, base_url, attempt, generation, on_session_ready)
 		attempt = attempt or 0
 		generation = generation or notebook_generation
 		if attempt >= 40 then
@@ -1483,7 +1607,7 @@ local Page = ui.component(function()
 			if generation ~= notebook_generation then return end -- a newer notebook was opened meanwhile
 			if type(items) == "table" and items.ok == false then
 				if attempt == 39 then log("Could not read marimo sessions: " .. tostring(items.error.message), "error") end
-				ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1, generation) end)
+				ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1, generation, on_session_ready) end)
 				return
 			end
 			for _, item in items or {} do
@@ -1501,19 +1625,30 @@ local Page = ui.component(function()
 					current.root_path = project_root_path:peek()
 					active_notebook:set(current)
 					log("Notebook session connected: " .. path)
-					refresh_graph()
+					refresh_graph(on_session_ready)
 					return
 				end
 			end
-			ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1, generation) end)
+			ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1, generation, on_session_ready) end)
 		end, function(err)
 			if attempt == 39 then log("Could not connect to marimo sessions: " .. tostring(err), "error") end
-			ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1, generation) end)
+			ui.after(750, function() wait_for_notebook(path, base_url, attempt + 1, generation, on_session_ready) end)
 		end)
 	end
 
-	start_notebook = function(path, nested, on_started)
+	start_notebook = function(path, nested, on_started, on_session_ready)
+		if type(camera_scope:peek()) == "table" then save_current_camera() end
+		camera_scope:set(nil)
+		camera_ready:set(false)
 		notebook_generation += 1 -- invalidates any in-flight wait_for_notebook / refresh of the previous notebook
+		artifact_request_generation += 1
+		artifact_loading:set(false)
+		artifact_cursor:set("")
+		artifact_has_more:set(false)
+		artifacts:set({})
+		runs:set({})
+		panel_mode:set("")
+		code_cell_id:set("")
 		local generation = notebook_generation -- captured BEFORE the request, not read when the answer arrives
 		-- The old notebook's cells must become non-interactive immediately:
 		-- no click may reach a cell of A while mutations already target B.
@@ -1553,12 +1688,12 @@ local Page = ui.component(function()
 			active_notebook:set(current)
 			if started.started then log("Started marimo process " .. tostring(started.pid)) else log("Reused existing marimo process") end
 			if started.session_id and started.session_id ~= "" then
-				refresh_graph()
+				refresh_graph(on_session_ready)
 			else
 				-- The marimo editor stays hidden: the canvas is the surface.
 				-- "Open marimo editor" in the toolbar's more menu opens it on demand.
 				log("Waiting for the marimo kernel session (editor stays hidden)")
-				wait_for_notebook(path, started.url, 0, generation)
+				wait_for_notebook(path, started.url, 0, generation, on_session_ready)
 			end
 			if on_started then on_started() end
 		end, function(err)
@@ -1681,14 +1816,55 @@ local Page = ui.component(function()
 		end)
 	end
 
+	local function load_artifact_page(append)
+		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
+		if path == "" or artifact_loading:peek() then return end
+		if not append then
+			artifact_request_generation += 1
+			artifact_cursor:set("")
+			artifact_has_more:set(false)
+			artifacts:set({})
+		end
+		local generation = artifact_request_generation
+		local notebook_token = notebook_generation
+		local cursor = if append then artifact_cursor:peek() else ""
+		artifact_loading:set(true)
+		observe(if append then "Load more artifacts" else "List artifacts", function()
+			local args = { limit = 64 }
+			if cursor ~= "" then args.cursor = cursor end
+			return Service.execute(zeron, path, "artifact.list", args)
+		end, function(value)
+			if generation ~= artifact_request_generation then return end
+			local current_path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
+			if notebook_token ~= notebook_generation or path ~= current_path then artifact_loading:set(false); return end
+			artifact_loading:set(false)
+			local page = if type(value) == "table" and type(value.items) == "table" then value.items else {}
+			local merged, seen = {}, {}
+			if append then
+				for _, item in artifacts:peek() do
+					local id = tostring(item.artifact_id or item.id or "")
+					if id ~= "" and not seen[id] then seen[id] = true; table.insert(merged, item) end
+				end
+			end
+			for _, item in page do
+				local id = tostring(item.artifact_id or item.id or "")
+				if id ~= "" and not seen[id] then seen[id] = true; table.insert(merged, item) end
+			end
+			artifacts:set(merged)
+			local next_cursor = if type(value) == "table" and type(value.next_cursor) == "string" then value.next_cursor else ""
+			artifact_cursor:set(next_cursor)
+			artifact_has_more:set(next_cursor ~= "")
+		end, function(err)
+			if generation ~= artifact_request_generation then return end
+			artifact_loading:set(false)
+			if notebook_token == notebook_generation then notice:set("Could not list artifacts: " .. tostring(err)) end
+		end)
+	end
+
 	local function refresh_artifacts()
+		load_artifact_page(false)
 		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 		if path == "" then return end
-		observe("List artifacts", function()
-			return Service.execute(zeron, path, "artifact.list", { limit = 64 })
-		end, function(value)
-			artifacts:set(if type(value) == "table" and type(value.items) == "table" then value.items else {})
-		end, function() end)
 		observe("List runs", function()
 			return Service.execute(zeron, path, "run.list", { limit = 64 })
 		end, function(value)
@@ -1779,9 +1955,9 @@ local Page = ui.component(function()
 	local delete_selected
 	local run_selected
 	local add_selected_component
-	local open_selected
 
 	local function card(id)
+		local card_actions_open = ui.use_state(false)
 		local function cell() return Canvas.node(snapshot:get().cells or {}, id) end
 		local function port_rows(value)
 			local inputs = if type(value) == "table" then Canvas.input_ports(value) else {}
@@ -1827,19 +2003,30 @@ local Page = ui.component(function()
 							Text { function() return cell_title(cell(), id) end, style = "body", weight = 600, truncate = true, selectable = true, pointer_events = "auto" },
 							Text { function() return cell_subtitle(cell()) end, style = "caption", tone = "secondary", truncate = true, selectable = true, pointer_events = "auto" },
 						},
-						ui.presence(function() local v = cell(); return (v and v.status or "") .. "|" .. tostring(v and v.graphimo_dependency_state and v.graphimo_dependency_state.state or "") end, function()
+						ui.show(function()
+							return not (selected_many:get()[id] == true and (ui_settings:get() or {}).quick_actions ~= "never" and zoom:get() >= 0.85)
+						end, ui.presence(function() local v = cell(); return (v and v.status or "") .. "|" .. tostring(v and v.graphimo_dependency_state and v.graphimo_dependency_state.state or "") end, function()
 							local label, tone = status_of(cell())
 							return Badge { label, tone = tone, dot = true, size = "sm", shape = "pill" }
-						end),
-							-- Level-2 selection: a small local toolbar on the card itself.
-							ui.presence(function() return selected_many:get()[id] == true and (ui_settings:get() or {}).quick_actions ~= "never" end, function()
-								return ui.row { items = "center", gap = "$space.1", shrink = 0, pointer_events = "auto",
-									IconButton { icon = "action-play", label = "Run", tone = "quiet", size = "sm", disabled = function() return active_metablock:peek() ~= "" end, on_click = function() run_selected() end },
-									IconButton { icon = "eye", label = "Inspect", tone = "quiet", size = "sm", on_click = function() open_inspector() end },
-									IconButton { icon = "file-code", label = "Open code", tone = "quiet", size = "sm", disabled = function() return active_metablock:peek() ~= "" end, on_click = function() open_selected() end },
-									IconButton { icon = "trash-bin-minimalistic", label = "Delete", tone = "quiet", size = "sm", on_click = function() delete_selected() end },
-								}
-							end),
+						end)),
+						-- Keep Delete visible at the card edge; the secondary actions share
+						-- one menu so the header has room at its minimum usable zoom.
+						ui.show(function()
+							return selected_many:get()[id] == true and (ui_settings:get() or {}).quick_actions ~= "never" and zoom:get() >= 0.85
+						end, ui.row { items = "center", gap = "$space.1", shrink = 0, pointer_events = "auto",
+							ContextMenu {
+								items = function()
+									return {
+										{ label = "Run", icon = "action-play", disabled = if active_metablock:peek() ~= "" then "available in project scope" else nil, on_select = function() run_selected() end },
+										{ label = "Open code", icon = "file-code", disabled = if active_metablock:peek() ~= "" then "available in project scope" else nil, on_select = function() open_code_panel() end },
+									}
+								end,
+								open = card_actions_open,
+								label = "Block actions",
+								IconButton { icon = "more-horizontal", label = "Block actions", tone = "quiet", size = "sm", on_click = function() card_actions_open:set(not card_actions_open:peek()) end },
+							},
+							IconButton { icon = "trash-bin-minimalistic", label = "Delete", tone = "quiet", size = "sm", on_click = function() delete_selected() end },
+						}),
 					},
 				},
 				-- Port rows: one 22-unit row per port, dots are drawn on the
@@ -1927,8 +2114,6 @@ local Page = ui.component(function()
 	end
 
 	local function select_cell(id, additive)
-		rail_tab:set("inspect")
-		if (ui_settings:get() or {}).inspector == "always" then inspector_open:set(true) end
 		if additive then
 			local many = table.clone(selected_many:peek())
 			many[id] = if many[id] then nil else true
@@ -1955,7 +2140,7 @@ local Page = ui.component(function()
 		return ids
 	end
 
-	local function clone_positions(value)
+	clone_positions = function(value)
 		local copy = {}
 		for id, position in value or {} do copy[id] = table.clone(position) end
 		return copy
@@ -2287,14 +2472,14 @@ local Page = ui.component(function()
 			run_selected()
 			return true
 		elseif key == "o" and not command then
-			open_selected()
+			open_code_panel()
 			return true
 		elseif key == "arrowleft" then nudge_selected(if e.shift then -1 else -10, 0); return true
 		elseif key == "arrowright" then nudge_selected(if e.shift then 1 else 10, 0); return true
 		elseif key == "arrowup" then nudge_selected(0, if e.shift then -1 else -10); return true
 		elseif key == "arrowdown" then nudge_selected(0, if e.shift then 1 else 10); return true
 		elseif key == "enter" then
-			open_inspector()
+			open_code_panel()
 			return true
 		elseif key == "contextmenu" or key == "menu" or (key == "f10" and e.shift == true) then
 			local cell = Canvas.node(snapshot:peek().cells or {}, selected:peek())
@@ -2463,22 +2648,32 @@ local Page = ui.component(function()
 	end
 
 	local function canvas_menu(at)
-		if session_id:peek() == "" or active_metablock:peek() ~= "" then return {} end
 		local hit = block_at(at)
-		if hit and not selected_many:peek()[hit.id] then select_cell(hit.id, false) end
-		local ids = selected_ids()
-		local items = {}
-		local single = if #ids == 1 then Canvas.node(snapshot:peek().cells or {}, ids[1]) else nil
-		if single and type(single.graphimo_instance) == "table" then
-			table.insert(items, { label = "Inspect node…", on_select = function() open_inspector() end })
+		if hit then
+			if not selected_many:peek()[hit.id] then select_cell(hit.id, false) end
 		end
-		if #ids >= 2 then
-			table.insert(items, { label = "Create Group Block…", on_select = function()
-				group_name:set("New group")
-				group_dialog:set(true)
-			end })
-		end
-		return items
+		local ids = if hit then selected_ids() else {}
+		return CanvasContextMenu.build(if hit then "block" else "grid", {
+			single = hit ~= nil and #ids == 1,
+			multi = #ids >= 2,
+			session_active = session_id:peek() ~= "",
+			in_metablock = active_metablock:peek() ~= "",
+		}, {
+			open_code = function() open_code_panel() end,
+			run = function() run_selected() end,
+			copy = function() copy_selected() end,
+			duplicate = function() duplicate_selected() end,
+			delete = function() delete_selected() end,
+			create_group = function()
+					group_name:set("New group")
+					group_dialog:set(true)
+			end,
+			add = function() host.arm_add() end,
+			paste = function() paste_cells() end,
+			fit = function() fit() end,
+			reset_zoom = function() zoom_at(1, (canvas.width or 0) / 2, (canvas.height or 0) / 2) end,
+			settings = function() settings_open:set(true) end,
+		})
 	end
 
 	local function show_canvas_menu(at)
@@ -2508,181 +2703,6 @@ local Page = ui.component(function()
 		end)
 	end
 
-	open_selected = function()
-		if active_metablock:peek() ~= "" then
-			notice:set("Select a notebook cell to open in marimo")
-			return
-		end
-		local cell = selected_cell()
-		if not cell then notice:set("Select a cell first"); return end
-		zeron.open_url(url:peek())
-		notice:set("Opened the marimo editor for cell " .. cell.id)
-		log("Opened marimo editor for cell " .. cell.id)
-	end
-
-	local function inspector_instance()
-		local cell = selected_cell()
-		if cell and type(cell.graphimo_instance) == "table" then return cell, cell.graphimo_instance end
-		return nil, nil
-	end
-
-	local function inspector_project_path()
-		return project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
-	end
-
-	local function decode_inspector_literal(raw, annotation)
-		-- Strict JSON decoding: a syntax error must never silently become a string.
-		local ok, decoded = pcall(ui.json.decode, raw)
-		if not ok then return nil, "invalid JSON: " .. tostring(decoded) end
-		local ann = tostring(annotation or "")
-		if ann == "int" then
-			if type(decoded) ~= "number" or decoded ~= math.floor(decoded) then
-				return nil, "input " .. " expects an integer (annotation int)"
-			end
-		elseif ann == "float" or ann == "number" then
-			if type(decoded) ~= "number" then return nil, "expected a JSON number (annotation " .. ann .. ")" end
-		elseif ann == "bool" or ann == "boolean" then
-			if type(decoded) ~= "boolean" then return nil, "expected true or false (annotation bool)" end
-		elseif ann == "str" or ann == "string" then
-			if type(decoded) ~= "string" then return nil, "expected a JSON string (annotation str)" end
-		end
-		return decoded, nil
-	end
-
-	local function inspector_set_literal()
-		local _cell, instance = inspector_instance()
-		local name = literal_target:peek()
-		local raw = literal_value:peek()
-		if not instance or name == "" or raw == "" then
-			notice:set("Choose an input and enter a JSON literal first")
-			return
-		end
-		local annotation = nil
-		for _, port in instance.inputs or {} do
-			if type(port) == "table" and port.name == name then annotation = port.annotation end
-		end
-		local value, decode_error = decode_inspector_literal(raw, annotation)
-		if decode_error then
-			notice:set("Literal refused: " .. decode_error)
-			return
-		end
-		observe("Set literal on " .. name, function()
-			return Service.execute(zeron, inspector_project_path(), "notebook.set_literal", {
-				instance_id = instance.instance_id, input_name = name, value = value,
-			})
-		end, function()
-			notice:set("Literal set on input " .. name)
-			refresh_graph()
-		end, function(err)
-			notice:set("Literal refused: " .. tostring(err))
-		end)
-	end
-
-	local function inspector_disconnect_input()
-		local cell, instance = inspector_instance()
-		local name = literal_target:peek()
-		if not cell or not instance or name == "" then
-			notice:set("Choose an input first")
-			return
-		end
-		observe("Disconnect input " .. name, function()
-			return Service.execute(zeron, inspector_project_path(), "notebook.disconnect", {
-				cell_id = cell.id, input_name = name,
-			})
-		end, function()
-			notice:set("Input " .. name .. " disconnected (default applies if any)")
-			refresh_graph()
-		end, function(err)
-			notice:set("Disconnect refused: " .. tostring(err))
-		end)
-	end
-
-	local function inspector_toggle_disabled()
-		local cell, instance = inspector_instance()
-		if not cell or not instance then return end
-		local action = instance.disabled and "notebook.enable_instance" or "notebook.disable_instance"
-		observe(action, function()
-			return Service.execute(zeron, inspector_project_path(), action, { cell_id = cell.id })
-		end, function()
-			notice:set(if instance.disabled then "Instance re-enabled" else "Instance disabled; dependents become stale/blocked")
-			refresh_graph()
-		end, function(err)
-			notice:set("Instance toggle refused: " .. tostring(err))
-		end)
-	end
-
-	local inspector_inputs = ui.computed(function()
-		local _cell, instance = inspector_instance()
-		return instance and instance.inputs or {}
-	end)
-	local inspector_outputs = ui.computed(function()
-		local _cell, instance = inspector_instance()
-		return instance and instance.outputs or {}
-	end)
-
-	local function inspector_panel()
-		return ui.column { w_full = true, grow = 1, min_h = 0, overflow = "auto", gap = "$space.2",
-			ui.row { w_full = true, items = "center", gap = "$space.2",
-				Text { function()
-					local _cell, instance = inspector_instance()
-					return if instance then tostring(instance.node) .. "  ·  " .. Theme.basename(instance.component_path or "node") else "Selected block"
-				end, style = "label", grow = 1 },
-				Text { function() local _cell, instance = inspector_instance(); return instance and tostring(instance.state or "") or "" end, style = "caption", tone = "secondary" },
-				Button { "Deselect", tone = "ghost", size = "sm", on_click = function() selected:set(""); selected_many:set({}) end },
-			},
-			ui.show(function() return select(2, inspector_instance()) ~= nil end, ui.column { w_full = true, gap = "$space.2",
-				Text { "Inputs", style = "label" },
-				ui.each(inspector_inputs, function(input)
-					if type(input) ~= "table" then return Text { "" } end
-					local binding = type(input.binding) == "table" and input.binding or {}
-					local kind = tostring(binding.kind or "?")
-					local detail = "unbound"
-					if kind == "variable" or kind == "output_reference" or kind == "expression" then
-						detail = tostring(binding.expression or "")
-					elseif kind == "literal" then
-						detail = "literal " .. tostring(binding.expression or "")
-					elseif kind == "default" then
-						detail = "default " .. tostring(binding.default)
-					end
-					local name_text = tostring(input.name or "?")
-					if type(input.annotation) == "string" and input.annotation ~= "" then
-						name_text = name_text .. " (" .. input.annotation .. ")"
-					end
-					return ui.row { w_full = true, items = "center", gap = "$space.1",
-						Text { name_text .. " · " .. kind .. " · " .. detail, style = "caption", grow = 1, wrap = true },
-						Button { "Edit", tone = "secondary", size = "sm", on_click = function() literal_target:set(tostring(input.name or "")); literal_value:set("") end },
-					}
-				end),
-				ui.row { w_full = true, items = "center", gap = "$space.1",
-					Text { function() return "Input: " .. (literal_target:peek() ~= "" and literal_target:peek() or "(choose Edit)") end, style = "caption", tone = "secondary" },
-					TextField { value = literal_value, label = "Literal (JSON)", placeholder = "0.5", w_full = true, grow = 1 },
-					Button { "Set literal", size = "sm", on_click = inspector_set_literal },
-					Button { "Disconnect", tone = "secondary", size = "sm", on_click = inspector_disconnect_input },
-				},
-				Text { "Outputs", style = "label" },
-				ui.each(inspector_outputs, function(output)
-					if type(output) ~= "table" then return Text { "" } end
-					local state = "not computed"
-					if output.available then state = "available" elseif output.stale then state = "stale" end
-					local preview = ""
-					if type(output.runtime_preview) == "table" then preview = tostring(output.runtime_preview.preview or "") end
-					local label = tostring(output.index or 0) .. " · " .. tostring(output.name or "output") .. " · " .. tostring(output.declared_type or "?") .. " · " .. state
-					if preview ~= "" then label = label .. " · " .. preview end
-					return Text { label, style = "caption", tone = "secondary", wrap = true }
-				end),
-				ui.row { w_full = true, items = "center", gap = "$space.1",
-					Button { "Run", size = "sm", on_click = run_selected },
-					Button { "Open code", tone = "secondary", size = "sm", on_click = open_selected },
-					Button { "Delete", tone = "secondary", size = "sm", on_click = delete_selected },
-					Button { function()
-						local _cell, instance = inspector_instance()
-						if instance and instance.disabled then return "Enable" end
-						return "Disable"
-					end, tone = "ghost", size = "sm", on_click = inspector_toggle_disabled },
-				},
-			}),
-		}
-	end
 
 	delete_selected = function()
 		local ids = selected_ids()
@@ -2710,7 +2730,7 @@ local Page = ui.component(function()
 		end)
 	end
 
-	local function add_control(kind)
+	local function add_control(kind, point)
 		if session_id:peek() == "" then notice:set("Open a live marimo notebook before adding a control"); return end
 		if active_metablock:peek() ~= "" then notice:set("Controls are available in normal Python scopes"); return end
 		if not is_local_url(url:peek()) then notice:set("Graphimo Controls require a local Graphimo service"); return end
@@ -2720,8 +2740,8 @@ local Page = ui.component(function()
 		observe("Add " .. kind .. " control", function()
 			return Service.execute(zeron, path, "control.add", { kind = kind, identity = identity })
 		end, function(control)
-			local control_point = default_cell_position(#cells_now() + 1)
-			local value_point = default_cell_position(#cells_now() + 2)
+			local control_point = point or default_cell_position(#cells_now() + 1)
+			local value_point = if point then { x = (point.x or 0) + 320, y = point.y or 0 } else default_cell_position(#cells_now() + 2)
 			local next_positions = clone_positions(positions:peek())
 			next_positions[control.control_cell_id] = control_point
 			next_positions[control.value_cell_id] = value_point
@@ -2730,11 +2750,80 @@ local Page = ui.component(function()
 				{ source = control.control_source, x = control_point.x, y = control_point.y },
 				{ source = control.value_source, x = value_point.x, y = value_point.y },
 			}, current_ids = { control.control_cell_id, control.value_cell_id } })
+			selected:set(control.control_cell_id)
+			selected_many:set({ [control.control_cell_id] = true })
 			save_positions()
-			notice:set(control.label .. " added; connect its value output " .. control.value_name)
+			notice:set(control.label .. " placed; connect its value output " .. control.value_name .. " · Add mode remains active")
 			refresh_graph()
 		end, function(err)
 			notice:set("Could not add " .. kind .. " control: " .. tostring(err))
+		end)
+	end
+
+	local function add_empty_block(point, kernel_ready)
+		local generation = notebook_generation
+		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
+		if session_id:peek() == "" or path == "" then notice:set("The notebook session is not connected yet; click Add again after it reconnects"); return end
+		if active_metablock:peek() ~= "" then notice:set("Add a Python block in the project scope"); return end
+		local function perform_add()
+			if generation ~= notebook_generation then return end
+			observe("Add empty Python block", function()
+				return Service.execute(zeron, path, "notebook.add_cell", { source = "" })
+			end, function(value)
+				if generation ~= notebook_generation then return end
+				if type(value) ~= "table" or type(value.cell_id) ~= "string" then
+					notice:set("The notebook did not return the new block ID")
+					return
+				end
+				local at = point or default_cell_position(#cells_now() + 1)
+				local next_positions = clone_positions(positions:peek())
+				next_positions[value.cell_id] = { x = at.x or 0, y = at.y or 0 }
+				positions:set(next_positions)
+				push_history({ kind = "cells", before_records = {}, after_records = { { source = "", x = at.x or 0, y = at.y or 0 } }, current_ids = { value.cell_id } })
+				selected:set(value.cell_id)
+				selected_many:set({ [value.cell_id] = true })
+				save_positions()
+				notice:set("Empty Python block added · Add mode remains active")
+				refresh_graph()
+			end, function(err)
+				if generation == notebook_generation then notice:set("Could not add empty block: " .. tostring(err)) end
+			end)
+		end
+		if kernel_ready then
+			perform_add()
+		else
+			local live_session = session_id:peek()
+			if live_session == "" then live_session = (active_notebook:peek() or {}).session_id or "" end
+			Service.attach_live_kernel(zeron, path, url:peek(), token:peek(), live_session, perform_add, function(err)
+				if generation == notebook_generation then
+					notice:set("Could not attach marimo kernel to Graphimo: " .. tostring(err))
+				end
+			end)
+		end
+	end
+
+	local function reconnect_notebook_for_add(point)
+		if active_metablock:peek() ~= "" then
+			notice:set("Leave the MetaBlock scope to add a notebook block")
+			return
+		end
+		local active = active_notebook:peek() or {}
+		local path = active.path
+		if type(path) ~= "string" or path == "" then path = project_root_path:peek() end
+		if (type(path) ~= "string" or path == "") then
+			local current_notebook = notebook_snapshot:peek().notebook or {}
+			path = current_notebook.path or ""
+		end
+		if type(path) ~= "string" or path == "" then
+			notice:set("Open a notebook in Graphimo before adding a block")
+			return
+		end
+		notice:set("Reconnecting to " .. path .. " before adding the block…")
+		start_notebook(path, false, nil, function()
+			-- start_notebook resets transient tool state; restore Add and resume
+			-- exactly once at the world position from the original click.
+			if host then host.arm_add() end
+			add_empty_block(point, true)
 		end)
 	end
 
@@ -2770,6 +2859,8 @@ local Page = ui.component(function()
 				next_positions[value.cell_id] = at
 				positions:set(next_positions)
 				push_history({ kind = "cells", before_records = {}, after_records = { { source = value.source, x = at.x, y = at.y } }, current_ids = { value.cell_id } })
+				selected:set(value.cell_id)
+				selected_many:set({ [value.cell_id] = true })
 				save_positions()
 			end
 			notice:set("Inserted ordinary Python into the marimo notebook")
@@ -2787,9 +2878,13 @@ local Page = ui.component(function()
 		selected = selected, selected_many = selected_many,
 		canvas = canvas, canvas_keyboard = canvas_keyboard, wire_cursor = wire_cursor,
 		select_cell = select_cell, selected_ids = selected_ids, clone_positions = clone_positions,
-		interactive_cells = interactive_cells, open_inspector = open_inspector,
+		interactive_cells = interactive_cells, open_code_panel = open_code_panel,
+		open_library_drawer = open_library_drawer,
+		close_library_drawer = close_library_drawer,
+		close_right_panel = close_right_panel,
 		show_context_menu = show_canvas_menu,
 		components = components, add_selected_component = add_selected_component,
+		add_empty_block = add_empty_block, reconnect_notebook = reconnect_notebook_for_add, add_control = add_control,
 		push_history = push_history, save_positions = save_positions,
 		apply_metablock_intent = apply_metablock_intent, refresh_graph = refresh_graph,
 		observe = observe, Service = Service, zeron = zeron, zoom_at = zoom_at,
@@ -3237,7 +3332,7 @@ local Page = ui.component(function()
 			return Library.project(components:get(), library_query:get())
 		end)
 		local function matches_query(text)
-			local query = string.lower(string.match(library_query:peek() or "", "^%s*(.-)%s*$") or "")
+			local query = string.lower(string.match(library_query:get() or "", "^%s*(.-)%s*$") or "")
 			if query == "" then return true end
 			return string.find(string.lower(tostring(text or "")), query, 1, true) ~= nil
 		end
@@ -3280,7 +3375,7 @@ local Page = ui.component(function()
 		local artifacts_filtered = ui.computed(function()
 			local result = {}
 			for _, item in (artifacts:get() or {}) do
-				if matches_query(tostring(item.id or "") .. " " .. tostring(item.kind or "")) then table.insert(result, item) end
+				if matches_query(tostring(item.artifact_id or item.id or "") .. " " .. tostring(item.kind or "")) then table.insert(result, item) end
 			end
 			return result
 		end)
@@ -3292,19 +3387,26 @@ local Page = ui.component(function()
 			return result
 		end)
 
+		local function category_button(category)
+			return Button {
+				function() return category.label end,
+				tone = function() return if library_category:get() == category.id then "primary" else "ghost" end,
+				size = "sm", grow = 1, min_w = 0,
+				on_click = function()
+					library_category:set(category.id)
+					if category.id == "artifacts" then refresh_artifacts() end
+				end,
+			}
+		end
+
 		local function category_tabs()
-			return ui.row { w_full = true, gap = "$space.1", wrap = true,
-				ui.each(Theme.categories, function(category)
-					return Button {
-						function() return category.label end,
-						tone = function() return if library_category:get() == category.id then "primary" else "ghost" end,
-						size = "sm",
-						on_click = function()
-							library_category:set(category.id)
-							if category.id == "artifacts" then refresh_artifacts() end
-						end,
-					}
-				end),
+			-- Fixed pairs give each label a real layout row. The outer wrap used to
+			-- wrap an opaque ui.each result as one child, allowing long labels to be
+			-- clipped at narrow window widths.
+			return ui.column { w_full = true, gap = "$space.1",
+				ui.row { w_full = true, gap = "$space.1", category_button(Theme.categories[1]), category_button(Theme.categories[2]) },
+				ui.row { w_full = true, gap = "$space.1", category_button(Theme.categories[3]), category_button(Theme.categories[4]) },
+				ui.row { w_full = true, gap = "$space.1", category_button(Theme.categories[5]) },
 			}
 		end
 
@@ -3330,11 +3432,11 @@ local Page = ui.component(function()
 									end,
 								},
 								ui.show(function() return expanded_component:get() == item.id end, ui.column { w_full = true, gap = "$space.1",
-									-- One semantic: clicking a block arms it for placement and
-									-- closes the library; the next canvas click drops it there.
+									-- Choosing a callable arms persistent Add and closes the panel;
+									-- subsequent canvas clicks place that callable until tool change/Esc.
 									ui.each(item.callables or {}, function(callable)
 										return Button {
-											function() return (callable.name or "") .. (callable.signature or "") end,
+											function() return "Place · " .. (callable.name or "") .. (callable.signature or "") end,
 											tone = "ghost", size = "sm", w_full = true,
 											disabled = function() return session_id:get() == "" or active_metablock:get() ~= "" end,
 											on_click = function()
@@ -3362,10 +3464,10 @@ local Page = ui.component(function()
 						dropdown = "Select", checkbox = "Checkbox", text = "Text Input", run_button = "Run Trigger",
 					}
 					return Button {
-						labels[control.kind] or control.kind,
+						"Place control · " .. (labels[control.kind] or control.kind),
 						tone = "secondary", size = "sm", w_full = true,
-						disabled = function() return session_id:get() == "" end,
-						on_click = function() add_control(control.kind) end,
+						disabled = function() return session_id:get() == "" or active_metablock:get() ~= "" end,
+						on_click = function() host.choose_control(control.kind) end,
 					}
 				end),
 			}
@@ -3407,7 +3509,7 @@ local Page = ui.component(function()
 				ui.each(pipelines_filtered, function(pipeline)
 					return ui.column { w_full = true, gap = "$space.1",
 						Button {
-							"Insert · " .. pipeline.name,
+						"Insert pipeline · " .. pipeline.name,
 							tone = "secondary", size = "sm", w_full = true,
 							Icon { name = "bot", size = 13 },
 							disabled = function() return session_id:get() == "" or active_metablock:get() ~= "" end,
@@ -3418,7 +3520,7 @@ local Page = ui.component(function()
 				end),
 				ui.each(blocks_filtered, function(block)
 					return Button {
-						"Add block · " .. block.name,
+						"Create component · " .. block.name,
 						tone = "secondary", size = "sm", w_full = true,
 						Icon { name = "file-code", size = 13 },
 						disabled = function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" end,
@@ -3440,6 +3542,19 @@ local Page = ui.component(function()
 		end
 
 		local function artifacts_section()
+			local function size_label(value)
+				local bytes = tonumber(value) or 0
+				if bytes < 1024 then return tostring(bytes) .. " B" end
+				if bytes < 1024 * 1024 then return string.format("%.1f KB", bytes / 1024) end
+				if bytes < 1024 * 1024 * 1024 then return string.format("%.1f MB", bytes / (1024 * 1024)) end
+				return string.format("%.1f GB", bytes / (1024 * 1024 * 1024))
+			end
+			local function created_label(value)
+				local timestamp = tonumber(value)
+				if not timestamp then return "date unavailable" end
+				local ok, formatted = pcall(os.date, "%Y-%m-%d %H:%M", timestamp)
+				return if ok then formatted else "date unavailable"
+			end
 			return ui.column { w_full = true, gap = "$space.2",
 				ui.row { w_full = true, items = "center", gap = "$space.1",
 					Text { "Artifacts & runs", style = "label", grow = 1 },
@@ -3453,10 +3568,19 @@ local Page = ui.component(function()
 				ui.show(function() return #artifacts_filtered:get() > 0 end, ui.column { w_full = true, gap = "$space.1",
 					SectionTitle { "Artifacts" },
 					ui.each(artifacts_filtered, function(item)
-						return Text { function()
-							return truncate(tostring(item.id or "?"), 30) .. " · " .. tostring(item.kind or "artifact") .. (item.pinned and " · pinned" or "")
-						end, style = "caption", tone = "secondary", wrap = true, selectable = true }
+						local artifact_id = tostring(item.artifact_id or item.id or "unknown artifact")
+						local pins = if type(item.pins) == "table" then item.pins else {}
+						return ui.column { w_full = true, gap = "$space.1", p = "$space.1", rounded = "$radius.sm", bg = "$background",
+							Text { truncate(artifact_id, 32), style = "caption", tone = "secondary", wrap = true, selectable = true },
+							Text { tostring(item.kind or "artifact") .. " · " .. size_label(item.size_bytes) .. (if #pins > 0 then " · pinned" else ""), style = "caption", tone = "secondary", wrap = true },
+							Text { created_label(item.created_unix), style = "caption", tone = "tertiary", wrap = true },
+						}
 					end),
+				}),
+				ui.show(function() return artifact_has_more:get() end, Button {
+					function() return if artifact_loading:get() then "Loading artifacts…" else "Load more artifacts" end,
+					tone = "secondary", size = "sm", w_full = true, disabled = function() return artifact_loading:get() end,
+					on_click = function() load_artifact_page(true) end,
 				}),
 				ui.show(function() return #runs_filtered:get() > 0 end, ui.column { w_full = true, gap = "$space.1",
 					SectionTitle { "Runs" },
@@ -3486,12 +3610,6 @@ local Page = ui.component(function()
 				ui.show(function() return library_category:get() == "artifacts" end, artifacts_section()),
 			},
 		}
-	end
-
-	local function pill(children)
-		local style = Glass.style({ p = "$space.1", rounded = "$radius.lg", bg = "$zeron.secondary.bg", pointer_events = "auto" }, "island")
-		for _, child in children do table.insert(style, child) end
-		return ui.div(style)
 	end
 
 	local function logs_panel()
@@ -3529,80 +3647,58 @@ local Page = ui.component(function()
 
 
 
-	local function inspector_popover()
-		local function current() return Canvas.node(snapshot:get().cells or {}, selected:get()) end
-		return ui.column { w_full = true, gap = "$space.2",
-			ui.row { w_full = true, items = "center", gap = "$space.2",
-				Text { function() return cell_title(current(), selected:get()) end, style = "body", weight = 600, truncate = true, grow = 1, min_w = 0, selectable = true, pointer_events = "auto" },
-				ui.presence(function() local v = current(); return (v and v.status or "") .. "|" .. tostring(v and v.graphimo_dependency_state and v.graphimo_dependency_state.state or "") end, function()
-					local label, tone = status_of(current())
-					return Badge { label, tone = tone, dot = true, size = "sm", shape = "pill" }
-				end),
-				IconButton { icon = "close-thin", label = "Close", tone = "quiet", size = "sm", on_click = function() inspector_open:set(false) end },
-			},
-			Text { function() return cell_subtitle(current() or {}) end, style = "caption", tone = "secondary", wrap = true, selectable = true, pointer_events = "auto" },
-			ui.row { w_full = true, gap = "$space.1",
-				Button { "Run", size = "sm", on_click = function() run_selected() end },
-				Button { "Open code", tone = "secondary", size = "sm", on_click = function() open_selected() end },
-				Button { "Delete", tone = "ghost", size = "sm", on_click = function() delete_selected() end },
-			},
-			Button { "Open details panel", tone = "ghost", size = "sm", w_full = true, on_click = function() force_panel:set(true); inspector_open:set(true) end },
-		}
-	end
-
-	local function drawer(props, children)
-		local style = Glass.style(props, "island")
-		for _, child in children do table.insert(style, child) end
-		return ui.div(style)
-	end
-
-	local function more_menu()
-		local items = {}
-		local nb = active_notebook:peek().path or snapshot:peek().notebook.path or ""
-		table.insert(items, { label = if nb ~= "" then Theme.basename(nb) else "No notebook open", disabled = true })
-		table.insert(items, { separator = true })
-		table.insert(items, { label = "Open notebook", icon = "folder", on_select = function() choose_notebook() end })
-		table.insert(items, { label = "New notebook", icon = "document-add", on_select = function() create_notebook() end })
-		table.insert(items, { separator = true })
-		table.insert(items, { label = "Inspect selection", icon = "eye", shortcut = "enter", disabled = if selected:peek() == "" and active_metablock:peek() == "" then "nothing selected" else nil, on_select = function() open_inspector() end })
-		table.insert(items, { label = "Logs", icon = "terminal", on_select = function() rail_tab:set("logs"); force_panel:set(true); inspector_open:set(true) end })
-		table.insert(items, { label = "Settings", icon = "settings", on_select = function() settings_open:set(true) end })
-		table.insert(items, { separator = true })
-		table.insert(items, { label = "Fit content", shortcut = "shift+1", on_select = function() fit() end })
-		table.insert(items, { label = "Zoom 100%", shortcut = "shift+2", on_select = function() zoom_at(1, (canvas.width or 0) / 2, (canvas.height or 0) / 2) end })
-		table.insert(items, { label = if grid:peek() then "Hide grid" else "Show grid", icon = "grip-horizontal", on_select = function() grid:set(not grid:peek()) end })
-		if url:peek() ~= "" then
-			table.insert(items, { separator = true })
-			table.insert(items, { label = "Open marimo editor", icon = "arrow-up-right", on_select = function() zeron.open_url(url:peek()) end })
+	local function code_panel()
+		local function current() return Canvas.node(snapshot:get().cells or {}, code_cell_id:get()) end
+		local function save_code(source)
+			local cell = current()
+			if not cell then notice:set("Cannot save: this cell is no longer in the notebook"); return end
+			local before = code_saved:peek()
+			if source == before then code_dirty:set(false); return end
+			local cell_id = code_cell_id:peek()
+			local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
+			CodeEditorSave.persist(Service, zeron, path, cell_id, before, source, observe, {
+				on_success = function()
+				push_history({ kind = "edit", cell_id = cell_id, before = before, after = source })
+				code_buffer:set(source)
+				code_saved:set(source)
+				code_dirty:set(false)
+				code_conflict:set(false)
+				notice:set("Code saved to the notebook")
+				refresh_graph()
+				end,
+				on_conflict = function()
+					code_conflict:set(true)
+					notice:set("Save conflict: the marimo source changed. Reload the latest cell before saving again.")
+				end,
+				on_failure = function(err) notice:set("Could not save code: " .. tostring(err)) end,
+			})
 		end
-		return items
-	end
-
-	local function settings_row(label, key, options)
-		return ui.column { w_full = true, gap = "$space.1",
-			Text { label, style = "label", tone = "secondary" },
-			ui.row { w_full = true, gap = "$space.1", wrap = true,
-				ui.each(options, function(opt)
-					return Button {
-						opt[2],
-						tone = function() return if (ui_settings:get() or {})[key] == opt[1] then "primary" else "ghost" end,
-						size = "sm",
-						on_click = function() update_setting(key, opt[1]) end,
-					}
-				end),
+		return ui.column { w_full = true, h_full = true, min_h = 0, gap = "$space.2",
+			ui.row { w_full = true, items = "center", gap = "$space.1",
+				Text { function() return cell_title(current(), code_cell_id:get()) end, style = "label", truncate = true, grow = 1 },
+				Button { "Reload latest", tone = "secondary", size = "sm", disabled = function() return not code_conflict:get() end, on_click = function()
+					local source = CodeEditorSave.latest_source(snapshot:peek(), code_cell_id:peek())
+					if source == nil then notice:set("This cell is no longer in the current notebook snapshot"); return end
+					code_buffer:set(source)
+					code_saved:set(source)
+					code_dirty:set(false)
+					code_conflict:set(false)
+				end },
+				IconButton { icon = "close-thin", label = "Close code panel", tone = "quiet", size = "sm", on_click = close_right_panel },
 			},
-		}
-	end
-
-	local function settings_toggle(label, key, sync)
-		return Button {
-			function() return label .. ": " .. (if (ui_settings:get() or {})[key] == true then "on" else "off") end,
-			tone = "secondary", size = "sm", w_full = true,
-			on_click = function()
-				local next = (ui_settings:get() or {})[key] ~= true
-				update_setting(key, next)
-				if sync then sync(next) end
-			end,
+			CodeEditor {
+				value = code_buffer,
+				language = "python",
+				readonly = false,
+				line_numbers = true,
+				wrap = true,
+				status = true,
+				saved = code_saved,
+				dirty = code_dirty,
+				on_save = save_code,
+				grow = 1,
+				min_h = 0,
+			},
 		}
 	end
 
@@ -3658,7 +3754,7 @@ local Page = ui.component(function()
 
 			-- Floating tool dock (bottom center): only interaction/creation tools.
 			ui.div { absolute = true, left = 0, right = 0, bottom = Theme.canvas_inset, items = "center", pointer_events = "none",
-				pill({
+				Surface.pill(ui, {
 					ui.row { items = "center", gap = "$space.1",
 						IconButton { icon = "cursor", label = "Select (V)", tone = "normal", lit = function() return tool:get() == "select" end, size = "sm", on_click = function() host.set_tool("select") end },
 						IconButton { icon = "hand-shake", label = "Pan (H)", tone = "normal", lit = function() return tool:get() == "pan" end, size = "sm", on_click = function() host.set_tool("pan") end },
@@ -3666,7 +3762,17 @@ local Page = ui.component(function()
 						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
 						IconButton { icon = "widget", label = "Library (A)", tone = "normal", lit = function() return library_open:get() end, size = "sm", on_click = function() host.toggle_library(not library_open:peek()) end },
 						ContextMenu {
-							items = more_menu,
+							items = function() return Surface.more_menu({
+							active_notebook = active_notebook, snapshot = snapshot, basename = Theme.basename,
+							selected = selected, active_metablock = active_metablock, grid = grid, url = url,
+						}, {
+							choose_notebook = choose_notebook, create_notebook = create_notebook,
+							open_code = open_code_panel, open_logs = function() open_right_panel("logs") end,
+							open_settings = function() settings_open:set(true) end, fit = fit,
+							zoom_reset = function() zoom_at(1, (canvas.width or 0) / 2, (canvas.height or 0) / 2) end,
+							toggle_grid = function() grid:set(not grid:peek()) end,
+							open_marimo = function() zeron.open_url(url:peek()) end,
+						}) end,
 							open = more_open,
 							label = "More actions",
 							IconButton { icon = "more-horizontal", label = "More actions", tone = "normal", lit = function() return more_open:get() end, size = "sm", on_click = function() more_open:set(not more_open:peek()) end },
@@ -3677,7 +3783,7 @@ local Page = ui.component(function()
 
 			-- Undo / redo: history commands, in their own capsule (bottom left).
 			ui.div { absolute = true, left = Theme.canvas_inset, bottom = Theme.canvas_inset, pointer_events = "none",
-				pill({
+				Surface.pill(ui, {
 					ui.row { items = "center", gap = "$space.1",
 						IconButton { icon = "arrow-left", label = "Undo", tone = "quiet", size = "sm", disabled = function()
 							if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_busy or history.stale or history.undo_depth == 0 end
@@ -3694,7 +3800,7 @@ local Page = ui.component(function()
 			-- Breadcrumbs when inside a Group Block or MetaBlock (top-left).
 			ui.show(function() return #group_scope_stack:get() > 0 or active_metablock:get() ~= "" end,
 				ui.div { absolute = true, left = Theme.canvas_inset, top = Theme.canvas_inset, pointer_events = "none",
-					pill({
+					Surface.pill(ui, {
 						ui.row { items = "center", gap = "$space.1",
 							Button { "Project", tone = "ghost", size = "sm", on_click = function()
 								if active_metablock:peek() ~= "" then leave_metablock() end
@@ -3719,65 +3825,27 @@ local Page = ui.component(function()
 
 			-- Library: a panel docked to the right edge (Excalidraw-style), closed by default.
 			ui.show(function() return library_open:get() end,
-				drawer({ absolute = true, right = 0, top = 0, bottom = 0, w = 340, p = "$space.3", overflow = "auto", pointer_events = "auto" }, {
+				Surface.drawer(ui, { absolute = true, right = 0, top = 0, bottom = 0, w = function() return Theme.right_drawer_width(canvas.width) end, p = "$space.3", pointer_events = "auto" }, {
 					ui.column { w_full = true, h_full = true, gap = "$space.2", component_library_panel() },
 				})
 			),
 
-			-- Inspector, floating presentation (default): a popover next to the selected node.
-			ui.show(function()
-				return inspector_open:get() and not force_panel:peek()
-					and (ui_settings:get() or {}).inspector_view == "floating"
-					and active_metablock:get() == "" and selected:get() ~= ""
-			end,
-				ui.div { absolute = true, pointer_events = "none",
-					left = function()
-						local id = selected:get()
-						local pos = positions:get()[id] or { x = 0, y = 0 }
-						local left = pan_x:get() + (pos.x + Canvas.width) * zoom:get() + 8
-						if left + 264 > (canvas.width or 800) then left = pan_x:get() + pos.x * zoom:get() - 272 end
-						return math.max(Theme.canvas_inset, left)
-					end,
-					top = function()
-						local id = selected:get()
-						local pos = positions:get()[id] or { x = 0, y = 0 }
-						return math.max(Theme.canvas_inset, pan_y:get() + pos.y * zoom:get())
-					end,
-					drawer({ w = 264, p = "$space.3", pointer_events = "auto" }, {
-						inspector_popover(),
-					}),
-				}
-			),
-
-			-- Inspector / Logs, panel presentation (or MetaBlock editing): right drawer.
-			ui.show(function()
-				return inspector_open:get()
-					and (force_panel:peek() or (ui_settings:get() or {}).inspector_view == "panel" or active_metablock:get() ~= "")
-			end,
-				drawer({ absolute = true, right = 0, top = 0, bottom = 0, w = Theme.inspector_w, p = "$space.3", overflow = "auto" }, {
-					ui.column { w_full = true, h_full = true, gap = "$space.2",
+			-- Code / Logs / MetaBlock share the same right drawer as Library.
+			ui.show(function() return panel_mode:get() ~= "" end,
+				Surface.drawer(ui, { absolute = true, right = 0, top = 0, bottom = 0, w = function() return Theme.right_drawer_width(canvas.width) end, p = "$space.3", overflow = "auto", pointer_events = "auto" }, {
+					ui.column { w_full = true, h_full = true, min_h = 0, gap = "$space.2",
 						ui.row { w_full = true, items = "center", gap = "$space.1",
-							ui.each(Theme.rail_tabs, function(tab)
-								return Button {
-									function() return tab.label end,
-									tone = function() return if rail_tab:get() == tab.id then "primary" else "ghost" end,
-									size = "sm",
-									on_click = function() rail_tab:set(tab.id) end,
-								}
-							end),
-							ui.div { grow = 1 },
-							IconButton { icon = "close-thin", label = "Close panel", tone = "quiet", size = "sm", on_click = function() inspector_open:set(false) end },
+							Text { function()
+								if active_metablock:get() ~= "" then return "MetaBlock" end
+								return if panel_mode:get() == "logs" then "Logs" else "Code"
+							end, style = "label", grow = 1 },
+							Button { "Code", tone = function() return if panel_mode:get() == "code" then "primary" else "ghost" end, size = "sm", disabled = function() return selected:get() == "" end, on_click = open_code_panel },
+							Button { "Logs", tone = function() return if panel_mode:get() == "logs" then "primary" else "ghost" end, size = "sm", on_click = function() open_right_panel("logs") end },
+							IconButton { icon = "close-thin", label = "Close panel", tone = "quiet", size = "sm", on_click = close_right_panel },
 						},
-						ui.show(function() return rail_tab:get() == "inspect" end, ui.column { w_full = true, grow = 1, min_h = 0, overflow = "auto", gap = "$space.3",
-							ui.show(function() return active_metablock:get() ~= "" end, metablock_editor()),
-							ui.show(function() return active_metablock:get() == "" and selected:get() ~= "" end, inspector_panel()),
-							ui.show(function() return active_metablock:get() == "" and selected:get() == "" end, EmptyState {
-								icon = "bot", size = "sm",
-								title = "Nothing selected",
-								body = "Click a block on the canvas to select it; double-click or press Enter to inspect it.",
-							}),
-						}),
-						ui.show(function() return rail_tab:get() == "logs" end, logs_panel()),
+						ui.show(function() return active_metablock:get() ~= "" end, metablock_editor()),
+						ui.show(function() return active_metablock:get() == "" and panel_mode:get() == "code" end, code_panel()),
+						ui.show(function() return active_metablock:get() == "" and panel_mode:get() == "logs" end, logs_panel()),
 					},
 				})
 			),
@@ -3815,7 +3883,7 @@ local Page = ui.component(function()
 			-- Transient toasts: notice / placement hint (top center), zoom level (bottom right).
 			ui.show(function() return notice:get() ~= "" or armed_place:peek() ~= nil end,
 				ui.div { absolute = true, left = 0, right = 0, top = Theme.canvas_inset, items = "center", pointer_events = "none",
-					pill({
+					Surface.pill(ui, {
 						Text { function()
 							local n = notice:get()
 							return if n ~= "" then n else "Click the canvas to place the block · Esc cancels"
@@ -3825,7 +3893,7 @@ local Page = ui.component(function()
 			),
 			ui.show(function() return zoom_toast:get() ~= "" end,
 				ui.div { absolute = true, right = Theme.canvas_inset, bottom = Theme.canvas_inset + 44, pointer_events = "none",
-					pill({
+					Surface.pill(ui, {
 						Text { function() return zoom_toast:get() end, style = "caption", tone = "secondary", selectable = true },
 					}),
 				}
@@ -3886,27 +3954,19 @@ local Page = ui.component(function()
 			confirm = { label = "Done", on_click = function() settings_open:set(false) end },
 			ui.column { w_full = true, gap = "$space.3",
 				Text { "Interaction", style = "label" },
-				settings_toggle("Middle-drag to pan", "middle_pan", nil),
-				settings_toggle("Space + drag to pan", "space_pan", nil),
-				settings_toggle("Scroll to pan", "scroll_pan", nil),
-				settings_toggle("Pinch / Cmd + wheel to zoom", "pinch_zoom", nil),
+				Surface.settings_toggle(ui_settings, update_setting, "Middle-drag to pan", "middle_pan", nil),
+				Surface.settings_toggle(ui_settings, update_setting, "Space + drag to pan", "space_pan", nil),
+				Surface.settings_toggle(ui_settings, update_setting, "Scroll to pan", "scroll_pan", nil),
+				Surface.settings_toggle(ui_settings, update_setting, "Pinch / Cmd + wheel to zoom", "pinch_zoom", nil),
 				Text { "Selection", style = "label" },
-				Text { "Single click selects only · double-click or Enter opens the inspector", style = "caption", tone = "secondary", wrap = true },
-				settings_row("Inspector presentation", "inspector_view", { { "floating", "Floating" }, { "panel", "Right panel" }, { "modal", "Modal" } }),
-				settings_row("Node quick actions", "quick_actions", { { "selection", "On selection" }, { "never", "Never" } }),
-				settings_row("Open inspector on selection", "inspector", { { "never", "Never" }, { "always", "Always" } }),
+				Text { "Single click selects only · double-click or Enter opens the selected cell's code", style = "caption", tone = "secondary", wrap = true },
+				Surface.settings_row(ui, ui_settings, update_setting, "Node quick actions", "quick_actions", { { "selection", "On selection" }, { "never", "Never" } }),
+				Text { "Double-click or press Enter to open the selected cell's code", style = "caption", tone = "secondary", wrap = true },
 				Text { "Appearance", style = "label" },
-				settings_toggle("Show grid", "grid", function(v) grid:set(v) end),
-				settings_toggle("Fit content when opening a notebook", "fit_on_open", nil),
-				settings_toggle("Library palette open by default", "library_open", function(v) host.toggle_library(v) end),
+				Surface.settings_toggle(ui_settings, update_setting, "Show grid", "grid", function(v) grid:set(v) end),
+				Surface.settings_toggle(ui_settings, update_setting, "Fit content when opening a notebook", "fit_on_open", nil),
+				Surface.settings_toggle(ui_settings, update_setting, "Library palette open by default", "library_open", function(v) host.toggle_library(v) end),
 			},
-		},
-		Dialog {
-			open = inspector_modal,
-			title = "Inspector",
-			confirm = { label = "Close", on_click = function() inspector_open:set(false) end },
-			ui.show(function() return active_metablock:get() ~= "" end, metablock_editor()),
-			ui.show(function() return active_metablock:get() == "" end, inspector_panel()),
 		},
 	}
 end)

@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from graphimo.service.marimo_kernel import MarimoKernelError, MarimoKernelPort
+
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "tests" / "luau_bridge_driver.luau"
 LUAU = shutil.which("luau")
@@ -541,6 +543,37 @@ def test_production_luau_bridge_against_live_marimo(tmp_path: Path):
             except (OSError, urllib.error.URLError, json.JSONDecodeError):
                 time.sleep(0.2)
         assert session, f"marimo session did not start:\n{(tmp_path / 'marimo.log').read_text()}"
+
+        kernel = MarimoKernelPort(
+            url=base,
+            token="",
+            session_id=session,
+            project_path=str(notebook),
+        )
+        before_empty_add = kernel.invoke_notebook("inspect", {})
+        empty_cell = kernel.invoke_notebook("add_cell", {"source": ""})
+        assert empty_cell["source"] == "" and isinstance(empty_cell["cell_id"], str)
+        after_empty_add = kernel.invoke_notebook("inspect", {})
+        assert len(after_empty_add["cells"]) == len(before_empty_add["cells"]) + 1
+        assert next(cell for cell in after_empty_add["cells"] if cell["id"] == empty_cell["cell_id"])["source"] == ""
+
+        for invalid_source in (None, 7, "   ", "not valid ["):
+            before_invalid_add = kernel.invoke_notebook("inspect", {})
+            with pytest.raises(MarimoKernelError):
+                kernel.invoke_notebook("add_cell", {"source": invalid_source})
+            after_invalid_add = kernel.invoke_notebook("inspect", {})
+            assert {cell["id"] for cell in after_invalid_add["cells"]} == {
+                cell["id"] for cell in before_invalid_add["cells"]
+            }
+
+        before_oversized_add = kernel.invoke_notebook("inspect", {})
+        with pytest.raises(MarimoKernelError) as oversized_error:
+            kernel.invoke_notebook("add_cell", {"source": "x" * (1024 * 1024)})
+        assert oversized_error.value.code == "request_too_large"
+        after_oversized_add = kernel.invoke_notebook("inspect", {})
+        assert {cell["id"] for cell in after_oversized_add["cells"]} == {
+            cell["id"] for cell in before_oversized_add["cells"]
+        }
 
         initialized = '''import json
 import marimo._code_mode as cm
