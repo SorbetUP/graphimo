@@ -3,6 +3,7 @@ local Bridge = require("./marimo_bridge")
 local Service = require("./service_bridge")
 local Layout = require("./layout")
 local Canvas = require("./canvas")
+local InteractionHost = require("./interaction_host")
 local BaseBlock = require("./base_block")
 local Library = require("./component_library")
 local MetaBlockProjection = require("./metablock_projection")
@@ -28,18 +29,34 @@ local saved_logs = zeron.store("logs-v1", {})
 local saved_problems = zeron.store("problems-v1", {})
 -- Canvas-first UI preferences: drawers closed by default, no auto-opened
 -- inspector, no permanent zoom/status chrome. Persisted across sessions.
-local ui_settings = zeron.store("ui-settings-v1", {
-	inspector = "never", -- "never" | "always" (explicit double-click/Enter always opens)
-	inspector_view = "floating", -- "floating" | "panel" | "modal"
-	middle_pan = true,
-	quick_actions = "selection", -- "selection" | "never"
-	grid = true,
-	scroll_pan = true,
-	pinch_zoom = true,
-	space_pan = true,
-	fit_on_open = false,
-	library_open = false,
-})
+local ui_settings
+do
+	-- zeron.store does not merge defaults into an older saved object: fill any
+	-- missing key so a settings change never leaves a nil behind.
+	local defaults = {
+		inspector = "never",
+		inspector_view = "floating",
+		middle_pan = true,
+		quick_actions = "selection",
+		grid = true,
+		scroll_pan = true,
+		pinch_zoom = true,
+		space_pan = true,
+		fit_on_open = false,
+		library_open = false,
+	}
+	ui_settings = zeron.store("ui-settings-v1", defaults)
+	local saved = ui_settings:get()
+	if type(saved) ~= "table" then saved = {} end
+	local missing = false
+	for key, value in defaults do
+		if saved[key] == nil then
+			saved[key] = value
+			missing = true
+		end
+	end
+	if missing then ui_settings:set(saved) end
+end
 
 local function config_for(args)
 	local saved = active_notebook:get()
@@ -350,7 +367,7 @@ local Page = ui.component(function()
 	-- Right rail: "inspect" (contextual) or "logs"; the rail itself appears
 	-- when a block is selected, a MetaBlock is open, or the Logs tab is active.
 	local rail_tab = ui.use_state("inspect")
-	local library_open = ui.use_state((ui_settings:peek() or {}).library_open == true)
+	local library_open = ui.use_state((ui_settings:get() or {}).library_open == true)
 	-- Left rail: which library category is shown (Theme.categories).
 	local library_category = ui.use_state("nodes")
 	local library_query = ui.use_state("")
@@ -372,7 +389,7 @@ local Page = ui.component(function()
 	local zoom = ui.use_state(0.85)
 	local pan_x = ui.use_state(24)
 	local pan_y = ui.use_state(24)
-	local grid = ui.use_state((ui_settings:peek() or {}).grid ~= false)
+	local grid = ui.use_state((ui_settings:get() or {}).grid ~= false)
 	local output_counter = ui.use_state(1)
 	local notice = ui.use_state("")
 	local show_technical = ui.use_state(false)
@@ -384,22 +401,9 @@ local Page = ui.component(function()
 	local settings_open = ui.use_state(false)
 	local more_open = ui.use_state(false)
 	local tool = ui.use_state("select")
-	-- Arm the add-block tool. The library opens exactly once, here — canvas
-	-- clicks never open it, so a dock-button click can't fall through and
-	-- trigger library behavior from the gesture layer.
-	local function arm_add()
-		armed_place:set(nil)
-		tool:set("add")
-		library_category:set("nodes")
-		library_open:set(true)
-		notice:set("Pick a block in the library, then place it on the canvas")
-	end
-	-- Invariant: tool ~= "add" => armed_place == nil. Every tool switch goes
-	-- through here so a stale armed block can never survive a tool change.
-	local function set_tool(next)
-		tool:set(next)
-		if next ~= "add" then armed_place:set(nil) end
-	end
+	-- The interaction host (plugin/interaction_host.luau) owns every pointer/key/tool
+	-- decision; attached below once all dependencies exist.
+	local host
 	local space_held = ui.use_state(false)
 	local zoom_toast = ui.use_state("")
 	local fitted_once = ui.use_state(false)
@@ -407,7 +411,7 @@ local Page = ui.component(function()
 	local inspector_modal = ui.use_state(false)
 
 	local function update_setting(key, value)
-		local next = table.clone(ui_settings:peek() or {})
+		local next = table.clone(ui_settings:get() or {})
 		next[key] = value
 		ui_settings:set(next)
 	end
@@ -428,13 +432,12 @@ local Page = ui.component(function()
 	end)
 	ui.effect(function()
 		if not inspector_open:get() then force_panel:set(false) end
-		inspector_modal:set(inspector_open:get() and (ui_settings:peek() or {}).inspector_view == "modal")
+		inspector_modal:set(inspector_open:get() and (ui_settings:get() or {}).inspector_view == "modal")
 	end)
 	ui.effect(function()
 		local z = zoom_toast:get()
 		if z ~= "" then ui.after(900, function() if zoom_toast:peek() == z then zoom_toast:set("") end end) end
 	end)
-	local drag = nil
 	local wire_cursor = ui.use_state(nil) -- reactive cursor while dragging a wire, feeds the pending edge
 	local undo_stack, redo_stack = {}, {}
 	local history_busy = false
@@ -455,13 +458,6 @@ local Page = ui.component(function()
 		return "ordinary_python"
 	end
 
-	local base_summaries = ui.computed(function()
-		local summaries = {}
-		for _, projected in BaseBlock.project(components:get(), cells_now()) do
-			summaries[projected.cell_id] = BaseBlock.summary(projected)
-		end
-		return summaries
-	end)
 
 	local function log(message, level)
 		level = level or "info"
@@ -700,7 +696,7 @@ local Page = ui.component(function()
 				-- pre-layout snapshot with default positions.
 				if not fitted_once:peek() then
 					fitted_once:set(true)
-					if (ui_settings:peek() or {}).fit_on_open == true and fit ~= nil then fit() end
+					if (ui_settings:get() or {}).fit_on_open == true and fit ~= nil then fit() end
 				end
 				local next_selected, first_selected = {}, ""
 				for id in selected_many:peek() do
@@ -1456,14 +1452,6 @@ local Page = ui.component(function()
 		end)
 	end
 
-	local function select_session(value)
-		session_id:set(value)
-		local next_saved = table.clone(active_notebook:peek())
-		next_saved.session_id = value
-		active_notebook:set(next_saved)
-		if value ~= "" then refresh_graph() end
-	end
-
 	local function wait_for_notebook(path, base_url, attempt, generation)
 		attempt = attempt or 0
 		generation = generation or notebook_generation
@@ -1659,17 +1647,6 @@ local Page = ui.component(function()
 		end)
 	end
 
-	local function toggle_logs()
-		local next_value = rail_tab:peek() ~= "logs"
-		rail_tab:set(if next_value then "logs" else "inspect")
-		-- Event polling runs while a notebook is open (started in refresh_graph),
-		-- so external CLI/agent mutations refresh the canvas even with logs closed.
-		if next_value and not service_polling:peek() and poll_service_events ~= nil then
-			service_polling:set(true)
-			poll_service_events()
-		end
-	end
-
 	local function refresh_artifacts()
 		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 		if path == "" then return end
@@ -1821,7 +1798,7 @@ local Page = ui.component(function()
 							return Badge { label, tone = tone, dot = true, size = "sm", shape = "pill" }
 						end),
 							-- Level-2 selection: a small local toolbar on the card itself.
-							ui.presence(function() return selected_many:get()[id] == true and (ui_settings:peek() or {}).quick_actions ~= "never" end, function()
+							ui.presence(function() return selected_many:get()[id] == true and (ui_settings:get() or {}).quick_actions ~= "never" end, function()
 								return ui.row { items = "center", gap = "$space.1", shrink = 0, pointer_events = "auto",
 									IconButton { icon = "action-play", label = "Run", tone = "quiet", size = "sm", disabled = function() return active_metablock:peek() ~= "" end, on_click = function() run_selected() end },
 									IconButton { icon = "eye", label = "Inspect", tone = "quiet", size = "sm", on_click = function() open_inspector() end },
@@ -1917,7 +1894,7 @@ local Page = ui.component(function()
 
 	local function select_cell(id, additive)
 		rail_tab:set("inspect")
-		if (ui_settings:peek() or {}).inspector == "always" then inspector_open:set(true) end
+		if (ui_settings:get() or {}).inspector == "always" then inspector_open:set(true) end
 		if additive then
 			local many = table.clone(selected_many:peek())
 			many[id] = if many[id] then nil else true
@@ -2270,10 +2247,7 @@ local Page = ui.component(function()
 			return true
 		elseif key == "escape" then
 			selected_many:set({}); selected:set("")
-			if armed_place:peek() or tool:peek() == "add" then
-				set_tool("select")
-				if armed_place:peek() then notice:set("Placement cancelled") end
-			end
+			host.escape()
 			return true
 		elseif key == "r" and not command then
 			run_selected()
@@ -2301,19 +2275,21 @@ local Page = ui.component(function()
 			zoom_at(zoom:peek() / 1.15, (canvas.width or 0) / 2, (canvas.height or 0) / 2)
 			return true
 		elseif key == " " or key == "space" then
-			if (ui_settings:peek() or {}).space_pan ~= false then space_held:set(true) end
+			if (ui_settings:get() or {}).space_pan ~= false then
+				host.space(true)
+			end
 			return true
 		elseif (key == "v" or (key == "1" and not e.shift)) and not command then
-			set_tool("select")
+			host.set_tool("select")
 			return true
 		elseif (key == "h" or (key == "2" and not e.shift)) and not command then
-			set_tool("pan")
+			host.set_tool("pan")
 			return true
 		elseif (key == "b" or (key == "3" and not e.shift)) and not command then
-			arm_add()
+			host.arm_add()
 			return true
 		elseif key == "a" and not command then
-			library_open:set(not library_open:peek())
+			host.toggle_library(not library_open:peek())
 			return true
 		elseif key == "+" or key == "=" then
 			zoom_at(zoom:peek() * 1.15, (canvas.width or 0) / 2, (canvas.height or 0) / 2)
@@ -2328,158 +2304,21 @@ local Page = ui.component(function()
 		return false
 	end
 
-	local function selected_set()
-		return selected_many:peek()
-	end
-
-	local function on_press(e)
-		if e.button == 2 then return end -- right button: the context menu owns it
-		local keyboard_target = canvas_keyboard:peek()
-		if keyboard_target then keyboard_target:focus() end
-		-- Middle-button drag always pans (space-free navigation).
-		local cfg = ui_settings:peek() or {}
-		if (e.button == 1 and cfg.middle_pan ~= false) or tool:peek() == "pan" or (space_held:peek() and cfg.space_pan ~= false) then
-			drag = { kind = "pan", x = e.local_x or 0, y = e.local_y or 0, px = pan_x:peek(), py = pan_y:peek() }
-			return
-		end
-		local x, y = Canvas.point(e, zoom:peek(), pan_x:peek(), pan_y:peek())
-		local current_cells = interactive_cells()
-		local ps = positions:peek()
-		for index = #current_cells, 1, -1 do
-			local cell = current_cells[index]
-			local pos = ps[cell.id] or { x = 0, y = 0 }
-			for _, key in Canvas.output_ports(cell) do
-				if Canvas.near(x, y, pos.x + Canvas.width, pos.y + Canvas.port(cell, key, true), 12 / zoom:peek()) then
-					select_cell(cell.id, e.shift == true)
-					local instance = if type(cell.graphimo_instance) == "table" then cell.graphimo_instance else nil
-					drag = {
-						kind = "wire",
-						cell_id = cell.id,
-						port = key,
-						variable = if instance then instance.result_var else key,
-						output_index = if instance then tonumber(key) else nil,
-					}
-					wire_cursor:set({ x = x, y = y })
-					return
-				end
-			end
-			for _, name in Canvas.input_ports(cell) do
-				if Canvas.near(x, y, pos.x, pos.y + Canvas.port(cell, name, false), 12 / zoom:peek()) then select_cell(cell.id, e.shift == true); return end
-			end
-			local height = Canvas.height(cell)
-			if x >= pos.x and x <= pos.x + Canvas.width and y >= pos.y and y <= pos.y + height then
-				select_cell(cell.id, e.shift == true)
-				if e.clicks == 2 then open_inspector() end
-				local origins = {}
-				for _, moving_id in selected_ids() do
-					local origin = ps[moving_id]
-					if origin then origins[moving_id] = { x = origin.x or 0, y = origin.y or 0 } end
-				end
-				if not origins[cell.id] then origins[cell.id] = { x = pos.x, y = pos.y } end
-				drag = { kind = "node", x = x, y = y, origins = origins, before_positions = clone_positions(ps) }
-				return
-			end
-		end
-		-- Click-to-place: an armed library block lands where the user clicks.
-		-- Checked before the add-tool cancel so an armed block always wins.
-		local armed = armed_place:peek()
-		if armed and session_id:peek() ~= "" and active_metablock:peek() == "" then
-			local item, callable
-			for _, candidate in components:peek() do
-				if candidate.id == armed.component_id then
-					item = candidate
-					for _, entry in candidate.callables or {} do if entry.name == armed.callable then callable = entry end end
-				end
-			end
-			if item and callable then
-				armed_place:set(nil)
-				set_tool("select")
-				add_selected_component(item, callable, { x = x, y = y })
-				return
-			end
-			armed_place:set(nil)
-		end
-		-- Add tool with nothing armed: clicking empty canvas just leaves add mode.
-		if tool:peek() == "add" and not (e.shift == true) then
-			set_tool("select")
-			return
-		end
-		if not e.shift then
-			selected_many:set({})
-			selected:set("")
-		end
-		drag = { kind = "pan", x = e.local_x or 0, y = e.local_y or 0, px = pan_x:peek(), py = pan_y:peek() }
-	end
-
-	local function on_move(e)
-		if not drag then return end
-		if drag.kind == "pan" then
-			pan_x:set(drag.px + (e.local_x or 0) - drag.x); pan_y:set(drag.py + (e.local_y or 0) - drag.y)
-		elseif drag.kind == "node" then
-			local x, y = Canvas.point(e, zoom:peek(), pan_x:peek(), pan_y:peek())
-			local next = table.clone(positions:peek())
-			for id, origin in drag.origins do
-				local position = table.clone(next[id] or {})
-				position.x, position.y = origin.x + x - drag.x, origin.y + y - drag.y
-				next[id] = position
-			end
-			positions:set(next)
-		elseif drag.kind == "wire" then
-			local x, y = Canvas.point(e, zoom:peek(), pan_x:peek(), pan_y:peek())
-			wire_cursor:set({ x = x, y = y })
-		end
-	end
-
-	local function on_release(e)
-		if not drag then return end
-		if drag.kind == "node" then
-			local before = drag.before_positions or {}
-			local after = clone_positions(positions:peek())
-			local changed = false
-			for id, point in after do
-				local old = before[id]
-				if not old or old.x ~= point.x or old.y ~= point.y then changed = true; break end
-			end
-			if changed then push_history({ kind = "layout", before = before, after = after }) end
-			save_positions()
-		elseif drag.kind == "wire" then
-			local x, y = Canvas.point(e, zoom:peek(), pan_x:peek(), pan_y:peek())
-			local connected = false
-			for _, cell in interactive_cells() do
-				local pos = positions:peek()[cell.id] or { x = 0, y = 0 }
-				for _, name in Canvas.input_ports(cell) do
-					if cell.id ~= drag.cell_id and Canvas.near(x, y, pos.x, pos.y + Canvas.port(cell, name, false), 14 / zoom:peek()) then
-						connected = true
-						if active_metablock:peek() ~= "" then
-							apply_metablock_intent({
-								type = "connect",
-								source = { element_id = drag.cell_id, port = drag.port },
-								target = { element_id = cell.id, port = name },
-							})
-						else
-							observe("Connect " .. tostring(drag.variable) .. " to " .. name, function()
-								local project_path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
-								return Service.execute(zeron, project_path, "notebook.connect", {
-									from_cell_id = drag.cell_id, variable = drag.variable, output_index = drag.output_index, to_cell_id = cell.id, input_ref = name,
-								})
-							end, function(value)
-								if type(cell.source) == "string" and type(value.source) == "string" and cell.source ~= value.source then
-									push_history({ kind = "edit", cell_id = cell.id, before = cell.source, after = value.source })
-								end
-								notice:set("Python source updated; marimo owns the new dependency")
-								refresh_graph()
-							end, function(err) notice:set("Connection refused: " .. tostring(err) .. " · Open code to edit it") end)
-						end
-						break
-					end
-				end
-				if connected then break end
-			end
-			if not connected then notice:set("Drop an output port onto an input port") end
-		end
-		drag = nil
-		wire_cursor:set(nil)
-	end
+	host = InteractionHost.attach({
+		ui_settings = ui_settings, session_id = session_id, active_metablock = active_metablock,
+		project_root_path = project_root_path, snapshot = snapshot, notice = notice,
+		library_open = library_open, library_category = library_category,
+		tool = tool, armed_place = armed_place, space_held = space_held,
+		zoom = zoom, pan_x = pan_x, pan_y = pan_y, positions = positions,
+		selected = selected, selected_many = selected_many,
+		canvas = canvas, canvas_keyboard = canvas_keyboard, wire_cursor = wire_cursor,
+		select_cell = select_cell, selected_ids = selected_ids, clone_positions = clone_positions,
+		interactive_cells = interactive_cells, open_inspector = open_inspector,
+		components = components, add_selected_component = add_selected_component,
+		push_history = push_history, save_positions = save_positions,
+		apply_metablock_intent = apply_metablock_intent, refresh_graph = refresh_graph,
+		observe = observe, Service = Service, zeron = zeron, zoom_at = zoom_at,
+	})
 
 	local function selected_cell()
 		return Canvas.node(snapshot:peek().cells or {}, selected:peek())
@@ -3432,19 +3271,16 @@ local Page = ui.component(function()
 									end,
 								},
 								ui.show(function() return expanded_component:get() == item.id end, ui.column { w_full = true, gap = "$space.1",
+									-- One semantic: clicking a block arms it for placement and
+									-- closes the library; the next canvas click drops it there.
 									ui.each(item.callables or {}, function(callable)
-										return ui.row { w_full = true, items = "center", gap = "$space.1",
-											Text { (callable.name or "") .. (callable.signature or ""), style = "caption", tone = "secondary", grow = 1, wrap = true },
-						Button { "Add", tone = "secondary", size = "sm", disabled = function() return session_id:get() == "" or active_metablock:get() ~= "" end, on_click = function() add_selected_component(item, callable) end },
-						IconButton {
-							icon = "grip-horizontal", label = "Place on canvas", tone = "ghost", size = "sm",
-							disabled = function() return session_id:get() == "" or active_metablock:get() ~= "" end,
-							on_click = function()
-								armed_place:set({ component_id = item.id, callable = callable.name })
-								tool:set("add")
-								notice:set("Click on the canvas to place “" .. callable.name .. "” there (Esc to cancel)")
-							end,
-						},
+										return Button {
+											function() return (callable.name or "") .. (callable.signature or "") end,
+											tone = "ghost", size = "sm", w_full = true,
+											disabled = function() return session_id:get() == "" or active_metablock:get() ~= "" end,
+											on_click = function()
+												host.choose_item(item.id, callable.name)
+											end,
 										}
 									end),
 								}),
@@ -3579,7 +3415,7 @@ local Page = ui.component(function()
 				SectionTitle { "Library" },
 				ui.div { grow = 1 },
 				IconButton { icon = "refresh", label = "Refresh library", tone = "quiet", size = "sm", disabled = function() return session_id:get() == "" end, on_click = refresh_graph },
-				IconButton { icon = "close-thin", label = "Close library", tone = "quiet", size = "sm", on_click = function() library_open:set(false); set_tool("select") end },
+				IconButton { icon = "close-thin", label = "Close library", tone = "quiet", size = "sm", on_click = function() host.toggle_library(false) end },
 			},
 			SearchField { value = library_query, placeholder = "Search the library", name = "Search the library", size = "sm", quiet = true, w_full = true },
 			category_tabs(),
@@ -3690,7 +3526,7 @@ local Page = ui.component(function()
 				ui.each(options, function(opt)
 					return Button {
 						opt[2],
-						tone = function() return if (ui_settings:peek() or {})[key] == opt[1] then "primary" else "ghost" end,
+						tone = function() return if (ui_settings:get() or {})[key] == opt[1] then "primary" else "ghost" end,
 						size = "sm",
 						on_click = function() update_setting(key, opt[1]) end,
 					}
@@ -3701,10 +3537,10 @@ local Page = ui.component(function()
 
 	local function settings_toggle(label, key, sync)
 		return Button {
-			function() return label .. ": " .. (if (ui_settings:peek() or {})[key] == true then "on" else "off") end,
+			function() return label .. ": " .. (if (ui_settings:get() or {})[key] == true then "on" else "off") end,
 			tone = "secondary", size = "sm", w_full = true,
 			on_click = function()
-				local next = (ui_settings:peek() or {})[key] ~= true
+				local next = (ui_settings:get() or {})[key] ~= true
 				update_setting(key, next)
 				if sync then sync(next) end
 			end,
@@ -3718,43 +3554,34 @@ local Page = ui.component(function()
 				Canvas.draw_grid(c, w, h, zoom:get(), pan_x:get(), pan_y:get(), grid:get())
 			end, pointer_events = "none" },
 			ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function(c)
-				local pending
-				if drag and drag.kind == "wire" then
-					local p = wire_cursor:get() or { x = 0, y = 0 }
-					pending = { from_cell_id = drag.cell_id, port = drag.port, x = p.x or 0, y = p.y or 0 }
-				end
+				local pending = host.pending_wire()
 				Canvas.draw_edges(c, visible_positioned_cells(), snapshot:get().edges or {}, zoom:get(), pan_x:get(), pan_y:get(), selected:get(), pending)
 				Canvas.draw_ports(c, visible_positioned_cells(), zoom:get(), pan_x:get(), pan_y:get())
+				local m = host.marquee_view:get()
+				if m then
+					local x0 = pan_x:get() + math.min(m.x0, m.x1) * zoom:get()
+					local y0 = pan_y:get() + math.min(m.y0, m.y1) * zoom:get()
+					local x1 = pan_x:get() + math.max(m.x0, m.x1) * zoom:get()
+					local y1 = pan_y:get() + math.max(m.y0, m.y1) * zoom:get()
+					c:stroke(ui.path():move(x0, y0):line(x1, y0):line(x1, y1):line(x0, y1):line(x0, y0), "$accent", 1.5, { join = "round" })
+				end
 			end, pointer_events = "none" },
 			ContextMenu {
 				items = canvas_menu,
 				label = "Graphimo canvas actions",
 				absolute = true, left = 0, top = 0, right = 0, bottom = 0, pointer_events = "auto",
-				on_press = on_press, on_pointer_move = on_move, on_release = on_release,
-				on_wheel = function(e)
-					local cfg = ui_settings:peek() or {}
-					local cx = e.local_x or (canvas.width or 0) / 2
-					local cy = e.local_y or (canvas.height or 0) / 2
-					if e.dx and e.dx ~= 0 and cfg.scroll_pan ~= false then pan_x:set(pan_x:peek() + e.dx) end
-					if e.shift and e.dy and e.dy ~= 0 and cfg.scroll_pan ~= false then pan_x:set(pan_x:peek() - e.dy) end
-					if e.dy ~= 0 and not (e.shift and e.dy ~= 0) then
-						if (e.cmd == true or e.ctrl == true) and cfg.pinch_zoom ~= false then
-							zoom_at(zoom:peek() * math.exp(-math.clamp(e.dy, -120, 120) * 0.002), cx, cy)
-						elseif cfg.scroll_pan ~= false then
-							pan_y:set(pan_y:peek() - e.dy)
-						else
-							zoom_at(zoom:peek() * math.exp(-math.clamp(e.dy, -120, 120) * 0.002), cx, cy)
-						end
-					end
-					return true
-				end,
+				on_press = host.on_press, on_pointer_move = host.on_move, on_release = host.on_release,
+				on_wheel = host.on_wheel,
+
 				ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function() end, pointer_events = "none",
 					ref = canvas_keyboard,
 					focusable = true,
 					on_key = on_canvas_key,
 					on_key_up = function(key)
 						local k = string.lower(tostring(key))
-						if k == " " or k == "space" then space_held:set(false) end
+						if k == " " or k == "space" then
+							host.space(false)
+						end
 					end,
 					on_mount = function(el)
 						el:focus()
@@ -3773,11 +3600,11 @@ local Page = ui.component(function()
 			ui.div { absolute = true, left = 0, right = 0, bottom = Theme.canvas_inset, items = "center", pointer_events = "none",
 				pill({
 					ui.row { items = "center", gap = "$space.1",
-						IconButton { icon = "cursor", label = "Select (V)", tone = "normal", lit = function() return tool:get() == "select" end, size = "sm", on_click = function() set_tool("select") end },
-						IconButton { icon = "hand-shake", label = "Pan (H)", tone = "normal", lit = function() return tool:get() == "pan" end, size = "sm", on_click = function() set_tool("pan") end },
-						IconButton { icon = "plus", label = "Add block (B)", tone = "normal", lit = function() return tool:get() == "add" end, size = "sm", on_click = arm_add },
+						IconButton { icon = "cursor", label = "Select (V)", tone = "normal", lit = function() return tool:get() == "select" end, size = "sm", on_click = function() host.set_tool("select") end },
+						IconButton { icon = "hand-shake", label = "Pan (H)", tone = "normal", lit = function() return tool:get() == "pan" end, size = "sm", on_click = function() host.set_tool("pan") end },
+						IconButton { icon = "plus", label = "Add block (B)", tone = "normal", lit = function() return tool:get() == "add" end, size = "sm", on_click = host.arm_add },
 						ui.div { w = 1, h = 16, bg = "$border", shrink = 0 },
-						IconButton { icon = "widget", label = "Library (A)", tone = "normal", lit = function() return library_open:get() end, size = "sm", on_click = function() library_open:set(not library_open:peek()) end },
+						IconButton { icon = "widget", label = "Library (A)", tone = "normal", lit = function() return library_open:get() end, size = "sm", on_click = function() host.toggle_library(not library_open:peek()) end },
 						ContextMenu {
 							items = more_menu,
 							open = more_open,
@@ -3840,7 +3667,7 @@ local Page = ui.component(function()
 			-- Inspector, floating presentation (default): a popover next to the selected node.
 			ui.show(function()
 				return inspector_open:get() and not force_panel:peek()
-					and (ui_settings:peek() or {}).inspector_view == "floating"
+					and (ui_settings:get() or {}).inspector_view == "floating"
 					and active_metablock:get() == "" and selected:get() ~= ""
 			end,
 				ui.div { absolute = true, pointer_events = "none",
@@ -3865,7 +3692,7 @@ local Page = ui.component(function()
 			-- Inspector / Logs, panel presentation (or MetaBlock editing): right drawer.
 			ui.show(function()
 				return inspector_open:get()
-					and (force_panel:peek() or (ui_settings:peek() or {}).inspector_view == "panel" or active_metablock:get() ~= "")
+					and (force_panel:peek() or (ui_settings:get() or {}).inspector_view == "panel" or active_metablock:get() ~= "")
 			end,
 				drawer({ absolute = true, right = 0, top = 0, bottom = 0, w = Theme.inspector_w, p = "$space.3", overflow = "auto" }, {
 					ui.column { w_full = true, h_full = true, gap = "$space.2",
@@ -4011,7 +3838,7 @@ local Page = ui.component(function()
 				Text { "Appearance", style = "label" },
 				settings_toggle("Show grid", "grid", function(v) grid:set(v) end),
 				settings_toggle("Fit content when opening a notebook", "fit_on_open", nil),
-				settings_toggle("Library palette open by default", "library_open", function(v) library_open:set(v) end),
+				settings_toggle("Library palette open by default", "library_open", function(v) host.toggle_library(v) end),
 			},
 		},
 		Dialog {

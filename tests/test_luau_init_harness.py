@@ -31,6 +31,8 @@ PLUGIN_MODULES = [
     "logo",
     "theme",
     "tool_adapter",
+    "interaction",
+    "interaction_host",
 ]
 DS_COMPONENTS = [
     "text",
@@ -155,12 +157,35 @@ def test_async_responses_have_generation_guards() -> None:
 
 def test_hit_testing_uses_visible_cells_and_tool_invariants() -> None:
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    interaction = (ROOT / "plugin" / "interaction.luau").read_text(encoding="utf-8")
+    host = (ROOT / "plugin" / "interaction_host.luau").read_text(encoding="utf-8")
     assert "local function interactive_cells()" in init
-    assert 'if next ~= "add" then armed_place:set(nil) end' in init, (
-        "set_tool must enforce tool ~= 'add' => armed_place == nil"
+    assert "interactive_cells()" in host, "hit-testing must only see visible cells"
+    assert 'if tool ~= "add" then st.armed = nil end' in interaction, (
+        "the reducer must enforce tool ~= 'add' => armed == nil"
     )
+    assert "InteractionHost.attach" in init, "init.luau must route events through the interaction host"
     draw_call = re.search(r"Canvas\.draw_edges\(c,[^\n]*", init)
     assert draw_call and "pending" in draw_call.group(0), "draw_edges must receive the pending wire"
+
+
+def test_interaction_state_machine_scenarios() -> None:
+    """Drive plugin/interaction.luau through sequential event scenarios and
+    assert on final state + emitted effects (not on source text)."""
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for the interaction tests")
+    result = subprocess.run(
+        [luau, "tests/test_interaction.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "INTERACTION_OK" in result.stdout, (
+        f"interaction scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
 
 
 def test_luau_init_harness_builds_page_and_survives_handlers() -> None:
