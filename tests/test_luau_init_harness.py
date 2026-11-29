@@ -188,6 +188,27 @@ def test_interaction_state_machine_scenarios() -> None:
     )
 
 
+def test_interaction_host_executes_effects() -> None:
+    """Drive the real interaction host with a controlled ctx and assert the
+    effects actually execute (add called once, history on drag, rollback on
+    escape, right-click vs right-drag, marquee, wheel). Catches wiring bugs
+    the pure reducer tests cannot see (e.g. nil deps at attach time)."""
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for the interaction host tests")
+    result = subprocess.run(
+        [luau, "tests/test_interaction_host.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "INTERACTION_HOST_OK" in result.stdout, (
+        f"interaction host tests failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
 def test_luau_init_harness_builds_page_and_survives_handlers() -> None:
     luau = shutil.which("luau")
     if luau is None:

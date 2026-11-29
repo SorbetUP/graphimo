@@ -1,0 +1,193 @@
+-- Host-level tests for plugin/interaction_host.luau: attach with a controlled
+-- ctx, drive events through the REAL handlers, and assert the effects actually
+-- executed (service/state calls), not just that effects were emitted.
+-- This layer catches wiring bugs the pure reducer tests cannot see (e.g. a nil
+-- dependency captured at attach time).
+-- Run: luau tests/test_interaction_host.luau   (from the repo root)
+
+local Host = require("../plugin/interaction_host")
+
+local failures = {}
+local function check(name, cond, detail)
+	if not cond then
+		table.insert(failures, name .. (if detail then (": " .. tostring(detail)) else ""))
+	end
+end
+
+-- Minimal reactive-state stub (same contract as the harness runtime).
+local function state(v)
+	local s = { v = v }
+	function s:get() return s.v end
+	function s:peek() return s.v end
+	function s:set(nv) s.v = nv end
+	return s
+end
+
+local ui_stub = { use_state = function(v) return state(v) end }
+
+local function make_ctx()
+	local calls = { added = {}, notices = {}, selected = {}, histories = {}, saves = 0, library = state(false), category = state("nodes") }
+	local cells = {
+		{ id = "c1", source = "x = 1", refs = { "y" }, defs = { "x" } },
+	}
+	local ctx = {
+		ui = ui_stub,
+		ui_settings = state({ middle_pan = true, space_pan = true, pinch_zoom = true, scroll_pan = true }),
+		session_id = state("sess-1"),
+		active_metablock = state(""),
+		project_root_path = state("/tmp/nb"),
+		snapshot = state({ notebook = { path = "/tmp/nb.py" }, cells = cells, edges = {} }),
+		notice = state(""),
+		library_open = calls.library,
+		library_category = calls.category,
+		tool = state("select"),
+		armed_place = state(nil),
+		space_held = state(false),
+		zoom = state(1),
+		pan_x = state(0),
+		pan_y = state(0),
+		positions = state({ c1 = { x = 100, y = 100 } }),
+		selected = state(""),
+		selected_many = state({}),
+		canvas = { width = 800, height = 600 },
+		canvas_keyboard = state(nil),
+		wire_cursor = state(nil),
+		select_cell = nil, -- assigned below (needs ctx)
+		selected_ids = nil,
+		clone_positions = function(ps)
+			local c = {}
+			for id, p in ps do c[id] = { x = p.x, y = p.y } end
+			return c
+		end,
+		interactive_cells = function() return cells end,
+		open_inspector = function() calls.inspector = (calls.inspector or 0) + 1 end,
+		components = state({ { id = "stdlib.http", callables = { { name = "fetch", signature = "(url)" } } } }),
+		add_selected_component = function(item, callable, point)
+			table.insert(calls.added, { id = item.id, callable = callable.name, x = point.x, y = point.y })
+		end,
+		push_history = function(h) table.insert(calls.histories, h) end,
+		save_positions = function() calls.saves += 1 end,
+		apply_metablock_intent = function() end,
+		refresh_graph = function() end,
+		observe = function(_label, start, ok, _err) local v = start(); if ok then ok(v) end end,
+		Service = { execute = function(_z, _p, action, args) return { action = action, args = args, source = "new_source" } end },
+		zeron = {},
+		zoom_at = function(z, _x, _y) ctx.zoom:set(z) end,
+	}
+	ctx.select_cell = function(id, additive)
+		table.insert(calls.selected, { id = id, additive = additive })
+		ctx.selected_many:set({ [id] = true })
+		if not additive then ctx.selected:set(id) end
+	end
+	ctx.selected_ids = function()
+		local out = {}
+		for id in ctx.selected_many:peek() do table.insert(out, id) end
+		return out
+	end
+	ctx._calls = calls
+	return ctx
+end
+
+-- 1. attach rejects a missing dependency immediately (the nil-dependency bug class).
+do
+	local ctx = make_ctx()
+	ctx.add_selected_component = nil
+	local ok, err = pcall(function() Host.attach(ctx) end)
+	check("attach fails fast on missing dep", not ok and string.find(tostring(err), "add_selected_component") ~= nil, tostring(err))
+end
+
+-- 2. Full add flow through the real handlers: effects actually execute.
+do
+	local ctx = make_ctx()
+	local host = Host.attach(ctx)
+	host.arm_add()
+	check("arm_add opens library on nodes", ctx.library_open:peek() == true and ctx.library_category:peek() == "nodes")
+	host.choose_item("stdlib.http", "fetch")
+	check("choose closes library and arms", ctx.library_open:peek() == false and ctx.armed_place:peek() ~= nil)
+	-- canvas click on empty space at world (200,150) => local (200,150) at zoom 1 pan 0
+	host.on_press({ button = 0, local_x = 200, local_y = 150 })
+	check("place_block executed exactly one add", #ctx._calls.added == 1 and ctx._calls.added[1].id == "stdlib.http" and ctx._calls.added[1].x == 200 and ctx._calls.added[1].y == 150, #ctx._calls.added)
+	check("tool back to select", ctx.tool:peek() == "select" and ctx.armed_place:peek() == nil)
+end
+
+-- 3. Node drag: end carries before_positions; history only when positions changed.
+do
+	local ctx = make_ctx()
+	local host = Host.attach(ctx)
+	-- press on node body: cell c1 at (100,100), width 260, height >= 64+22+14
+	host.on_press({ button = 0, local_x = 150, local_y = 120 })
+	check("node press selects c1", #ctx._calls.selected == 1 and ctx._calls.selected[1].id == "c1")
+	host.on_move({ button = 0, local_x = 180, local_y = 150 }) -- world (180,150), delta +30,+30
+	check("positions moved", ctx.positions:peek().c1.x == 130 and ctx.positions:peek().c1.y == 130)
+	host.on_release({ button = 0, local_x = 180, local_y = 150 })
+	check("exactly one history entry", #ctx._calls.histories == 1 and ctx._calls.histories[1].kind == "layout")
+	check("history before has original pos", ctx._calls.histories[1].before.c1.x == 100 and ctx._calls.histories[1].after.c1.x == 130)
+	check("positions saved once", ctx._calls.saves == 1)
+	-- click without move: no history entry
+	host.on_press({ button = 0, local_x = 150, local_y = 120 })
+	host.on_release({ button = 0, local_x = 150, local_y = 120 })
+	check("plain click creates no history", #ctx._calls.histories == 1)
+end
+
+-- 4. Escape during node drag rolls positions back.
+do
+	local ctx = make_ctx()
+	local host = Host.attach(ctx)
+	host.on_press({ button = 0, local_x = 150, local_y = 120 })
+	host.on_move({ button = 0, local_x = 180, local_y = 150 })
+	host.escape()
+	check("escape rolls back positions", ctx.positions:peek().c1.x == 100 and ctx.positions:peek().c1.y == 100)
+	check("escape leaves select tool", ctx.tool:peek() == "select")
+end
+
+-- 5. Right click vs right drag through the handlers.
+do
+	local ctx = make_ctx()
+	local host = Host.attach(ctx)
+	host.on_press({ button = 2, local_x = 50, local_y = 50 })
+	host.on_release({ button = 2, local_x = 50, local_y = 50 })
+	check("right click: no pan", ctx.pan_x:peek() == 0 and ctx.pan_y:peek() == 0)
+	host.on_press({ button = 2, local_x = 50, local_y = 50 })
+	host.on_move({ button = 2, local_x = 90, local_y = 80 })
+	check("right drag pans immediately", ctx.pan_x:peek() == 40 and ctx.pan_y:peek() == 30, ctx.pan_x:peek() .. "," .. ctx.pan_y:peek())
+	host.on_release({ button = 2, local_x = 90, local_y = 80 })
+	check("right drag release keeps pan", ctx.pan_x:peek() == 40)
+end
+
+-- 6. Marquee through handlers selects intersecting cell; shift preserves.
+do
+	local ctx = make_ctx()
+	local host = Host.attach(ctx)
+	ctx.selected_many:set({ other = true }); ctx.selected:set("other")
+	host.on_press({ button = 0, shift = true, local_x = 0, local_y = 0 })
+	host.on_move({ button = 0, local_x = 500, local_y = 500 })
+	host.on_release({ button = 0, local_x = 500, local_y = 500 })
+	local many = ctx.selected_many:peek()
+	check("shift marquee adds c1 and keeps other", many.c1 == true and many.other == true)
+end
+
+-- 7. Wheel: consumed only when an effect is produced.
+do
+	local ctx = make_ctx()
+	local host = Host.attach(ctx)
+	local consumed = host.on_wheel({ dy = 100, local_x = 400, local_y = 300 })
+	check("plain wheel pans and is consumed", consumed == true and ctx.pan_y:peek() == -100, tostring(ctx.pan_y:peek()))
+	ctx.ui_settings:set({ middle_pan = true, space_pan = true, pinch_zoom = false, scroll_pan = false })
+	local consumed2 = host.on_wheel({ dy = 100 })
+	check("wheel off: not consumed, no movement", consumed2 == false and ctx.pan_y:peek() == -100)
+end
+
+-- 8. reset() clears gestures (notebook switch).
+do
+	local ctx = make_ctx()
+	local host = Host.attach(ctx)
+	host.arm_add()
+	host.on_press({ button = 0, local_x = 150, local_y = 120 }) -- node drag
+	host.reset()
+	check("reset clears gesture and tool", ctx.tool:peek() == "select" and host.ix.drag == nil and host.ix.armed == nil)
+end
+
+if #failures > 0 then
+	error("INTERACTION HOST TESTS FAILED:\n" .. table.concat(failures, "\n"), 0)
+end
+print("INTERACTION_HOST_OK (8 scenarios)")

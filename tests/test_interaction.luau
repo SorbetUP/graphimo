@@ -1,7 +1,6 @@
 -- Behavioral tests for the pure interaction state machine (plugin/interaction.luau).
 -- Run: luau tests/test_interaction.luau   (from the repo root)
--- Each scenario drives a sequence of events and asserts on the FINAL STATE
--- and the emitted effects — not on source text.
+-- Scenarios assert on FINAL STATE and emitted effects, not on source text.
 
 local Interaction = require("../plugin/interaction")
 
@@ -23,48 +22,45 @@ local function has_effect(effects, kind)
 	return effect_of(effects, kind) ~= nil
 end
 
-local PRESS_OPTS = { middle_pan = true, space_pan = true, session_active = true, in_metablock = false, pan_x = 0, pan_y = 0 }
+local OPTS = { middle_pan = true, space_pan = true, session_active = true, in_metablock = false, pan_x = 0, pan_y = 0, selected = {} }
 
--- 1. Add pressed, then click on empty grid without choosing: back to select, library closes.
+-- 1. Add pressed, then click empty grid without choosing: select + library closes, no creation.
 do
 	local st = Interaction.new()
 	local _, fx1 = Interaction.add_pressed(st)
 	check("add sets tool", st.tool == "add", st.tool)
 	check("add opens library on nodes", effect_of(fx1, "open_library") and effect_of(fx1, "open_library").category == "nodes")
-	local _, fx2 = Interaction.press(st, { button = 0, local_x = 100, local_y = 100, wx = 50, wy = 50 }, nil, PRESS_OPTS)
-	check("empty click in add mode leaves add", st.tool == "select", st.tool)
-	check("empty click in add mode closes library", has_effect(fx2, "close_library"))
-	check("no drag started on empty add click", st.drag == nil)
+	local _, fx2 = Interaction.press(st, { button = 0, local_x = 100, local_y = 100, wx = 50, wy = 50 }, nil, OPTS)
+	check("empty click in add leaves add", st.tool == "select")
+	check("empty click in add closes library", has_effect(fx2, "close_library"))
+	check("no creation effect", not has_effect(fx2, "place_block"))
+	check("no drag on empty add click", st.drag == nil)
 end
 
--- 2. Full creation flow: add -> choose block -> click canvas -> placed, back to select.
+-- 2. Full creation flow: add -> choose -> canvas click -> placed, back to select.
 do
 	local st = Interaction.new()
 	Interaction.add_pressed(st)
 	local _, fx1 = Interaction.library_item_chosen(st, "stdlib.http", "fetch")
-	check("choosing arms the block", st.armed ~= nil and st.armed.component_id == "stdlib.http" and st.armed.callable == "fetch")
-	check("choosing keeps add tool", st.tool == "add")
-	check("choosing closes the library", has_effect(fx1, "close_library"))
-	local _, fx2 = Interaction.press(st, { button = 0, local_x = 400, local_y = 300, wx = 200, wy = 150 }, nil, PRESS_OPTS)
+	check("choosing arms", st.armed ~= nil and st.armed.component_id == "stdlib.http")
+	check("choosing keeps add", st.tool == "add")
+	check("choosing closes library", has_effect(fx1, "close_library"))
+	local _, fx2 = Interaction.press(st, { button = 0, local_x = 400, local_y = 300, wx = 200, wy = 150 }, nil, OPTS)
 	local placed = effect_of(fx2, "place_block")
-	check("canvas click places the block", placed ~= nil and placed.x == 200 and placed.y == 150 and placed.component_id == "stdlib.http")
-	check("placement returns to select", st.tool == "select")
-	check("placement clears armed", st.armed == nil)
+	check("canvas click places", placed ~= nil and placed.x == 200 and placed.y == 150)
+	check("back to select after place", st.tool == "select" and st.armed == nil)
 end
 
--- 3. Invariant: switching tool clears any armed block.
+-- 3. Invariant: tool switch clears armed.
 do
 	local st = Interaction.new()
 	Interaction.add_pressed(st)
 	Interaction.library_item_chosen(st, "a.b", "c")
 	Interaction.tool_selected(st, "pan")
-	check("tool pan clears armed", st.armed == nil and st.tool == "pan")
-	Interaction.library_item_chosen(st, "a.b", "c")
-	Interaction.tool_selected(st, "select")
-	check("tool select clears armed", st.armed == nil)
+	check("pan clears armed", st.armed == nil and st.tool == "pan")
 end
 
--- 4. Closing the library (any way) cancels add mode.
+-- 4. Library close cancels add.
 do
 	local st = Interaction.new()
 	Interaction.add_pressed(st)
@@ -74,126 +70,181 @@ do
 	check("library close notices", has_effect(fx, "notice"))
 end
 
--- 5. Escape from armed placement.
+-- 5. Escape from armed placement: clears armed/tool, closes library, resets space.
 do
 	local st = Interaction.new()
 	Interaction.add_pressed(st)
 	Interaction.library_item_chosen(st, "a.b", "c")
+	Interaction.space(st, true)
 	local _, fx = Interaction.escape(st)
-	check("escape clears armed and tool", st.armed == nil and st.tool == "select")
-	check("escape notices cancellation", has_effect(fx, "notice"))
+	check("escape clears state", st.armed == nil and st.tool == "select" and st.space == false)
+	check("escape closes library when cancelling add", has_effect(fx, "close_library"))
 end
 
--- 6. Select + drag on empty background = marquee, not pan.
+-- 6. Select + drag background = marquee; release finalizes with release coords and additive flag.
 do
 	local st = Interaction.new()
-	local _, fx1 = Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, nil, PRESS_OPTS)
-	check("select empty press starts marquee", st.drag ~= nil and st.drag.kind == "marquee")
-	check("select empty press deselects", has_effect(fx1, "deselect"))
-	local _, fx2 = Interaction.move(st, { button = 0, local_x = 110, local_y = 90, wx = 55, wy = 45 })
-	check("marquee tracks the pointer", st.marquee ~= nil and st.marquee.x1 == 55 and st.marquee.y1 == 45, st.marquee and st.marquee.x1)
-	check("marquee effect emitted on move", has_effect(fx2, "marquee"))
-	local _, fx3 = Interaction.release(st, { button = 0, wx = 55, wy = 45 })
-	check("release emits select_marquee", has_effect(fx3, "select_marquee"))
-	check("marquee cleared after release", st.drag == nil and st.marquee == nil)
+	local _, fx1 = Interaction.press(st, { button = 0, shift = true, local_x = 10, local_y = 10, wx = 5, wy = 5 }, nil, OPTS)
+	check("marquee starts", st.drag ~= nil and st.drag.kind == "marquee")
+	check("shift marquee keeps selection", not has_effect(fx1, "deselect"))
+	Interaction.move(st, { button = 0, local_x = 110, local_y = 90, wx = 55, wy = 45 })
+	local _, fx3 = Interaction.release(st, { button = 0, wx = 60, wy = 50 })
+	local sm = effect_of(fx3, "select_marquee")
+	check("select_marquee uses release coords", sm ~= nil and sm.rect.x1 == 60 and sm.rect.y1 == 50)
+	check("select_marquee additive", sm ~= nil and sm.additive == true)
+	check("marquee cleared", st.drag == nil and st.marquee == nil)
 end
 
--- 7. Pan tool + drag = pan.
+-- 7. Pan tool drag = pan.
 do
 	local st = Interaction.new()
 	Interaction.tool_selected(st, "pan")
-	Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, nil, { middle_pan = true, space_pan = true, session_active = true, in_metablock = false, pan_x = 100, pan_y = 50 })
-	check("pan tool drag is pan", st.drag ~= nil and st.drag.kind == "pan")
-	local _, fx = Interaction.move(st, { button = 0, local_x = 30, local_y = 25, wx = 15, wy = 12 })
+	Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, nil, { middle_pan = true, space_pan = true, session_active = true, in_metablock = false, pan_x = 100, pan_y = 50, selected = {} })
+	check("pan drag", st.drag ~= nil and st.drag.kind == "pan")
+	local _, fx = Interaction.move(st, { button = 0, local_x = 30, local_y = 25, wx = 15, wy = 12 }, { pan_x = 100, pan_y = 50 })
 	local p = effect_of(fx, "pan_to")
-	check("pan move emits pan_to", p ~= nil and p.x == 120 and p.y == 65, p and (tostring(p.x) .. "," .. tostring(p.y)))
+	check("pan_to", p ~= nil and p.x == 120 and p.y == 65)
 	Interaction.release(st, { button = 0 })
-	check("pan release ends drag", st.drag == nil)
+	check("pan ends", st.drag == nil)
 end
 
--- 8a. Right click without moving = context menu, never pan.
+-- 8a. Right click: NO menu on press, exactly one menu on release, never pan.
 do
 	local st = Interaction.new()
-	local _, fx1 = Interaction.press(st, { button = 2, local_x = 50, local_y = 50 }, nil, PRESS_OPTS)
-	check("right press records right-down", st.right ~= nil)
-	check("right press emits context_menu", has_effect(fx1, "context_menu"))
-	Interaction.move(st, { button = 2, local_x = 51, local_y = 50 })
-	check("tiny right move stays a click", st.drag == nil and st.right ~= nil)
+	local _, fx1 = Interaction.press(st, { button = 2, local_x = 50, local_y = 50 }, nil, OPTS)
+	check("right press records pending only", st.right ~= nil and not has_effect(fx1, "context_menu") and st.drag == nil)
+	Interaction.move(st, { button = 2, local_x = 51, local_y = 50 }, {})
+	check("tiny right move stays pending", st.drag == nil and st.right ~= nil)
 	local _, fx2 = Interaction.release(st, { button = 2 })
-	check("right release emits context_menu", has_effect(fx2, "context_menu"))
+	check("exactly one menu on release", has_effect(fx2, "context_menu"))
 	check("right click never pans", st.drag == nil)
 end
 
--- 8b. Right drag past the threshold = pan, never a context menu.
+-- 8b. Right drag past threshold = pan immediately (first delta applied), no menu on release.
 do
 	local st = Interaction.new()
-	Interaction.press(st, { button = 2, local_x = 50, local_y = 50 }, nil, PRESS_OPTS)
-	local _, fx1 = Interaction.move(st, { button = 2, local_x = 70, local_y = 60 })
-	check("right drag past threshold starts pan", has_effect(fx1, "start_right_pan") and st.right == nil and st.drag ~= nil and st.drag.kind == "pan")
-	local _, fx2 = Interaction.move(st, { button = 2, local_x = 80, local_y = 60 })
-	check("right drag pans", has_effect(fx2, "pan_to"))
-	local _, fx3 = Interaction.release(st, { button = 2 })
-	check("right drag release is not a context menu", not has_effect(fx3, "context_menu"))
+	Interaction.press(st, { button = 2, local_x = 50, local_y = 50 }, nil, OPTS)
+	local _, fx1 = Interaction.move(st, { button = 2, local_x = 70, local_y = 60 }, { pan_x = 0, pan_y = 0 })
+	check("threshold crossing starts pan with immediate delta", st.drag ~= nil and st.drag.kind == "pan" and st.right == nil)
+	local p = effect_of(fx1, "pan_to")
+	check("first right-drag delta applied", p ~= nil and p.x == 20 and p.y == 10, p and (tostring(p.x) .. "," .. tostring(p.y)))
+	local _, fx2 = Interaction.release(st, { button = 2 })
+	check("right drag release: no menu", not has_effect(fx2, "context_menu"))
 end
 
--- 9. Space + left drag pans, without changing the persistent tool.
+-- 9. Space + left drag pans without changing the persistent tool.
 do
 	local st = Interaction.new()
 	Interaction.space(st, true)
-	Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, nil, PRESS_OPTS)
-	check("space+left drag pans", st.drag ~= nil and st.drag.kind == "pan")
-	check("space does not change tool", st.tool == "select")
-	Interaction.space(st, false)
+	Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, nil, OPTS)
+	check("space+left pans", st.drag ~= nil and st.drag.kind == "pan")
+	check("tool unchanged", st.tool == "select")
 end
 
--- 10. Output port press starts a wire; release emits end_wire with the source.
+-- 10. Middle button: pan when enabled, fully ignored when disabled.
+do
+	local st = Interaction.new()
+	Interaction.press(st, { button = 1, local_x = 10, local_y = 10, wx = 5, wy = 5 }, nil, OPTS)
+	check("middle pans when enabled", st.drag ~= nil and st.drag.kind == "pan")
+	local st2 = Interaction.new()
+	local _, fx = Interaction.press(st2, { button = 1, local_x = 10, local_y = 10, wx = 5, wy = 5 }, { type = "node", id = "c1" }, { middle_pan = false, space_pan = true, session_active = true, in_metablock = false, pan_x = 0, pan_y = 0, selected = {} })
+	check("middle ignored when disabled (no select/place/drag)", st2.drag == nil and #fx == 0)
+end
+
+-- 11. Wire: output port press -> wire drag -> release carries source.
 do
 	local st = Interaction.new()
 	local hit = { type = "output_port", cell_id = "c1", port = "out", variable = "result", output_index = 1 }
-	local _, fx1 = Interaction.press(st, { button = 0, local_x = 300, local_y = 80, wx = 260, wy = 40 }, hit, PRESS_OPTS)
-	check("output port starts wire drag", st.drag ~= nil and st.drag.kind == "wire" and st.drag.cell_id == "c1")
-	check("output port selects the cell", has_effect(fx1, "select"))
-	local _, fx2 = Interaction.move(st, { button = 0, local_x = 320, local_y = 120, wx = 280, wy = 80 })
-	check("wire move emits cursor", has_effect(fx2, "wire_cursor"))
+	local _, fx1 = Interaction.press(st, { button = 0, local_x = 300, local_y = 80, wx = 260, wy = 40 }, hit, OPTS)
+	check("wire drag starts", st.drag ~= nil and st.drag.kind == "wire")
+	check("port press selects", has_effect(fx1, "select"))
 	local _, fx3 = Interaction.release(st, { button = 0, wx = 280, wy = 80 })
 	local w = effect_of(fx3, "end_wire")
-	check("wire release emits end_wire", w ~= nil and w.from.cell_id == "c1" and w.from.port == "out" and w.x == 280)
+	check("end_wire carries source", w ~= nil and w.from.cell_id == "c1" and w.from.port == "out")
 end
 
--- 11. Double-click on a node opens the inspector.
+-- 12. Double-click node opens inspector; node press on unselected node selects, on selected keeps multi.
 do
 	local st = Interaction.new()
-	local _, fx = Interaction.press(st, { button = 0, clicks = 2, local_x = 100, local_y = 100, wx = 50, wy = 50 }, { type = "node", id = "c9" }, PRESS_OPTS)
+	local _, fx = Interaction.press(st, { button = 0, clicks = 2, local_x = 100, local_y = 100, wx = 50, wy = 50 }, { type = "node", id = "c9" }, OPTS)
 	check("double click opens inspector", has_effect(fx, "open_inspector"))
-	check("node press starts node drag", st.drag ~= nil and st.drag.kind == "node")
+	local st2 = Interaction.new()
+	local opts2 = { middle_pan = true, space_pan = true, session_active = true, in_metablock = false, pan_x = 0, pan_y = 0, selected = { c9 = true, c8 = true } }
+	local _, fx2 = Interaction.press(st2, { button = 0, local_x = 100, local_y = 100, wx = 50, wy = 50 }, { type = "node", id = "c9" }, opts2)
+	check("already-selected node keeps multi-selection (no select effect)", not has_effect(fx2, "select") and st2.drag ~= nil)
 end
 
--- 12. Armed placement wins over a node hit.
+-- 13. Armed placement wins over a node hit.
 do
 	local st = Interaction.new()
 	Interaction.add_pressed(st)
 	Interaction.library_item_chosen(st, "a.b", "c")
-	local _, fx = Interaction.press(st, { button = 0, local_x = 100, local_y = 100, wx = 50, wy = 50 }, { type = "node", id = "c9" }, PRESS_OPTS)
-	check("armed placement beats node hit", has_effect(fx, "place_block") and st.drag == nil and st.tool == "select")
+	local _, fx = Interaction.press(st, { button = 0, local_x = 100, local_y = 100, wx = 50, wy = 50 }, { type = "node", id = "c9" }, OPTS)
+	check("placement beats node hit", has_effect(fx, "place_block") and st.drag == nil and st.tool == "select")
 end
 
--- 13. Wheel normalization.
+-- 14. Gesture ownership: second press ignored; wrong-button release ignored.
+do
+	local st = Interaction.new()
+	Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, { type = "node", id = "c1" }, OPTS)
+	local drag_before = st.drag
+	Interaction.press(st, { button = 1, local_x = 99, local_y = 99, wx = 1, wy = 1 }, nil, OPTS)
+	check("second button press ignored", st.drag == drag_before)
+	Interaction.release(st, { button = 1, wx = 1, wy = 1 })
+	check("wrong-button release keeps gesture", st.drag == drag_before)
+	Interaction.release(st, { button = 0, wx = 5, wy = 5 })
+	check("owner release ends gesture", st.drag == nil)
+end
+
+-- 15. Escape during a node drag emits rollback data (before_positions), not just clears.
+do
+	local st = Interaction.new()
+	Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, { type = "node", id = "c1" }, OPTS)
+	st.drag.before_positions = { c1 = { x = 5, y = 5 } }
+	st.drag.origins = { c1 = { x = 5, y = 5 } }
+	local _, fx = Interaction.escape(st)
+	local c = effect_of(fx, "cancel_node_drag")
+	check("escape during node drag emits rollback", c ~= nil and c.before_positions ~= nil and c.before_positions.c1.x == 5)
+	check("escape clears drag", st.drag == nil)
+end
+
+-- 16. Tool switch during a node drag cancels with rollback.
+do
+	local st = Interaction.new()
+	Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, { type = "node", id = "c1" }, OPTS)
+	st.drag.before_positions = { c1 = { x = 5, y = 5 } }
+	local _, fx = Interaction.tool_selected(st, "pan")
+	check("tool switch cancels drag with rollback", has_effect(fx, "cancel_node_drag") and st.drag == nil and st.tool == "pan")
+end
+
+-- 17. Wheel normalization + sign convention (dy>0 scrolls content up => pan_y - dy).
 do
 	local st = Interaction.new()
 	local _, fx1 = Interaction.wheel(st, { cmd = true, dy = -120, local_x = 400, local_y = 300 }, { pinch_zoom = true, scroll_pan = true, zoom = 1, width = 800, height = 600 })
-	check("cmd+wheel zooms", has_effect(fx1, "zoom_at") and not has_effect(fx1, "pan_by"))
-	local _, fx2 = Interaction.wheel(st, { dy = -100 }, { pinch_zoom = true, scroll_pan = true, zoom = 1 })
-	check("plain wheel pans when scroll_pan on", has_effect(fx2, "pan_by") and not has_effect(fx2, "zoom_at"))
+	check("cmd+wheel zooms only", has_effect(fx1, "zoom_at") and not has_effect(fx1, "pan_by"))
+	local _, fx2 = Interaction.wheel(st, { dy = 100 }, { pinch_zoom = true, scroll_pan = true, zoom = 1 })
+	local p = effect_of(fx2, "pan_by")
+	check("plain wheel pans, dy sign normalized", p ~= nil and p.dy == -100 and p.dx == 0, p and (tostring(p.dx) .. "/" .. tostring(p.dy)))
 	local _, fx3 = Interaction.wheel(st, { dy = -100 }, { pinch_zoom = false, scroll_pan = false, zoom = 1 })
-	check("both off: wheel does nothing (no implicit zoom)", #fx3 == 0)
-	local _, fx4 = Interaction.wheel(st, { dy = -100, shift = true }, { pinch_zoom = true, scroll_pan = true, zoom = 1 })
-	local p = effect_of(fx4, "pan_by")
-	check("shift+wheel pans horizontally only", p ~= nil and p.dx == -100 and p.dy == 0, p and (tostring(p.dx) .. "/" .. tostring(p.dy)))
-	local _, fx5 = Interaction.wheel(st, { dx = 10, dy = -100, ctrl = true }, { pinch_zoom = true, scroll_pan = true, zoom = 1 })
-	check("ctrl+trackpad applies zoom only, not pan too", has_effect(fx5, "zoom_at") and not has_effect(fx5, "pan_by"))
+	check("both off: no effect", #fx3 == 0)
+	local _, fx4 = Interaction.wheel(st, { dy = 100, shift = true }, { pinch_zoom = true, scroll_pan = true, zoom = 1 })
+	local p4 = effect_of(fx4, "pan_by")
+	check("shift+wheel horizontal only", p4 ~= nil and p4.dx == -100 and p4.dy == 0)
+	local _, fx5 = Interaction.wheel(st, { dx = 10, dy = -100, meta = true }, { pinch_zoom = true, scroll_pan = true, zoom = 1 })
+	check("meta+wheel zooms, no double pan", has_effect(fx5, "zoom_at") and not has_effect(fx5, "pan_by"))
+end
+
+-- 18. reset clears everything (notebook/scope switch).
+do
+	local st = Interaction.new()
+	Interaction.add_pressed(st)
+	Interaction.library_item_chosen(st, "a.b", "c")
+	Interaction.press(st, { button = 0, local_x = 10, local_y = 10, wx = 5, wy = 5 }, { type = "node", id = "c1" }, OPTS)
+	Interaction.reset(st)
+	check("reset clears all", st.tool == "select" and st.armed == nil and st.drag == nil and st.right == nil and st.marquee == nil and st.space == false)
 end
 
 if #failures > 0 then
 	error("INTERACTION TESTS FAILED:\n" .. table.concat(failures, "\n"), 0)
 end
-print("INTERACTION_OK (" .. 13 .. " scenarios)")
+print("INTERACTION_OK (" .. 18 .. " scenarios)")

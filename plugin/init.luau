@@ -669,6 +669,7 @@ local Page = ui.component(function()
 				observe("Configure kernel telemetry", function()
 					return Service.telemetry_config(zeron, project_path, url:peek(), token:peek(), telemetry_session)
 				end, function(config)
+					if mine ~= refresh_generation then return end -- stale nested refresh
 					observe("Attach kernel telemetry", function()
 						return Bridge.configure_telemetry(zeron, url:peek(), token:peek(), telemetry_session, config)
 					end, function()
@@ -681,6 +682,9 @@ local Page = ui.component(function()
 				end)
 			end
 			local function apply_layout(saved_positions)
+				-- Never stomp local positions while a gesture is in flight:
+				-- the user's drag wins over a (possibly stale) disk layout.
+				if host and host.ix.drag then return end
 				local merged, active = {}, {}
 				for index, cell in value.cells do
 					active[cell.id] = true
@@ -708,11 +712,13 @@ local Page = ui.component(function()
 				observe("Discover components", function()
 					return Service.execute(zeron, project_path, "component.list", {})
 				end, function(component_result)
+					if mine ~= refresh_generation then return end -- stale nested refresh
 					local available = component_result.components or component_result.items or {}
 					components:set(available)
 					observe("Check component sources", function()
 						return Service.execute(zeron, project_path, "component.refresh_instances", {})
 					end, function(hash_result)
+						if mine ~= refresh_generation then return end -- stale nested refresh
 						if #(hash_result.changed_cells or {}) > 0 then
 							notice:set("A component source changed; marimo marked its cell stale")
 							ui.after(300, refresh_graph)
@@ -730,6 +736,7 @@ local Page = ui.component(function()
 						{ id = "scope", action = "scope.current", args = {} },
 					})
 				end, function(batch)
+					if mine ~= refresh_generation then return end -- stale nested refresh
 					local results = {}
 					for _, item in batch.operations or {} do
 						if item.status == "ok" then results[item.id] = item.result end
@@ -824,6 +831,7 @@ local Page = ui.component(function()
 				{ id = "layout", action = "layout.get", args = { scope_id = layout_scope } },
 			})
 		end, function(batch)
+			if mine ~= refresh_generation then return end -- stale nested refresh
 			if mine ~= refresh_generation then return end -- stale refresh
 			local results = {}
 			for _, item in batch.operations or {} do
@@ -1496,6 +1504,7 @@ local Page = ui.component(function()
 
 	start_notebook = function(path, nested, on_started)
 		notebook_generation += 1 -- invalidates any in-flight wait_for_notebook / refresh of the previous notebook
+		local generation = notebook_generation -- captured BEFORE the request, not read when the answer arrives
 		if not nested then
 			project_root_path:set(path)
 			group_scope_stack:set({})
@@ -1505,11 +1514,13 @@ local Page = ui.component(function()
 		metablock_projection:set(nil)
 		service_event_cursor:set("0")
 		fitted_once:set(false)
+		if host then host.reset() end -- gestures never survive a notebook/scope change
 		notice:set("Starting marimo for " .. path .. "…")
 		log("Opening notebook " .. path)
 		observe("Start marimo", function()
 			return Bridge.open_notebook(zeron, path)
 		end, function(started)
+			if generation ~= notebook_generation then return end -- stale: a newer notebook was opened meanwhile
 			url:set(started.url)
 			session_id:set(started.session_id or "")
 			local current = {
@@ -1527,7 +1538,7 @@ local Page = ui.component(function()
 				-- The marimo editor stays hidden: the canvas is the surface.
 				-- "Open marimo editor" in the toolbar's more menu opens it on demand.
 				log("Waiting for the marimo kernel session (editor stays hidden)")
-				wait_for_notebook(path, started.url, 0, notebook_generation)
+				wait_for_notebook(path, started.url, 0, generation)
 			end
 			if on_started then on_started() end
 		end, function(err)
@@ -2304,21 +2315,6 @@ local Page = ui.component(function()
 		return false
 	end
 
-	host = InteractionHost.attach({
-		ui_settings = ui_settings, session_id = session_id, active_metablock = active_metablock,
-		project_root_path = project_root_path, snapshot = snapshot, notice = notice,
-		library_open = library_open, library_category = library_category,
-		tool = tool, armed_place = armed_place, space_held = space_held,
-		zoom = zoom, pan_x = pan_x, pan_y = pan_y, positions = positions,
-		selected = selected, selected_many = selected_many,
-		canvas = canvas, canvas_keyboard = canvas_keyboard, wire_cursor = wire_cursor,
-		select_cell = select_cell, selected_ids = selected_ids, clone_positions = clone_positions,
-		interactive_cells = interactive_cells, open_inspector = open_inspector,
-		components = components, add_selected_component = add_selected_component,
-		push_history = push_history, save_positions = save_positions,
-		apply_metablock_intent = apply_metablock_intent, refresh_graph = refresh_graph,
-		observe = observe, Service = Service, zeron = zeron, zoom_at = zoom_at,
-	})
 
 	local function selected_cell()
 		return Canvas.node(snapshot:peek().cells or {}, selected:peek())
@@ -2735,6 +2731,23 @@ local Page = ui.component(function()
 			refresh_graph()
 		end, function(err) notice:set("Could not add component: " .. tostring(err)) end)
 	end
+
+	host = InteractionHost.attach({
+		ui = ui,
+		ui_settings = ui_settings, session_id = session_id, active_metablock = active_metablock,
+		project_root_path = project_root_path, snapshot = snapshot, notice = notice,
+		library_open = library_open, library_category = library_category,
+		tool = tool, armed_place = armed_place, space_held = space_held,
+		zoom = zoom, pan_x = pan_x, pan_y = pan_y, positions = positions,
+		selected = selected, selected_many = selected_many,
+		canvas = canvas, canvas_keyboard = canvas_keyboard, wire_cursor = wire_cursor,
+		select_cell = select_cell, selected_ids = selected_ids, clone_positions = clone_positions,
+		interactive_cells = interactive_cells, open_inspector = open_inspector,
+		components = components, add_selected_component = add_selected_component,
+		push_history = push_history, save_positions = save_positions,
+		apply_metablock_intent = apply_metablock_intent, refresh_graph = refresh_graph,
+		observe = observe, Service = Service, zeron = zeron, zoom_at = zoom_at,
+	})
 
 	local function project_service_path()
 		return project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
