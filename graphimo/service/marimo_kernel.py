@@ -196,7 +196,12 @@ class MarimoSessionAttachment:
                             message = json.loads(line[5:].strip())
                         except json.JSONDecodeError:
                             continue
-                        if isinstance(message, dict) and message.get("op") == "kernel-ready":
+                        # Marimo sends "reconnected" without a new "kernel-ready"
+                        # when the existing session already owns a live kernel.
+                        if isinstance(message, dict) and message.get("op") in (
+                            "kernel-ready",
+                            "reconnected",
+                        ):
                             self._ready.set()
                     if not self._stop.is_set():
                         raise OSError("marimo SSE connection ended")

@@ -213,8 +213,15 @@ def test_graphimo_opens_a_headless_marimo_session_without_a_browser(
         assert len(snapshot["cells"]) == 2
         assert all(isinstance(cell.get("id"), str) for cell in snapshot["cells"])
 
-        # The service reuses the same transport attachment and session.
-        assert project.open_kernel(url=base)["session_id"] == opened["session_id"]
+        # Equivalent URLs reuse the same transport attachment and session.
+        assert project.open_kernel(url=base + "/") == {**opened, "reused": True}
+
+        # In edit mode marimo keeps the session after the SSE client leaves.
+        # Reopening from Graphimo must accept marimo's reconnect handshake.
+        assert project.close() is True
+        project = client.open_project(notebook)
+        assert project.open_kernel(url=base) == opened
+        assert len(project.inspect_notebook()["cells"]) == 2
     finally:
         if project is not None:
             project.close()

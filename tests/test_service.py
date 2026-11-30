@@ -17,7 +17,9 @@ from pathlib import Path
 import pytest
 
 from graphimo.client import GraphimoClient, GraphimoServiceError
+from graphimo.service import sessions as service_sessions
 from graphimo.service.events import EventJournal
+from graphimo.service.marimo_kernel import MarimoKernelError, MarimoKernelPort
 from graphimo.service.protocol import MAX_REQUEST_BYTES, execute_batch, parse_json_object
 from graphimo.service.server import GraphimoService
 from graphimo.service.sessions import ProjectSessionManager
@@ -241,6 +243,77 @@ def test_attaching_a_new_marimo_session_cleans_the_previous_kernel(tmp_path: Pat
     session.close()
 
 
+def test_headless_kernel_ownership_follows_the_selected_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    notebook = tmp_path / "ownership.py"
+    notebook.write_text("# kernel ownership fixture\n", encoding="utf-8")
+    headless_url = "http://127.0.0.1:1234"
+    unavailable_url = "http://127.0.0.1:5678"
+    attachments = []
+
+    class Attachment:
+        def __init__(self, *, url, token, project_path, session_id):
+            self.url = url.rstrip("/")
+            self.token = token
+            self.project_path = project_path
+            self.session_id = session_id
+            self.closed = False
+
+        def start(self):
+            attachments.append(self)
+            return self
+
+        def wait_ready(self):
+            if self.url == unavailable_url:
+                raise MarimoKernelError("marimo_session_start_failed", "Kernel unavailable")
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(service_sessions, "MarimoSessionAttachment", Attachment)
+    monkeypatch.setattr(MarimoKernelPort, "stop_publisher", lambda self: None)
+    monkeypatch.setattr(
+        MarimoKernelPort,
+        "invoke_notebook",
+        lambda self, action, args: {"active_session": self.session_id},
+    )
+    service = GraphimoService(manifest_path=tmp_path / "service.json").start()
+    try:
+        client = GraphimoClient(service.url, service.token)
+        project = client.open_project(notebook)
+        first = project.open_kernel(url=headless_url)
+        headless_id = first["session_id"]
+        assert first["reused"] is False
+        assert project.inspect_notebook()["active_session"] == headless_id
+
+        client.attach_kernel(project, url=headless_url, token="", session_id=headless_id)
+        assert project.open_kernel(url=headless_url)["reused"] is True
+        assert len(attachments) == 1
+        assert not attachments[0].closed
+
+        client.attach_kernel(project, url=headless_url, token="", session_id="external-session")
+        assert project.inspect_notebook()["active_session"] == "external-session"
+        assert attachments[0].closed
+
+        with pytest.raises(GraphimoServiceError) as failure:
+            project.open_kernel(url=unavailable_url)
+        assert failure.value.code == "marimo_session_start_failed"
+        assert attachments[1].closed
+        assert project.inspect_notebook()["active_session"] == "external-session"
+
+        reopened = project.open_kernel(url=headless_url)
+        assert reopened == {"attached": True, "session_id": headless_id, "reused": False}
+        assert project.inspect_notebook()["active_session"] == headless_id
+        assert len(attachments) == 3
+        assert not attachments[-1].closed
+        project.close()
+        assert attachments[-1].closed
+        client.close()
+    finally:
+        service.close()
+
+
 def test_kernel_event_publish_does_not_wait_for_long_application_action(tmp_path: Path) -> None:
     notebook = tmp_path / "concurrent.py"
     notebook.write_text("# concurrency fixture\n", encoding="utf-8")
@@ -285,6 +358,66 @@ def test_kernel_event_publish_does_not_wait_for_long_application_action(tmp_path
     finally:
         release_action.set()
         action_thread.join(timeout=2)
+        publisher_thread.join(timeout=2)
+        session.close()
+
+
+def test_kernel_event_batch_is_rejected_atomically_when_kernel_switches(
+    tmp_path: Path,
+) -> None:
+    notebook = tmp_path / "atomic-events.py"
+    notebook.write_text("# event batch fixture\n", encoding="utf-8")
+    session, _ = ProjectSessionManager().open_project(notebook)
+    validation_paused = threading.Event()
+    resume_validation = threading.Event()
+    publish_finished = threading.Event()
+    result: dict[str, object] = {}
+    session._stop_kernel_runtime = lambda _port: None
+    session.attach_kernel(url="http://127.0.0.1:1234", token="", session_id="old-session")
+
+    class PausedEvent(dict):
+        def get(self, key: str, default: object = None) -> object:
+            if key == "project_id":
+                validation_paused.set()
+                assert resume_validation.wait(timeout=2)
+            return super().get(key, default)
+
+    def make_event(session_id: str, *, paused: bool = False) -> dict[str, object]:
+        event = {
+            "kind": "activation.summary",
+            "project_id": session.project_id,
+            "session_id": session_id,
+            "metablock_id": "model-a",
+            "graph_revision": "revision-a",
+            "runtime_instance_id": "runtime-a",
+        }
+        return PausedEvent(event) if paused else event
+
+    def publish() -> None:
+        try:
+            result["value"] = session.publish_kernel_events(
+                [make_event("old-session"), make_event("old-session", paused=True)]
+            )
+        except Exception as exc:
+            result["error"] = exc
+        finally:
+            publish_finished.set()
+
+    publisher_thread = threading.Thread(target=publish)
+    publisher_thread.start()
+    try:
+        assert validation_paused.wait(timeout=2)
+        # Switch while the second event is being validated. The entire old
+        # batch must then be rejected, with no first-event prefix in the spool.
+        session.attach_kernel(url="http://127.0.0.1:5678", token="", session_id="new-session")
+        resume_validation.set()
+        assert publish_finished.wait(timeout=2)
+        assert isinstance(result.get("error"), ValueError)
+        assert "does not match the attached marimo session" in str(result["error"])
+        assert result.get("value") is None
+        assert session.events.read()["events"] == []
+    finally:
+        resume_validation.set()
         publisher_thread.join(timeout=2)
         session.close()
 

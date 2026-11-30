@@ -15,7 +15,7 @@ from graphimo import artifacts
 from graphimo.application import GraphimoApplication
 from graphimo.metablocks import GraphimoHostAPI, MetaBlockError
 
-from .events import EventJournal
+from .events import MAX_EVENT_BYTES, EventJournal
 from .marimo_kernel import MarimoKernelError, MarimoKernelPort, MarimoSessionAttachment
 from .protocol import execute_batch
 
@@ -263,64 +263,83 @@ class ProjectSession:
             url=url, token=token, session_id=session_id, project_path=str(self.path)
         )
         with self._action_lock:
-            with self._state_lock:
-                self._ensure_open()
-                previous = self._kernel_port
-                switched = previous is not None and (
-                    previous.url != port.url or previous.session_id != port.session_id
-                )
-                metablock_ids = {item[0] for item in self._subscriptions} if switched else set()
-                if switched:
-                    self._subscriptions.clear()
-            if switched:
-                for metablock_id in metablock_ids:
-                    try:
-                        self.application.execute(
-                            "metablock.invoke",
-                            {
-                                "metablock_id": metablock_id,
-                                "action": "runtime.unsubscribe_all",
-                                "args": {},
-                            },
-                        )
-                    except Exception:
-                        continue
-                try:
-                    previous.stop_publisher()
-                except Exception:
-                    pass
-            with self._state_lock:
-                self._ensure_open()
-                self._kernel_port = port
+            self._use_kernel(port)
         return {"attached": True, "session_id": session_id}
 
     def open_kernel(self, *, url: str, token: str = "") -> dict[str, Any]:
         """Create and own a live marimo session without opening its editor UI."""
+        session_id = "graphimo-" + self.project_id
+        attachment = MarimoSessionAttachment(
+            url=url,
+            token=token,
+            project_path=self.path,
+            session_id=session_id,
+        )
+        port = MarimoKernelPort(
+            url=attachment.url, token=token, session_id=session_id, project_path=str(self.path)
+        )
         with self._action_lock:
             with self._state_lock:
                 self._ensure_open()
                 current = self._marimo_attachment
-                if current is not None and current.url == url and current.project_path == self.path:
-                    return {"attached": True, "session_id": current.session_id, "reused": True}
-            session_id = "graphimo-" + self.project_id
-            attachment = MarimoSessionAttachment(
-                url=url,
-                token=token,
-                project_path=self.path,
-                session_id=session_id,
-            ).start()
+            if current is not None and current.url == port.url and current.token == token:
+                # Restore the credentials used by the owned stream if another
+                # client refreshed the control port for the same session.
+                self._use_kernel(port)
+                return {"attached": True, "session_id": session_id, "reused": True}
             try:
+                attachment.start()
                 attachment.wait_ready()
-                attached = self.attach_kernel(url=url, token=token, session_id=session_id)
             except Exception:
                 attachment.close()
                 raise
-            with self._state_lock:
-                previous = self._marimo_attachment
-                self._marimo_attachment = attachment
-            if previous is not None and previous is not attachment:
-                previous.close()
-            return {**attached, "reused": False}
+            self._use_kernel(port, attachment)
+            return {"attached": True, "session_id": session_id, "reused": False}
+
+    def _use_kernel(
+        self, port: MarimoKernelPort, attachment: MarimoSessionAttachment | None = None
+    ) -> None:
+        """Switch control port and owned stream together under ``_action_lock``."""
+        with self._state_lock:
+            self._ensure_open()
+            previous_port = self._kernel_port
+            previous_attachment = self._marimo_attachment
+            switched = previous_port is not None and (
+                previous_port.url != port.url or previous_port.session_id != port.session_id
+            )
+            if attachment is None and not switched:
+                attachment = previous_attachment
+        if switched:
+            # Runtime cleanup still uses the previous port through the host.
+            self._stop_kernel_runtime(previous_port)
+        with self._state_lock:
+            self._kernel_port = port
+            self._marimo_attachment = attachment
+        if previous_attachment is not None and previous_attachment is not attachment:
+            previous_attachment.close()
+
+    def _stop_kernel_runtime(self, port: MarimoKernelPort | None) -> None:
+        """Release runtime subscriptions and the publisher under ``_action_lock``."""
+        with self._state_lock:
+            metablock_ids = {item[0] for item in self._subscriptions}
+            self._subscriptions.clear()
+        for metablock_id in metablock_ids:
+            try:
+                self.application.execute(
+                    "metablock.invoke",
+                    {
+                        "metablock_id": metablock_id,
+                        "action": "runtime.unsubscribe_all",
+                        "args": {},
+                    },
+                )
+            except Exception:
+                continue
+        if port is not None:
+            try:
+                port.stop_publisher()
+            except Exception:
+                pass
 
     def poll_events(
         self, cursor: str | None = None, *, limit: int = 128, wait_ms: int = 750
@@ -332,7 +351,8 @@ class ProjectSession:
         """Ingest bounded JSON events pushed by the attached marimo kernel."""
         if not isinstance(batch, list) or not 1 <= len(batch) <= 128:
             raise ValueError("events must be an array containing 1-128 event objects")
-        accepted = 0
+        service_events: list[dict[str, Any]] = []
+        session_ids: set[str] = set()
         for event in batch:
             if not isinstance(event, dict):
                 raise ValueError("each kernel event must be an object")
@@ -348,15 +368,6 @@ class ProjectSession:
                 raise ValueError("kernel event is missing runtime identity fields")
             if event.get("project_id") != self.project_id:
                 raise ValueError("kernel event project_id does not match the open project")
-            with self._state_lock:
-                attached_kernel = self._kernel_port
-            if (
-                attached_kernel is not None
-                and event.get("session_id") != attached_kernel.session_id
-            ):
-                raise ValueError(
-                    "kernel event session_id does not match the attached marimo session"
-                )
             if "module" in event or "model" in event or "nn_module" in event:
                 raise ValueError("kernel event must not contain live model objects")
             kind = event["kind"]
@@ -364,45 +375,53 @@ class ProjectSession:
                 count = event.get("count")
                 if type(count) is not int or count < 0:
                     raise ValueError("telemetry drop count must be a non-negative integer")
-            self.events.publish(
-                {
-                    "kind": "addon.event",
-                    "source": "marimo_kernel",
-                    "project_id": self.project_id,
-                    "session_id": event["session_id"],
-                    "metablock_id": event["metablock_id"],
-                    "addon_event": event,
-                }
-            )
-            accepted += 1
-        return {"accepted": accepted}
+            session_ids.add(event["session_id"])
+            service_event = {
+                "kind": "addon.event",
+                "source": "marimo_kernel",
+                "project_id": self.project_id,
+                "session_id": event["session_id"],
+                "metablock_id": event["metablock_id"],
+                "addon_event": event,
+            }
+            try:
+                encoded = json.dumps(service_event, ensure_ascii=False, allow_nan=False).encode(
+                    "utf-8"
+                )
+                if len(encoded) > MAX_EVENT_BYTES:
+                    raise ValueError(f"service event exceeds the {MAX_EVENT_BYTES}-byte limit")
+                service_events.append(json.loads(encoded))
+            except (TypeError, ValueError, UnicodeEncodeError, RecursionError) as exc:
+                raise ValueError(f"kernel event must be bounded JSON data: {exc}") from exc
+
+        if len(session_ids) != 1:
+            raise ValueError("kernel event batch must contain one marimo session")
+
+        # Serialize first, then hold the short-lived state lock across the
+        # identity check and the bounded journal writes. A concurrent kernel
+        # switch either happens before this section (reject the whole batch) or
+        # after it (accept the whole batch); it cannot split one batch.
+        with self._state_lock:
+            attached_kernel = self._kernel_port
+            if (
+                attached_kernel is not None
+                and next(iter(session_ids)) != attached_kernel.session_id
+            ):
+                raise ValueError(
+                    "kernel event session_id does not match the attached marimo session"
+                )
+            for service_event in service_events:
+                self.events.publish(service_event)
+        return {"accepted": len(service_events)}
 
     def close(self) -> None:
         with self._action_lock:
             with self._state_lock:
                 if self._closed:
                     return
-                pending = tuple(self._subscriptions)
-                self._subscriptions.clear()
                 port = self._kernel_port
                 attachment = self._marimo_attachment
-            for metablock_id in {item[0] for item in pending}:
-                try:
-                    self.application.execute(
-                        "metablock.invoke",
-                        {
-                            "metablock_id": metablock_id,
-                            "action": "runtime.unsubscribe_all",
-                            "args": {},
-                        },
-                    )
-                except Exception:
-                    continue
-            if port is not None:
-                try:
-                    port.stop_publisher()
-                except Exception:
-                    pass
+            self._stop_kernel_runtime(port)
             if attachment is not None:
                 attachment.close()
             with self._state_lock:
