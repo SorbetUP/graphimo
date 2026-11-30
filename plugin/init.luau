@@ -6,6 +6,8 @@ local Canvas = require("./canvas")
 local CanvasContextMenu = require("./canvas_context_menu")
 local SnapshotNormalizer = require("./snapshot_normalizer")
 local CodeEditorSave = require("./code_editor_save")
+local CellTitle = require("./cell_title")
+local EditorPanelLifecycle = require("./editor_panel_lifecycle")
 local BlockClipboard = require("./block_clipboard")
 local LogsPanel = require("./logs_panel")
 local SafeAction = require("./safe_action")
@@ -524,6 +526,17 @@ local Page = ui.component(function()
 
 	local function close_right_panel()
 		apply_drawer_state(PanelDrawers.close_panel(library_open:peek()))
+	end
+
+	local function clear_code_panel_if_deleted(cell_id)
+		if not EditorPanelLifecycle.close_code_target_for_deleted_cell(panel_mode:peek(), code_cell_id:peek(), cell_id) then return end
+		close_right_panel()
+		code_cell_id:set("")
+		code_component_target:set(nil)
+		code_buffer:set("")
+		code_saved:set("")
+		code_dirty:set(false)
+		code_conflict:set(false)
 	end
 
 	local camera_write_generation = 0
@@ -1980,20 +1993,8 @@ local Page = ui.component(function()
 
 	-- A card's title: the human name of what the cell is, never a raw id.
 	local function cell_title(value, id)
-		local role = cell_role(value)
-		if role == "node_instance" and type(value.graphimo_instance) == "table" then
-			local instance = value.graphimo_instance
-			return tostring(instance.node_name or "node")
-		end
-		if role == "library" then return "Library" end
-		if role == "control" then return "Control" end
-		if role == "group" then return "Group" end
-		if type(value.name) == "string" and value.name ~= "" then return value.name end
-		local source = type(value.source) == "string" and value.source or ""
-		local var = string.match(source, "^%s*([%a_][%w_]*)%s*=")
-		if var then return var end
-		local first = string.match(source, "^[^\n]*") or ""
-		return if first ~= "" then truncate(first, 30) else "Empty cell"
+		if type(value) ~= "table" then return CellTitle.format(value, nil, 30) end
+		return CellTitle.format(value, cell_role(value), 30)
 	end
 
 	local function displayed_cell_title(value, id)
@@ -2283,6 +2284,7 @@ local Page = ui.component(function()
 			local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 			return Service.execute(zeron, path, "notebook.delete", { cell_id = id })
 		end, function()
+			clear_code_panel_if_deleted(id)
 			table.insert(deleted, id)
 			delete_history_ids(ids, index + 1, deleted, callback)
 		end, function(err)

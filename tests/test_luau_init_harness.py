@@ -27,6 +27,8 @@ PLUGIN_MODULES = [
     "canvas_context_menu",
     "snapshot_normalizer",
     "code_editor_save",
+    "cell_title",
+    "editor_panel_lifecycle",
     "block_clipboard",
     "history_stack",
     "logs_panel",
@@ -486,6 +488,24 @@ def test_code_editor_save_scenarios() -> None:
     )
     assert result.returncode == 0 and "CODE_EDITOR_SAVE_OK" in result.stdout, (
         f"code editor save scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
+def test_cell_title_handles_deleted_editor_target() -> None:
+    """A code drawer can outlive a cell refresh; rendering its title must not crash."""
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for cell title scenarios")
+    result = subprocess.run(
+        [luau, "tests/test_cell_title.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "CELL_TITLE_OK" in result.stdout, (
+        f"cell title scenarios failed:\n{result.stdout}\n{result.stderr}"
     )
 
 
