@@ -2519,15 +2519,17 @@ local Page = ui.component(function()
 	-- system clipboard as JSON so ⌘/Ctrl+C then ⌘/Ctrl+V works anywhere.
 	local copied_records = ui.use_state(nil)
 
-	local function copy_selected()
+	local function copy_selected(silent)
 		local ids = selected_ids()
 		if #ids == 0 then notice:set("Select a cell first (click or ⌘A)"); return false end
 		local records = records_for_ids(ids)
 		if #records == 0 then notice:set("Nothing copyable selected"); return false end
 		copied_records:set(records)
 		local ok = BlockClipboard.write(ui, records)
-		notice:set(if ok then "Copied " .. #records .. " block(s) to the clipboard" else "Copied " .. #records .. " block(s) (system clipboard unavailable)")
-		return true
+		if not silent then
+			notice:set(if ok then "Copied " .. #records .. " block(s) to the clipboard" else "Copied " .. #records .. " block(s) (system clipboard unavailable)")
+		end
+		return true, #records
 	end
 
 	local function cut_selected()
@@ -2535,8 +2537,14 @@ local Page = ui.component(function()
 			notice:set("Cut is available in the notebook scope")
 			return false
 		end
-		if not copy_selected() then return false end
-		delete_selected()
+		local copied, count = copy_selected(true)
+		if not copied then return false end
+		notice:set("Cutting " .. tostring(count) .. " block(s)…")
+		delete_selected(nil, function(deleted, err, expected)
+			if not err and #deleted == expected then
+				notice:set("Cut " .. tostring(expected) .. " block(s) to the clipboard")
+			end
+		end)
 		return true
 	end
 
@@ -2897,7 +2905,7 @@ local Page = ui.component(function()
 	end
 
 
-	delete_selected = function(target_cell_id)
+	delete_selected = function(target_cell_id, on_complete)
 		local ids = if type(target_cell_id) == "string" and target_cell_id ~= "" then { target_cell_id } else selected_ids()
 		if #ids == 0 then notice:set("Select a cell first"); return end
 		if active_metablock:peek() ~= "" then
@@ -2923,6 +2931,7 @@ local Page = ui.component(function()
 				end
 			end
 			if err and history_state.is_current_context(operation_context) then notice:set("Could not delete every selected cell: " .. tostring(err)) end
+			if on_complete and history_state.is_current_context(operation_context) then on_complete(deleted, err, #ids) end
 		end, operation_context)
 	end
 

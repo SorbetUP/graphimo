@@ -21,6 +21,14 @@ local function guard(label, fn, ...)
 	local ok, err = pcall(fn, ...)
 	if not ok then fail(label .. ": " .. tostring(err)) end
 end
+local function has_component_state_value(expected)
+	for _, states in runtime.component_state_sets do
+		for _, state in states do
+			if type(state) == "table" and state.v == expected then return true end
+		end
+	end
+	return false
+end
 
 ------------------------------------------------------------ load plugin ---
 guard("require plugin/init", function() require("./.harness/init_entry") end)
@@ -378,8 +386,24 @@ if clicked_cell and c2 then
 		if runtime.clipboard_text ~= clipboard_before then
 			fail("Cmd+X changed the copied Graphimo clipboard payload")
 		end
+		if not has_component_state_value("Cut 1 block(s) to the clipboard") then
+			fail("Cmd+X did not report successful cut after the selected cell was deleted")
+		end
 	else
 		fail("Cmd+X was not handled")
+	end
+	registry.test_controls.reject_action = "notebook.delete"
+	click_canvas_cell(c2, point)
+	if dispatch_canvas_key({ key = "x", cmd = true }, "Cmd+X rejected delete") then
+		drain_after(100)
+		if not has_component_state_value("Could not delete every selected cell: injected harness rejection") then
+			fail("failed Cmd+X did not replace the pending cut notice with the delete error")
+		end
+		if has_component_state_value("Cut 1 block(s) to the clipboard") then
+			fail("failed Cmd+X reported a completed cut")
+		end
+	else
+		fail("Cmd+X failure path was not handled")
 	end
 end
 
