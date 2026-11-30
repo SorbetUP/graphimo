@@ -1,10 +1,10 @@
 """Headless harness: run the real plugin/init.luau under the Luau CLI with a
 stubbed Zeron runtime, build the page and fire every handler/tool.
 
-The Luau CLI gives required modules a pristine global environment, so the
-wrapper generates tests/.harness/: a copy of plugin/init.luau with a
-`local ui = require("../luau_harness_runtime").ui` prelude and @ds requires
-rewritten to local shims, plus the same prelude for every plugin module.
+The Luau CLI gives required modules a pristine global environment, so each
+test gets a private fixture directory containing the real plugin modules with
+a `local ui = require("../luau_harness_runtime").ui` prelude and @ds requires
+rewritten to local shims.
 """
 
 from __future__ import annotations
@@ -17,40 +17,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-HARNESS = ROOT / "tests" / ".harness"
-
-PLUGIN_MODULES = [
-    "marimo_bridge",
-    "service_bridge",
-    "layout",
-    "canvas",
-    "canvas_context_menu",
-    "snapshot_normalizer",
-    "code_editor_save",
-    "cell_title",
-    "editor_panel_lifecycle",
-    "block_clipboard",
-    "pending_paste_cells",
-    "history_stack",
-    "logs_panel",
-    "safe_action",
-    "safe_observe",
-    "auto_save",
-    "title_editor",
-    "scope_layout",
-    "panel_drawers",
-    "page_surface",
-    "base_block",
-    "component_library",
-    "metablock_projection",
-    "presets",
-    "logo",
-    "theme",
-    "tool_adapter",
-    "interaction",
-    "interaction_host",
-]
-DS_COMPONENTS = [
+DS_COMPONENTS = {
     "text",
     "button",
     "glass",
@@ -66,29 +33,41 @@ DS_COMPONENTS = [
     "icon_button",
     "icon",
     "code_editor",
-]
+}
 UI_PRELUDE = 'local ui = require("../luau_harness_runtime").ui\n'
+DS_REQUIRE = re.compile(r'require\("@ds/([^"]+)"\)')
 
 
-def _generate_harness() -> None:
-    HARNESS.mkdir(parents=True, exist_ok=True)
-    init_source = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
-    # The CLI rejects "@ds/..." aliases; point them at local shim files.
-    init_source = re.sub(r'require\("@ds/([^"]+)"\)', r'require("./ds_\1")', init_source)
-    (HARNESS / "init_entry.luau").write_text(
-        UI_PRELUDE + init_source + "\nreturn true\n", encoding="utf-8"
+def _plugin_source(path: Path) -> str:
+    source = path.read_text(encoding="utf-8")
+    missing_shims = set(DS_REQUIRE.findall(source)) - DS_COMPONENTS
+    assert not missing_shims, f"{path.name}: missing DS harness shims for {sorted(missing_shims)}"
+    return UI_PRELUDE + DS_REQUIRE.sub(r'require("./ds_\1")', source)
+
+
+def _generate_harness(workspace: Path) -> Path:
+    harness = workspace / ".harness"
+    harness.mkdir()
+    for path in (ROOT / "tests").glob("luau_harness_*.luau"):
+        shutil.copyfile(path, workspace / path.name)
+    driver = workspace / "luau_init_harness_driver.luau"
+    shutil.copyfile(ROOT / "tests" / driver.name, driver)
+
+    plugin = ROOT / "plugin"
+    (harness / "init_entry.luau").write_text(
+        _plugin_source(plugin / "init.luau") + "\nreturn true\n", encoding="utf-8"
     )
-    (HARNESS / "zeron.luau").write_text(
+    (harness / "zeron.luau").write_text(
         'return require("../luau_harness_zeron")\n', encoding="utf-8"
     )
-    for module in PLUGIN_MODULES:
-        source = (ROOT / "plugin" / f"{module}.luau").read_text(encoding="utf-8")
-        source = re.sub(r'require\("@ds/([^"]+)"\)', r'require("./ds_\1")', source)
-        (HARNESS / f"{module}.luau").write_text(UI_PRELUDE + source, encoding="utf-8")
+    for path in plugin.glob("*.luau"):
+        if path.name not in {"init.luau", "zeron.luau"}:
+            (harness / path.name).write_text(_plugin_source(path), encoding="utf-8")
     for component in DS_COMPONENTS:
-        (HARNESS / f"ds_{component}.luau").write_text(
+        (harness / f"ds_{component}.luau").write_text(
             f'local f = require("../luau_harness_ds")\nreturn f("{component}")\n', encoding="utf-8"
         )
+    return driver
 
 
 # ds variant values that have crashed the real host before: Button tones are
@@ -619,21 +598,18 @@ def test_pending_paste_projection_lifecycle() -> None:
     )
 
 
-def test_luau_init_harness_builds_page_and_survives_handlers() -> None:
+def test_luau_init_harness_builds_page_and_survives_handlers(tmp_path: Path) -> None:
     luau = shutil.which("luau")
     if luau is None:
         pytest.skip("the Luau CLI is required for the init harness")
-    _generate_harness()
-    try:
-        result = subprocess.run(
-            [luau, "tests/luau_init_harness_driver.luau"],
-            cwd=ROOT,
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=30,
-        )
-    finally:
-        shutil.rmtree(HARNESS, ignore_errors=True)
+    driver = _generate_harness(tmp_path)
+    result = subprocess.run(
+        [luau, driver.name],
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
     assert result.returncode == 0, f"init harness failed:\n{result.stdout}\n{result.stderr}"
     assert "INIT_HARNESS_OK" in result.stdout, result.stdout[-4000:]
