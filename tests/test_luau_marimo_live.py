@@ -709,6 +709,40 @@ print("GRAPHIMO_RESULT:" + json.dumps({"ok": True}))
             "source_sha256": shim_hash,
         }
 
+        # A pasted Graphimo instance must remain addressable by the marimo
+        # cell ID returned from create_cell, so the next independent kernel
+        # request (the undo path) can delete it safely.
+        from graphimo.application import GraphimoApplication
+        from graphimo.metablocks import GraphimoHostAPI
+
+        application = GraphimoApplication(
+            GraphimoHostAPI(
+                "live-duplicate-test",
+                notebook,
+                invoke_notebook=lambda action, args: kernel.invoke_notebook(action, args),
+            )
+        )
+        from graphimo.instance import build_instance_source
+
+        source_to_duplicate, _ = build_instance_source(
+            "normalize",
+            {"image": "data"},
+            instance_id="a1b2c3d4",
+            component_path="normalize.py",
+        )
+        duplicated = application.execute(
+            "notebook.duplicate_cells", {"records": [{"source": source_to_duplicate}]}
+        )
+        assert duplicated["ok"] is True
+        assert len(duplicated["cell_ids"]) == 1
+        duplicate_id = duplicated["cell_ids"][0]
+        # Undo issues the delete immediately after paste completes. Do not put
+        # an inspect request between these actions: that could flush pending
+        # marimo work and hide a stale-cell-ID race.
+        kernel.invoke_notebook("delete", {"cell_id": duplicate_id})
+        deleted_snapshot = kernel.invoke_notebook("inspect", {})
+        assert all(cell["id"] != duplicate_id for cell in deleted_snapshot["cells"])
+
         connect_code = _bridge_code(
             "connect", notebook_path, source["id"], "data", target["id"], "processed"
         )[0]
