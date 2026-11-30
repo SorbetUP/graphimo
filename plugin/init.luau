@@ -17,7 +17,7 @@ local ScopeLayout = require("./scope_layout")
 local PanelDrawers = require("./panel_drawers")
 local InteractionHost = require("./interaction_host")
 local BaseBlock = require("./base_block")
-local Library = require("./component_library")
+local LibraryPanel = require("./library_panel")
 local MetaBlockProjection = require("./metablock_projection")
 local Presets = require("./presets")
 local AutoSave = require("./auto_save")
@@ -26,7 +26,6 @@ local Text = require("@ds/text")
 local Button = require("@ds/button")
 local Glass = require("@ds/glass")
 local Markdown = require("@ds/markdown")
-local SearchField = require("@ds/search_field")
 local ContextMenu = require("@ds/context_menu")
 local MenuAt = require("@ds/menu_at")
 local Dialog = require("@ds/dialog").Dialog
@@ -34,7 +33,6 @@ local TextField = require("@ds/text_field")
 local Badge = require("@ds/badge").Badge
 local CodeEditor = require("@ds/code_editor")
 local EmptyState = require("@ds/empty_state")
-local SectionTitle = require("@ds/section_title")
 local IconButton = require("@ds/icon_button").IconButton
 local Icon = require("@ds/icon")
 local Logo = require("./logo")
@@ -433,12 +431,11 @@ local Page = ui.component(function()
 	local artifact_has_more = ui.use_state(false)
 	local artifact_loading = ui.use_state(false)
 	local artifact_request_generation = 0
+	local run_request_generation = 0
 	local expanded_component = ui.use_state("")
 	local positions = ui.use_state({})
 	local last_scope_identity = ui.use_state("root")
 	local components = ui.use_state({})
-	local component_id = ui.use_state("")
-	local callable_name = ui.use_state("")
 	-- Armed placement: either a component callable or Control, chosen from the
 	-- independently opened Library; the canvas click places it (Esc cancels).
 	local armed_place = ui.use_state(nil)
@@ -1723,6 +1720,7 @@ local Page = ui.component(function()
 		camera_ready:set(false)
 		notebook_generation += 1 -- invalidates any in-flight wait_for_notebook / refresh of the previous notebook
 		artifact_request_generation += 1
+		run_request_generation += 1
 		artifact_loading:set(false)
 		artifact_cursor:set("")
 		artifact_has_more:set(false)
@@ -1975,9 +1973,16 @@ local Page = ui.component(function()
 		load_artifact_page(false)
 		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 		if path == "" then return end
+		run_request_generation += 1
+		local run_generation = run_request_generation
+		local notebook_token = notebook_generation
+		local session_token = session_id:peek()
 		observe("List runs", function()
 			return Service.execute(zeron, path, "run.list", { limit = 64 })
 		end, function(value)
+			local current_path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
+			if run_generation ~= run_request_generation or notebook_token ~= notebook_generation
+				or path ~= current_path or session_token ~= session_id:peek() then return end
 			runs:set(if type(value) == "table" and type(value.items) == "table" then value.items else {})
 		end, function() end)
 	end
@@ -2001,12 +2006,6 @@ local Page = ui.component(function()
 	}
 	local function role_color(role) return role_colors[role] or "$text.secondary" end
 
-	local function truncate(text, max_chars)
-		text = tostring(text)
-		if #text <= max_chars then return text end
-		return string.sub(text, 1, max_chars - 1) .. "…"
-	end
-
 	-- A card's title: the human name of what the cell is, never a raw id.
 	local function cell_title(value, id)
 		if type(value) ~= "table" then return CellTitle.format(value, nil, 30) end
@@ -2023,22 +2022,22 @@ local Page = ui.component(function()
 		local role = cell_role(value)
 		if role == "node_instance" and type(value.graphimo_instance) == "table" then
 			local instance = value.graphimo_instance
-			return truncate(Theme.basename(instance.component_path or "node"), 34)
+			return Theme.truncate(Theme.basename(instance.component_path or "node"), 34)
 		end
 		if role == "library" then
 			local marker = string.match(type(value.source) == "string" and value.source or "", "# Graphimo node library: ([^\n]*)")
-			return truncate(tostring(marker or "components"), 34)
+			return Theme.truncate(tostring(marker or "components"), 34)
 		end
 		if role == "control" then
 			local marker = string.match(type(value.source) == "string" and value.source or "", "# Graphimo control: ([^\n]*)")
-			return truncate(tostring(marker or "widget"), 34)
+			return Theme.truncate(tostring(marker or "widget"), 34)
 		end
 		if role == "group" then
 			local marker = string.match(type(value.source) == "string" and value.source or "", "# Graphimo group: ([^\n]*)")
-			return truncate(tostring(marker or "group"), 34)
+			return Theme.truncate(tostring(marker or "group"), 34)
 		end
 		if role == "metablock" or value.graphimo_metablock_id then
-			return truncate(tostring(value.graphimo_metablock_id or "metablock"), 34)
+			return Theme.truncate(tostring(value.graphimo_metablock_id or "metablock"), 34)
 		end
 		return "python"
 	end
@@ -3034,14 +3033,6 @@ local Page = ui.component(function()
 
 	add_selected_component = function(item, callable, point)
 		local generation = notebook_generation -- captured BEFORE the request
-		if not item or not callable then
-			for _, candidate in components:peek() do
-				if candidate.id == component_id:peek() then
-					item = candidate
-					for _, entry in candidate.callables do if entry.name == callable_name:peek() then callable = entry end end
-				end
-			end
-		end
 		if not item or not callable then notice:set("Choose a component and callable"); return end
 		-- Never invent implicit variable bindings: unbound inputs stay formal
 		-- ports and are connected explicitly from the canvas or by an agent.
@@ -3533,290 +3524,28 @@ local Page = ui.component(function()
 	end
 
 	local function component_library_panel()
-		local component_groups = ui.computed(function()
-			return Library.project(components:get(), library_query:get())
-		end)
-		local function matches_query(text)
-			local query = string.lower(string.match(library_query:get() or "", "^%s*(.-)%s*$") or "")
-			if query == "" then return true end
-			return string.find(string.lower(tostring(text or "")), query, 1, true) ~= nil
-		end
-
-		local controls_filtered = ui.computed(function()
-			local result = {}
-			for _, control in (controls:get() or {}) do
-				if matches_query(tostring(control.kind or "")) then table.insert(result, control) end
-			end
-			return result
-		end)
-		local dialects_filtered = ui.computed(function()
-			local result = {}
-			for _, dialect in (addon_dialects:get() or {}) do
-				if matches_query(tostring(dialect.label or "") .. " " .. tostring(dialect.dialect_id or "")) then table.insert(result, dialect) end
-			end
-			return result
-		end)
-		local saved_filtered = ui.computed(function()
-			local result = {}
-			for _, item in (metablocks:get() or {}) do
-				if matches_query(tostring(item.metablock_id or "") .. " " .. tostring(item.dialect_id or "")) then table.insert(result, item) end
-			end
-			return result
-		end)
-		local pipelines_filtered = ui.computed(function()
-			local result = {}
-			for _, pipeline in (Presets.pipelines or {}) do
-				if matches_query(tostring(pipeline.name or "") .. " " .. tostring(pipeline.description or "")) then table.insert(result, pipeline) end
-			end
-			return result
-		end)
-		local blocks_filtered = ui.computed(function()
-			local result = {}
-			for _, block in (Presets.blocks or {}) do
-				if matches_query(tostring(block.name or "") .. " " .. tostring(block.description or "")) then table.insert(result, block) end
-			end
-			return result
-		end)
-		local artifacts_filtered = ui.computed(function()
-			local result = {}
-			for _, item in (artifacts:get() or {}) do
-				if matches_query(tostring(item.artifact_id or item.id or "") .. " " .. tostring(item.kind or "")) then table.insert(result, item) end
-			end
-			return result
-		end)
-		local runs_filtered = ui.computed(function()
-			local result = {}
-			for _, item in (runs:get() or {}) do
-				if matches_query(tostring(item.run_id or item.id or "") .. " " .. tostring(item.status or "")) then table.insert(result, item) end
-			end
-			return result
-		end)
-
-		local function category_button(category)
-			return Button {
-				function() return category.label end,
-				tone = function() return if library_category:get() == category.id then "primary" else "ghost" end,
-				size = "sm", grow = 1, min_w = 0,
-				on_click = function()
-					library_category:set(category.id)
-					if category.id == "artifacts" then refresh_artifacts() end
-				end,
-			}
-		end
-
-		local function category_tabs()
-			-- Fixed pairs give each label a real layout row. The outer wrap used to
-			-- wrap an opaque ui.each result as one child, allowing long labels to be
-			-- clipped at narrow window widths.
-			return ui.column { w_full = true, gap = "$space.1",
-				ui.row { w_full = true, gap = "$space.1", category_button(Theme.categories[1]), category_button(Theme.categories[2]) },
-				ui.row { w_full = true, gap = "$space.1", category_button(Theme.categories[3]), category_button(Theme.categories[4]) },
-				ui.row { w_full = true, gap = "$space.1", category_button(Theme.categories[5]) },
-			}
-		end
-
-		local function nodes_section()
-			return ui.column { w_full = true, gap = "$space.1",
-				ui.show(function() return #component_groups:get() == 0 end, EmptyState {
-					icon = "file-code", size = "sm",
-					title = function() return if #components:get() == 0 then "No components yet" else "No matches" end,
-					body = function() return if #components:get() == 0 then "Add @node functions under components/ and they appear here" else "Try another search" end,
-				}),
-				ui.each(component_groups, function(group)
-					return ui.column { w_full = true, gap = "$space.1",
-						SectionTitle { function() return group.category end },
-						ui.each(group.components, function(item)
-							return ui.column { w_full = true, gap = "$space.1",
-								Button {
-									function() return (if expanded_component:get() == item.id then "▾ " else "▸ ") .. string.gsub(item.id, "/", " · ") end,
-									tone = "secondary", size = "sm", w_full = true,
-									on_click = function()
-										component_id:set(item.id)
-										callable_name:set(item.callables and item.callables[1] and item.callables[1].name or "")
-										expanded_component:set(if expanded_component:peek() == item.id then "" else item.id)
-									end,
-								},
-								ui.show(function() return expanded_component:get() == item.id end, ui.column { w_full = true, gap = "$space.1",
-									-- Choosing a callable arms persistent Add and closes the panel;
-									-- subsequent canvas clicks place that callable until tool change/Esc.
-									ui.each(item.callables or {}, function(callable)
-										return Button {
-											function() return "Place · " .. (callable.name or "") .. (callable.signature or "") end,
-											tone = "ghost", size = "sm", w_full = true,
-											disabled = function() return session_id:get() == "" or active_metablock:get() ~= "" end,
-											on_click = function()
-												host.choose_item(item.id, callable.name)
-											end,
-										}
-									end),
-								}),
-							}
-						end),
-					}
-				end),
-			}
-		end
-
-		local function controls_section()
-			return ui.column { w_full = true, gap = "$space.1",
-				ui.show(function() return #controls_filtered:get() == 0 end, Text {
-					function() return if #controls:get() == 0 then "Controls appear here once a notebook is open" else "No matches" end,
-					style = "caption", tone = "secondary", wrap = true,
-				}),
-				ui.each(controls_filtered, function(control)
-					local labels = {
-						slider = "Slider", range_slider = "Range Slider", number = "Number Input",
-						dropdown = "Select", checkbox = "Checkbox", text = "Text Input", run_button = "Run Trigger",
-					}
-					return Button {
-						"Place control · " .. (labels[control.kind] or control.kind),
-						tone = "secondary", size = "sm", w_full = true,
-						disabled = function() return session_id:get() == "" or active_metablock:get() ~= "" end,
-						on_click = function() host.choose_control(control.kind) end,
-					}
-				end),
-			}
-		end
-
-		local function metablocks_section()
-			return ui.column { w_full = true, gap = "$space.1",
-				ui.show(function() return #addon_dialects:get() == 0 end, ui.column { w_full = true, gap = "$space.1",
-						Text { "No addon installed yet", style = "caption", tone = "secondary" },
-						Text { "Graphimo addons (PyTorch, SSH, …) register their building blocks here. Technical detail: Logs tab.", style = "caption", tone = "tertiary", wrap = true },
-					}),
-				ui.each(dialects_filtered, function(dialect)
-					return Button {
-						"Create " .. dialect.label,
-						tone = "secondary", size = "sm", w_full = true,
-						disabled = function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" end,
-						on_click = function() create_metablock(dialect.dialect_id, dialect.label) end,
-					}
-				end),
-				Button {
-					"Import MetaBlock state",
-					tone = "secondary", size = "sm", w_full = true,
-					disabled = function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" end,
-					on_click = import_metablock_state,
-				},
-				ui.show(function() return #metablocks:get() == 0 end, Text { "No saved MetaBlocks yet", style = "caption", tone = "secondary" }),
-				ui.each(saved_filtered, function(item)
-					return Button {
-						(item.dialect_id or "MetaBlock") .. " · " .. item.metablock_id,
-						tone = "secondary", size = "sm", w_full = true,
-						on_click = function() open_metablock(item.metablock_id, "root") end,
-					}
-				end),
-			}
-		end
-
-		local function presets_section()
-			return ui.column { w_full = true, gap = "$space.2",
-				ui.each(pipelines_filtered, function(pipeline)
-					return ui.column { w_full = true, gap = "$space.1",
-						Button {
-						"Insert pipeline · " .. pipeline.name,
-							tone = "secondary", size = "sm", w_full = true,
-							Icon { name = "bot", size = 13 },
-							disabled = function() return session_id:get() == "" or active_metablock:get() ~= "" end,
-							on_click = function() insert_pipeline(pipeline) end,
-						},
-						Text { pipeline.description, style = "caption", tone = "secondary", wrap = true },
-					}
-				end),
-				ui.each(blocks_filtered, function(block)
-					return Button {
-						"Create component · " .. block.name,
-						tone = "secondary", size = "sm", w_full = true,
-						Icon { name = "file-code", size = 13 },
-						disabled = function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" end,
-						on_click = function() insert_block_file(block) end,
-					}
-				end),
-				ui.show(function() return #groups:get() > 0 end, ui.column { w_full = true, gap = "$space.1",
-					Text { "Reusable Groups", style = "heading" },
-					ui.each(groups, function(group)
-						return Button {
-							"Open · " .. tostring(group.name or group.group_id),
-							tone = "secondary", size = "sm", w_full = true,
-							disabled = function() return session_id:get() == "" end,
-							on_click = function() open_group(group) end,
-						}
-					end),
-				}),
-			}
-		end
-
-		local function artifacts_section()
-			local function size_label(value)
-				local bytes = tonumber(value) or 0
-				if bytes < 1024 then return tostring(bytes) .. " B" end
-				if bytes < 1024 * 1024 then return string.format("%.1f KB", bytes / 1024) end
-				if bytes < 1024 * 1024 * 1024 then return string.format("%.1f MB", bytes / (1024 * 1024)) end
-				return string.format("%.1f GB", bytes / (1024 * 1024 * 1024))
-			end
-			local function created_label(value)
-				local timestamp = tonumber(value)
-				if not timestamp then return "date unavailable" end
-				local ok, formatted = pcall(os.date, "%Y-%m-%d %H:%M", timestamp)
-				return if ok then formatted else "date unavailable"
-			end
-			return ui.column { w_full = true, gap = "$space.2",
-				ui.row { w_full = true, items = "center", gap = "$space.1",
-					Text { "Artifacts & runs", style = "label", grow = 1 },
-					IconButton { icon = "refresh", label = "Refresh artifacts", tone = "quiet", size = "sm", disabled = function() return (active_notebook:peek().path or snapshot:get().notebook.path or "") == "" end, on_click = refresh_artifacts },
-				},
-				ui.show(function() return #artifacts_filtered:get() == 0 and #runs_filtered:get() == 0 end, EmptyState {
-					icon = "file-code", size = "sm",
-					title = "No artifacts yet",
-					body = "Checkpoints, captured outputs and run manifests appear here.",
-				}),
-				ui.show(function() return #artifacts_filtered:get() > 0 end, ui.column { w_full = true, gap = "$space.1",
-					SectionTitle { "Artifacts" },
-					ui.each(artifacts_filtered, function(item)
-						local artifact_id = tostring(item.artifact_id or item.id or "unknown artifact")
-						local pins = if type(item.pins) == "table" then item.pins else {}
-						return ui.column { w_full = true, gap = "$space.1", p = "$space.1", rounded = "$radius.sm", bg = "$background",
-							Text { truncate(artifact_id, 32), style = "caption", tone = "secondary", wrap = true, selectable = true },
-							Text { tostring(item.kind or "artifact") .. " · " .. size_label(item.size_bytes) .. (if #pins > 0 then " · pinned" else ""), style = "caption", tone = "secondary", wrap = true },
-							Text { created_label(item.created_unix), style = "caption", tone = "tertiary", wrap = true },
-						}
-					end),
-				}),
-				ui.show(function() return artifact_has_more:get() end, Button {
-					function() return if artifact_loading:get() then "Loading artifacts…" else "Load more artifacts" end,
-					tone = "secondary", size = "sm", w_full = true, disabled = function() return artifact_loading:get() end,
-					on_click = function() load_artifact_page(true) end,
-				}),
-				ui.show(function() return #runs_filtered:get() > 0 end, ui.column { w_full = true, gap = "$space.1",
-					SectionTitle { "Runs" },
-					ui.each(runs_filtered, function(item)
-						return Text { function()
-							return truncate(tostring(item.run_id or item.id or "?"), 30) .. (item.status and (" · " .. tostring(item.status)) or "")
-						end, style = "caption", tone = "secondary", wrap = true, selectable = true }
-					end),
-				}),
-			}
-		end
-
-		return ui.column { w_full = true, h_full = true, min_h = 0, gap = "$space.2",
-			ui.row { w_full = true, items = "center", gap = "$space.2",
-				SectionTitle { "Library" },
-				ui.div { grow = 1 },
-				IconButton { icon = "refresh", label = "Refresh library", tone = "quiet", size = "sm", disabled = function() return session_id:get() == "" end, on_click = refresh_graph },
-				IconButton { icon = "close-thin", label = "Close library", tone = "quiet", size = "sm", on_click = function() host.toggle_library(false) end },
-			},
-			SearchField { value = library_query, placeholder = "Search the library", name = "Search the library", size = "sm", quiet = true, w_full = true },
-			category_tabs(),
-			ui.column { w_full = true, grow = 1, min_h = 0, overflow = "auto", gap = "$space.2",
-				ui.show(function() return library_category:get() == "nodes" end, nodes_section()),
-				ui.show(function() return library_category:get() == "controls" end, controls_section()),
-				ui.show(function() return library_category:get() == "metablocks" end, metablocks_section()),
-				ui.show(function() return library_category:get() == "presets" end, presets_section()),
-				ui.show(function() return library_category:get() == "artifacts" end, artifacts_section()),
-			},
-		}
+		return LibraryPanel({
+			components = components, query = library_query, category = library_category,
+			expanded_component = expanded_component, controls = controls, dialects = addon_dialects,
+			metablocks = metablocks, groups = groups, artifacts = artifacts, runs = runs,
+			artifact_loading = artifact_loading, artifact_has_more = artifact_has_more,
+			has_session = function() return session_id:get() ~= "" end,
+			can_place = function() return session_id:get() ~= "" and active_metablock:get() == "" end,
+			has_project = function()
+				local notebook = snapshot:get().notebook
+				return project_root_path:get() ~= "" or (notebook.path or "") ~= ""
+			end,
+		}, {
+			choose_item = host.choose_item, choose_control = host.choose_control,
+			create_metablock = create_metablock, import_metablock_state = import_metablock_state,
+			open_metablock = open_metablock, open_group = open_group,
+			insert_pipeline = insert_pipeline, insert_block_file = insert_block_file,
+			refresh_artifacts = refresh_artifacts,
+			load_more_artifacts = function() load_artifact_page(true) end,
+			refresh_graph = refresh_graph,
+			close = function() host.toggle_library(false) end,
+		})
 	end
-
 
 	active_code_editor_commands.panel = function()
 		local editor_commands = {}

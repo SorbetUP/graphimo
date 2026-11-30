@@ -1,6 +1,10 @@
 -- Pure projection of discovered component metadata for the Components panel.
 local Library = {}
 
+local function search_text(value)
+	return if type(value) == "string" then string.lower(string.match(value, "^%s*(.-)%s*$") or "") else ""
+end
+
 local function category_for(item)
 	local category = item.category
 	if type(category) == "string" and category ~= "" then return category end
@@ -35,8 +39,7 @@ local function less(a, b)
 end
 
 function Library.project(components, query)
-	local search = if type(query) == "string" then (string.match(query, "^%s*(.-)%s*$") or "") else ""
-	search = string.lower(search)
+	local search = search_text(query)
 	local grouped = {}
 	for _, item in components or {} do
 		local category = category_for(item)
@@ -55,6 +58,23 @@ function Library.project(components, query)
 		local items = grouped[category]
 		table.sort(items, function(a, b) return less(tostring(a.id or ""), tostring(b.id or "")) end)
 		table.insert(result, { category = category, components = items })
+	end
+	return result
+end
+
+function Library.filter(items, query, fields)
+	local search = search_text(query)
+	local result = {}
+	for _, item in items or {} do
+		if type(item) ~= "table" then continue end
+		local values = {}
+		for _, field in fields do
+			local value = item[field]
+			if type(value) == "string" then table.insert(values, value) end
+		end
+		if search == "" or contains(table.concat(values, " "), search) then
+			table.insert(result, item)
+		end
 	end
 	return result
 end

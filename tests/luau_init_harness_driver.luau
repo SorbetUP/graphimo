@@ -29,6 +29,19 @@ local function has_component_state_value(expected)
 	end
 	return false
 end
+local function has_run_id(run_id)
+	for _, states in runtime.component_state_sets do
+		for _, state in states do
+			local value = if type(state) == "table" then state.v else nil
+			if type(value) == "table" then
+				for _, item in value do
+					if type(item) == "table" and item.run_id == run_id then return true end
+				end
+			end
+		end
+	end
+	return false
+end
 
 ------------------------------------------------------------ load plugin ---
 guard("require plugin/init", function() require("./.harness/init_entry") end)
@@ -674,6 +687,99 @@ if not code_tool then fail("open_code tool missing") else
 end
 
 drain_after(100)
+
+-- A run.list response for notebook A must not overwrite notebook B after a
+-- delayed service response. This drives the real Library category callback,
+-- notebook picker, start_notebook reset, and the original response callback.
+do
+	local active_state = registry.states["active-notebook-v1"]
+	local path_a = type(active_state) == "table" and active_state:peek().path or ""
+	local path_b = "/tmp/lfw-demo/nb-b.py"
+	if path_a == "" or not choose_notebook_action then
+		fail("run.list stale-response scenario could not capture notebook A or Open notebook")
+	else
+		local function button_named(current_tree, wanted)
+			for _, button in collect_buttons(current_tree) do
+				if button.label == wanted then return button end
+			end
+			return nil
+		end
+		tree = page.build({})
+		local artifacts_button = button_named(tree, "Artifacts")
+		if not artifacts_button then
+			local library_button = button_named(tree, "Library (A)")
+			if library_button then guard("open Library for run.list scenario", library_button.fn) end
+			tree = page.build({})
+			artifacts_button = button_named(tree, "Artifacts")
+		end
+		if not artifacts_button then
+			fail("run.list stale-response scenario could not open the Library Artifacts category")
+		else
+			registry.test_controls.defer_action = "run.list"
+			registry.test_controls.resume_deferred = nil
+			guard("request notebook A runs", artifacts_button.fn)
+			local resume_a = registry.test_controls.resume_deferred
+			if type(resume_a) ~= "function" then
+				fail("run.list stale-response scenario did not defer notebook A response")
+			else
+				local a_request
+				for index = #registry.service_requests, 1, -1 do
+					local request = registry.service_requests[index]
+					if request.action == "run.list" then a_request = request; break end
+				end
+				if not a_request or a_request.path ~= path_a then
+					fail("deferred run.list did not belong to notebook A")
+				else
+					runtime.open_files_path = path_b
+					guard("open notebook B before notebook A run.list resolves", choose_notebook_action)
+					drain_after(100)
+					local switched_state = registry.states["active-notebook-v1"]
+					if type(switched_state) ~= "table" or switched_state:peek().path ~= path_b then
+						fail("run.list stale-response scenario did not finish opening notebook B")
+					else
+						tree = page.build({})
+						artifacts_button = button_named(tree, "Artifacts")
+						if not artifacts_button then
+							local library_button = button_named(tree, "Library (A)")
+							if library_button then guard("reopen Library for notebook B", library_button.fn) end
+							tree = page.build({})
+							artifacts_button = button_named(tree, "Artifacts")
+						end
+						if not artifacts_button then
+							fail("run.list stale-response scenario could not reopen notebook B's Library")
+						else
+							guard("request notebook B runs", artifacts_button.fn)
+							local b_request
+							for index = #registry.service_requests, 1, -1 do
+								local request = registry.service_requests[index]
+								if request.action == "run.list" then b_request = request; break end
+							end
+							if not b_request or b_request.path ~= path_b then
+								fail("second run.list did not belong to notebook B")
+							else
+								local run_b = "run-for-" .. path_b
+								if not has_run_id(run_b) then fail("notebook B run list was not applied before resolving A") end
+								guard("resolve stale notebook A run.list", resume_a)
+								if has_run_id("run-for-" .. path_a) then
+									fail("late notebook A run.list repopulated B's catalog")
+								end
+								if not has_run_id(run_b) then
+									fail("late notebook A run.list erased notebook B's catalog")
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+local active_after_catalog_test = registry.states["active-notebook-v1"]
+if type(active_after_catalog_test) == "table" and active_after_catalog_test:peek().path ~= path_a then
+	runtime.open_files_path = path_a
+	guard("restore notebook A after run.list stale-response scenario", choose_notebook_action)
+	drain_after(100)
+end
+end
 
 -- A delete begun in notebook A must keep using A's immutable project context
 -- if the user opens notebook B before marimo answers the first delete.

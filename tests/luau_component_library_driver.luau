@@ -69,4 +69,13 @@ assert(type(no_matches) == "table" and #no_matches == 0, "a no-match query must 
 
 assert(#components == 4 and #components[2].callables == 2, "projection mutated component input")
 assert(components[2].category[1] == "Machine Learning", "projection mutated category metadata")
+
+local run = { run_id = "run[12]", status = "completed" }
+local entries = { false, run, { id = "legacy", status = "failed" } }
+local fields = { "run_id", "id", "status" }
+local matched = Library.filter(entries, "  [12] COMPLETED ", fields)
+assert(#matched == 1 and matched[1] == run, "catalog search must match literal text across fields")
+assert(#Library.filter(entries, "LEGACY", fields) == 1, "catalog search must support legacy IDs")
+assert(#Library.filter(entries, "", fields) == 2, "catalog search must skip malformed rows")
+assert(#Library.filter(nil, "", fields) == 0, "missing catalog should be empty")
 print("COMPONENT_LIBRARY_PROJECTION_OK")

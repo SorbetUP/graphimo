@@ -44,4 +44,10 @@ function Theme.basename(path)
 	return name ~= "" and name or path
 end
 
+function Theme.truncate(text, max_chars)
+	text = tostring(text)
+	if #text <= max_chars then return text end
+	return string.sub(text, 1, max_chars - 1) .. "…"
+end
+
 return Theme

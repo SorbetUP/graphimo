@@ -104,6 +104,9 @@ local function service_result(request_text)
 		return { ok = true, changed = true, cell_id = "new1", source = "# Graphimo node: node\n# Graphimo instance: ab000001\ng_node_ab000001 = f(X=g_node_ab000000[0],)" }
 	end
 	if string.find(request_text, '"action":"notebook.run"', 1, true) then return { ok = true } end
+	if request.action == "run.list" then
+		return { items = { { run_id = "run-for-" .. tostring(request.path), status = "completed" } } }
+	end
 	if string.find(request_text, '"action":"notebook.delete"', 1, true) then return { ok = true } end
 	if request.action == "notebook.restore_cells" or request.action == "notebook.duplicate_cells" then
 		local cell_ids = {}
