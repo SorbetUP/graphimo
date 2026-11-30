@@ -2533,6 +2533,10 @@ local Page = ui.component(function()
 				after_records = history_records,
 				current_ids = new_ids,
 			})
+			local pasted_selection = {}
+			for _, cell_id in new_ids do pasted_selection[cell_id] = true end
+			selected_many:set(pasted_selection)
+			selected:set(new_ids[#new_ids] or "")
 			save_positions()
 			notice:set("Pasted " .. #new_ids .. " block(s)")
 			refresh_graph()

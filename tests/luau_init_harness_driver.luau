@@ -407,6 +407,20 @@ if dispatch_canvas_key({ key = "v", ctrl = true }, "Ctrl+V") then
 		if not new_id or not saved_layout or saved_layout.x ~= clicked_cell.x + 40 or saved_layout.y ~= clicked_cell.y + 40 then
 			fail("paste did not save the returned cell ID at the copied position offset by +40,+40")
 		end
+		local nudge_before = #registry.service_requests
+		if dispatch_canvas_key({ key = "arrowright" }, "ArrowRight after paste") then
+			drain_after(100)
+			local nudged_layout
+			for index = nudge_before + 1, #registry.service_requests do
+				local request = registry.service_requests[index]
+				if request.action == "layout.set" and request.args and request.args.layout and new_id then
+					nudged_layout = request.args.layout[new_id]
+				end
+			end
+			if not nudged_layout or nudged_layout.x ~= clicked_cell.x + 50 then
+				fail("paste did not select the new cell for immediate keyboard movement")
+			end
+		end
 		tree = page.build({})
 		local undo_button, redo_button
 		for _, button in collect_buttons(tree) do
@@ -415,6 +429,21 @@ if dispatch_canvas_key({ key = "v", ctrl = true }, "Ctrl+V") then
 		end
 		local undo_disabled = if not undo_button then true elseif type(undo_button.disabled) == "function" then undo_button.disabled() else undo_button.disabled == true
 		if undo_disabled then fail("Undo stayed disabled after pasting a block") end
+		if undo_button then guard("undo pasted-block movement", undo_button.fn); drain_after(100) end
+		local reverted_layout
+		for index = nudge_before + 1, #registry.service_requests do
+			local request = registry.service_requests[index]
+			if request.action == "layout.set" and request.args and request.args.layout and new_id then
+				reverted_layout = request.args.layout[new_id]
+			end
+		end
+		if not reverted_layout or reverted_layout.x ~= clicked_cell.x + 40 then
+			fail("undo did not restore the pasted cell's original clipboard offset")
+		end
+		tree = page.build({})
+		undo_button = nil
+		for _, button in collect_buttons(tree) do if button.label == "Undo" then undo_button = button end end
+		if not undo_button then fail("Undo button disappeared after undoing pasted-block movement") end
 		if undo_button then guard("undo pasted block", undo_button.fn); drain_after(100) end
 		local deleted_paste = false
 		for _, request in registry.service_requests do
