@@ -23,6 +23,12 @@ def run(label: str, *command: str, env: dict[str, str] | None = None) -> None:
     subprocess.run(command, cwd=ROOT, env=env, check=True)
 
 
+def run_binary_quiet(label: str, *command: str) -> None:
+    """Run a compiler in binary-output mode without dumping bytecode to logs."""
+    print(f"\n== {label} ==", flush=True)
+    subprocess.run(command, cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
+
+
 def require(command: str, explanation: str) -> str:
     located = shutil.which(command)
     if located is None:
@@ -264,7 +270,7 @@ def main() -> int:
         )
         if not luau_files:
             raise SystemExit("No Zeron plugin Luau files found under plugin/.")
-        run("Zeron plugin Luau syntax (all files)", luau_compile, "--only-parse", *luau_files)
+        run_binary_quiet("Zeron plugin Luau compile (all files)", luau_compile, *luau_files)
         manifest_path = ROOT / "plugin" / "zeron-plugin.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if not isinstance(manifest.get("tools"), list) or not manifest["tools"]:

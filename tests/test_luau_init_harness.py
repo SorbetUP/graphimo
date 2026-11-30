@@ -30,6 +30,7 @@ PLUGIN_MODULES = [
     "cell_title",
     "editor_panel_lifecycle",
     "block_clipboard",
+    "pending_paste_cells",
     "history_stack",
     "logs_panel",
     "safe_action",
@@ -597,6 +598,24 @@ def test_interaction_host_executes_effects() -> None:
     )
     assert result.returncode == 0 and "INTERACTION_HOST_OK" in result.stdout, (
         f"interaction host tests failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
+def test_pending_paste_projection_lifecycle() -> None:
+    """Pending paste survives stale inspect, reconciles, and cannot revive after delete."""
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for pending paste scenarios")
+    result = subprocess.run(
+        [luau, "tests/test_pending_paste_cells.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "PENDING_PASTE_CELLS_OK" in result.stdout, (
+        f"pending paste scenarios failed:\n{result.stdout}\n{result.stderr}"
     )
 
 

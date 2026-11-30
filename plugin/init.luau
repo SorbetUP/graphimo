@@ -9,6 +9,7 @@ local CodeEditorSave = require("./code_editor_save")
 local CellTitle = require("./cell_title")
 local EditorPanelLifecycle = require("./editor_panel_lifecycle")
 local BlockClipboard = require("./block_clipboard")
+local PendingPasteCells = require("./pending_paste_cells")
 local LogsPanel = require("./logs_panel")
 local SafeAction = require("./safe_action")
 local SafeObserve = require("./safe_observe")
@@ -360,11 +361,8 @@ local Page = ui.component(function()
 	local group_scope_stack = ui.use_state({})
 	local snapshot = ui.use_state({ notebook = {}, cells = {}, edges = {} })
 	local notebook_snapshot = ui.use_state({ notebook = {}, cells = {}, edges = {} })
-	-- Marimo may acknowledge create_cell before notebook.inspect includes the
-	-- new cell. Keep an optimistic projection during that short consistency gap.
-	local pending_pasted_cells = {}
-	local pending_paste_retries = 0
-	local pending_paste_retry_scheduled = false
+	-- Marimo may acknowledge create_cell before notebook.inspect includes it.
+	local pending_pastes = PendingPasteCells.new()
 	local groups = ui.use_state({})
 	local controls = ui.use_state({})
 	local metablocks = ui.use_state({})
@@ -795,17 +793,7 @@ local Page = ui.component(function()
 				metablock_labels[item.metablock_id] = item.dialect_id or "MetaBlock"
 			end
 			value = SnapshotNormalizer.normalize(value, active_notebook:peek(), session_id:peek(), url:peek(), graph_path)
-			local inspected_ids = {}
-			for _, cell in value.cells do inspected_ids[cell.id] = true end
-			local has_unconfirmed_paste = false
-			for cell_id, pending_cell in pending_pasted_cells do
-				if inspected_ids[cell_id] then
-					pending_pasted_cells[cell_id] = nil
-				else
-					table.insert(value.cells, pending_cell)
-					has_unconfirmed_paste = true
-				end
-			end
+			pending_pastes.merge(value.cells)
 			value.cells = MetaBlockProjection.annotate_parent_cells(value.cells, metablock_labels)
 			local edited_cell = Canvas.node(value.cells, code_cell_id:peek())
 		if panel_mode:peek() == "code" and code_component_target:peek() == nil and not code_dirty:peek() and not code_save_busy:peek() and edited_cell then
@@ -864,15 +852,13 @@ local Page = ui.component(function()
 				selected_many:set(next_selected)
 				if not active[selected:peek()] then selected:set(first_selected) end
 				notice:set("Showing " .. tostring(#value.cells) .. " marimo cells")
-				if has_unconfirmed_paste and not pending_paste_retry_scheduled and pending_paste_retries < 4 then
-					pending_paste_retries += 1
-					pending_paste_retry_scheduled = true
+				if pending_pastes.should_retry() then
 					local paste_generation = notebook_generation
 					ui.after(250, function()
-						pending_paste_retry_scheduled = false
-						if paste_generation == notebook_generation and next(pending_pasted_cells) ~= nil then refresh_graph() end
+						pending_pastes.retry_finished()
+						if paste_generation == notebook_generation and pending_pastes.has_pending() then refresh_graph() end
 					end)
-				elseif has_unconfirmed_paste and pending_paste_retries >= 4 then
+				elseif pending_pastes.exhausted() then
 					notice:set("Marimo has not confirmed the pasted block yet; it remains visible locally")
 				end
 				observe("Discover components", function()
@@ -1087,9 +1073,7 @@ local Page = ui.component(function()
 
 	local function switch_scope_reset()
 		if host then host.reset() end
-		pending_pasted_cells = {}
-		pending_paste_retries = 0
-		pending_paste_retry_scheduled = false
+		pending_pastes.clear()
 		local next_scope
 		if active_metablock:peek() ~= "" then
 			next_scope = "metablock:" .. active_metablock:peek() .. ":" .. active_metablock_scope:peek()
@@ -1744,9 +1728,7 @@ local Page = ui.component(function()
 		artifact_has_more:set(false)
 		artifacts:set({})
 		runs:set({})
-		pending_pasted_cells = {}
-		pending_paste_retries = 0
-		pending_paste_retry_scheduled = false
+		pending_pastes.clear()
 		panel_mode:set("")
 		code_cell_id:set("")
 		code_component_target:set(nil)
@@ -2318,6 +2300,7 @@ local Page = ui.component(function()
 			return Service.execute(zeron, path, "notebook.delete", { cell_id = id })
 		end, function()
 			clear_code_panel_if_deleted(id)
+			pending_pastes.remove(id)
 			table.insert(deleted, id)
 			delete_history_ids(ids, index + 1, deleted, callback)
 		end, function(err)
@@ -2341,6 +2324,9 @@ local Page = ui.component(function()
 			for index, record in records do
 				local id = value.cell_ids[index]
 				if type(id) ~= "string" or id == "" then callback({}, "marimo returned an invalid restored cell ID"); return end
+				pending_pastes.add(id, {
+					id = id, source = record.source, status = "idle", refs = {}, defs = {}, graphimo_pending = true,
+				})
 				table.insert(restored, { id = id, x = record.x or 80, y = record.y or 80 })
 			end
 			callback(restored)
@@ -2558,14 +2544,14 @@ local Page = ui.component(function()
 			for index, cell_id in new_ids do
 				local record = duplicated_records[index] or {}
 				ps[cell_id] = { x = (record.x or min_x) + 40, y = (record.y or min_y) + 40 }
-				pending_pasted_cells[cell_id] = {
+				pending_pastes.add(cell_id, {
 					id = cell_id,
 					source = record.source or (records[index] and records[index].source) or "",
 					status = "idle",
 					refs = {},
 					defs = {},
 					graphimo_pending = true,
-				}
+				})
 				table.insert(history_records, {
 					source = record.source,
 					x = ps[cell_id].x,
@@ -2573,7 +2559,7 @@ local Page = ui.component(function()
 				})
 			end
 			positions:set(ps)
-			pending_paste_retries = 0
+			pending_pastes.reset_retries()
 			push_history({
 				kind = "cells",
 				before_records = {},
