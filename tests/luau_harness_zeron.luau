@@ -43,6 +43,9 @@ local add_counter = 0
 local restore_counter = 0
 local service_requests = {}
 local restored_ids = {}
+local test_controls = { delay_duplicate_visibility = false, stale_inspections = 0 }
+local delayed_visible_cells = {}
+local delay_next_inspect = false
 local function service_result(request_text)
 	local request = json.decode(request_text)
 	table.insert(service_requests, request)
@@ -63,7 +66,18 @@ local function service_result(request_text)
 			{ id = "scope", status = "ok", result = { breadcrumbs = { { scope_id = "root", dialect_id = "python", kind = "project", name = "root" } } } },
 		} }
 	end
-	if string.find(request_text, '"action":"notebook.inspect"', 1, true) then return inspect_payload end
+	if string.find(request_text, '"action":"notebook.inspect"', 1, true) then
+		if delay_next_inspect then
+			delay_next_inspect = false
+			test_controls.stale_inspections += 1
+			local stale = table.clone(inspect_payload)
+			stale.cells = table.clone(inspect_payload.cells)
+			for _, cell in delayed_visible_cells do table.insert(inspect_payload.cells, cell) end
+			delayed_visible_cells = {}
+			return stale
+		end
+		return inspect_payload
+	end
 	if string.find(request_text, '"action":"component.list"', 1, true) then return components_payload end
 	if string.find(request_text, '"action":"component.function.read"', 1, true) then
 		return {
@@ -96,11 +110,18 @@ local function service_result(request_text)
 		for _, record in request.args.records or {} do
 			restore_counter += 1
 			local cell_id = "paste" .. tostring(restore_counter)
-		table.insert(cell_ids, cell_id)
+			table.insert(cell_ids, cell_id)
 			table.insert(restored_ids, cell_id)
-			table.insert(inspect_payload.cells, {
+			local cell = {
 				id = cell_id, source = record.source, status = "idle", refs = {}, defs = {},
-			})
+			}
+			if test_controls.delay_duplicate_visibility then
+				test_controls.delay_duplicate_visibility = false
+				delay_next_inspect = true
+				table.insert(delayed_visible_cells, cell)
+			else
+				table.insert(inspect_payload.cells, cell)
+			end
 		end
 		return { ok = true, cell_ids = cell_ids, records = request.args.records or {} }
 	end
@@ -150,7 +171,7 @@ local function fake_run(program, args, opts)
 end
 
 local opened_urls = {}
-local factory = setmetatable({ registry = { pages = {}, tools = {}, opened_route = nil, opened_urls = opened_urls, run_log = run_log, service_requests = service_requests, restored_ids = restored_ids, inspect_payload = inspect_payload } }, {
+local factory = setmetatable({ registry = { pages = {}, tools = {}, opened_route = nil, opened_urls = opened_urls, run_log = run_log, service_requests = service_requests, restored_ids = restored_ids, inspect_payload = inspect_payload, test_controls = test_controls } }, {
 	__call = function(self, _id)
 		return {
 			store = function(_key, def) return make_state(def) end,

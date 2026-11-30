@@ -360,6 +360,11 @@ local Page = ui.component(function()
 	local group_scope_stack = ui.use_state({})
 	local snapshot = ui.use_state({ notebook = {}, cells = {}, edges = {} })
 	local notebook_snapshot = ui.use_state({ notebook = {}, cells = {}, edges = {} })
+	-- Marimo may acknowledge create_cell before notebook.inspect includes the
+	-- new cell. Keep an optimistic projection during that short consistency gap.
+	local pending_pasted_cells = {}
+	local pending_paste_retries = 0
+	local pending_paste_retry_scheduled = false
 	local groups = ui.use_state({})
 	local controls = ui.use_state({})
 	local metablocks = ui.use_state({})
@@ -790,6 +795,17 @@ local Page = ui.component(function()
 				metablock_labels[item.metablock_id] = item.dialect_id or "MetaBlock"
 			end
 			value = SnapshotNormalizer.normalize(value, active_notebook:peek(), session_id:peek(), url:peek(), graph_path)
+			local inspected_ids = {}
+			for _, cell in value.cells do inspected_ids[cell.id] = true end
+			local has_unconfirmed_paste = false
+			for cell_id, pending_cell in pending_pasted_cells do
+				if inspected_ids[cell_id] then
+					pending_pasted_cells[cell_id] = nil
+				else
+					table.insert(value.cells, pending_cell)
+					has_unconfirmed_paste = true
+				end
+			end
 			value.cells = MetaBlockProjection.annotate_parent_cells(value.cells, metablock_labels)
 			local edited_cell = Canvas.node(value.cells, code_cell_id:peek())
 		if panel_mode:peek() == "code" and code_component_target:peek() == nil and not code_dirty:peek() and not code_save_busy:peek() and edited_cell then
@@ -848,6 +864,17 @@ local Page = ui.component(function()
 				selected_many:set(next_selected)
 				if not active[selected:peek()] then selected:set(first_selected) end
 				notice:set("Showing " .. tostring(#value.cells) .. " marimo cells")
+				if has_unconfirmed_paste and not pending_paste_retry_scheduled and pending_paste_retries < 4 then
+					pending_paste_retries += 1
+					pending_paste_retry_scheduled = true
+					local paste_generation = notebook_generation
+					ui.after(250, function()
+						pending_paste_retry_scheduled = false
+						if paste_generation == notebook_generation and next(pending_pasted_cells) ~= nil then refresh_graph() end
+					end)
+				elseif has_unconfirmed_paste and pending_paste_retries >= 4 then
+					notice:set("Marimo has not confirmed the pasted block yet; it remains visible locally")
+				end
 				observe("Discover components", function()
 					return Service.execute(zeron, project_path, "component.list", {})
 				end, function(component_result)
@@ -1060,6 +1087,9 @@ local Page = ui.component(function()
 
 	local function switch_scope_reset()
 		if host then host.reset() end
+		pending_pasted_cells = {}
+		pending_paste_retries = 0
+		pending_paste_retry_scheduled = false
 		local next_scope
 		if active_metablock:peek() ~= "" then
 			next_scope = "metablock:" .. active_metablock:peek() .. ":" .. active_metablock_scope:peek()
@@ -1714,6 +1744,9 @@ local Page = ui.component(function()
 		artifact_has_more:set(false)
 		artifacts:set({})
 		runs:set({})
+		pending_pasted_cells = {}
+		pending_paste_retries = 0
+		pending_paste_retry_scheduled = false
 		panel_mode:set("")
 		code_cell_id:set("")
 		code_component_target:set(nil)
@@ -2501,9 +2534,14 @@ local Page = ui.component(function()
 		copied_records:set(records)
 		local project_path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 		if project_path == "" then notice:set("Open a notebook first"); return end
+		local paste_generation = notebook_generation
 		observe("Paste blocks", function()
 			return Service.execute(zeron, project_path, "notebook.duplicate_cells", { records = records })
 		end, function(result)
+			if paste_generation ~= notebook_generation then
+				log("Paste completed after the active notebook changed; result left in its original notebook", "warn")
+				return
+			end
 			local new_ids = result.cell_ids or {}
 			local duplicated_records = result.records or {}
 			if #new_ids ~= #duplicated_records then
@@ -2520,6 +2558,14 @@ local Page = ui.component(function()
 			for index, cell_id in new_ids do
 				local record = duplicated_records[index] or {}
 				ps[cell_id] = { x = (record.x or min_x) + 40, y = (record.y or min_y) + 40 }
+				pending_pasted_cells[cell_id] = {
+					id = cell_id,
+					source = record.source or (records[index] and records[index].source) or "",
+					status = "idle",
+					refs = {},
+					defs = {},
+					graphimo_pending = true,
+				}
 				table.insert(history_records, {
 					source = record.source,
 					x = ps[cell_id].x,
@@ -2527,6 +2573,7 @@ local Page = ui.component(function()
 				})
 			end
 			positions:set(ps)
+			pending_paste_retries = 0
 			push_history({
 				kind = "cells",
 				before_records = {},

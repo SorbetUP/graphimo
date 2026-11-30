@@ -383,8 +383,13 @@ local restore_count_before = 0
 for _, request in registry.service_requests do
 		if request.action == "notebook.duplicate_cells" then restore_count_before += 1 end
 end
-if dispatch_canvas_key({ key = "v", ctrl = true }, "Ctrl+V") then
+	local stale_inspections_before = registry.test_controls.stale_inspections
+	registry.test_controls.delay_duplicate_visibility = true
+if dispatch_canvas_key({ key = "v", ctrl = true }, "Ctrl+V with stale inspect") then
 	drain_after(100)
+	if registry.test_controls.stale_inspections ~= stale_inspections_before + 1 then
+		fail("paste regression did not actually receive the delayed notebook.inspect response")
+	end
 	local restore_count_after, restore_request = 0, nil
 	for _, request in registry.service_requests do
 		if request.action == "notebook.duplicate_cells" then restore_count_after += 1; restore_request = request end
