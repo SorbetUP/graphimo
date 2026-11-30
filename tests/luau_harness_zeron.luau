@@ -171,10 +171,14 @@ local function fake_run(program, args, opts)
 end
 
 local opened_urls = {}
-local factory = setmetatable({ registry = { pages = {}, tools = {}, opened_route = nil, opened_urls = opened_urls, run_log = run_log, service_requests = service_requests, restored_ids = restored_ids, inspect_payload = inspect_payload, test_controls = test_controls } }, {
+local factory = setmetatable({ registry = { pages = {}, tools = {}, states = {}, opened_route = nil, opened_urls = opened_urls, run_log = run_log, service_requests = service_requests, restored_ids = restored_ids, inspect_payload = inspect_payload, test_controls = test_controls } }, {
 	__call = function(self, _id)
 		return {
-			store = function(_key, def) return make_state(def) end,
+			store = function(key, def)
+				local state = make_state(def)
+				self.registry.states[key] = state
+				return state
+			end,
 			tool = function(t) table.insert(self.registry.tools, t) end,
 			page = function(p) table.insert(self.registry.pages, p) end,
 			run = fake_run,

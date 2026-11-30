@@ -377,6 +377,49 @@ if c1 and point then
 	if not read_requested then fail("Open code did not request the selected @node source") end
 end
 
+-- A per-card Run action must target that card even when several cards are
+-- selected and another one is the primary selection.
+if c1 and c2 and canvas_pointer_surface then
+	local ui_settings = registry.states["ui-settings-v1"]
+	if ui_settings then
+		local next_settings = table.clone(ui_settings:peek() or {})
+		next_settings.quick_actions = "selection"
+		ui_settings:set(next_settings)
+	end
+	dispatch_canvas_key({ key = "2", shift = true }, "Shift+2 before card Run")
+	dispatch_canvas_key({ key = "a", cmd = true }, "Cmd+A before card Run")
+	local run_count = #registry.service_requests
+	dispatch_canvas_key({ key = "r" }, "R before card Run")
+	drain_after(100)
+	local primary_run
+	for index = run_count + 1, #registry.service_requests do
+		local request = registry.service_requests[index]
+		if request.action == "notebook.run" then primary_run = request end
+	end
+	tree = page.build({})
+	local quick_runs = {}
+	for _, button in collect_buttons(tree) do if button.label == "Run" then table.insert(quick_runs, button.fn) end end
+	if #quick_runs < 2 or not primary_run then
+		fail("multi-selection did not render per-card Run actions (count=" .. tostring(#quick_runs) .. ", primary=" .. tostring(primary_run and primary_run.args and primary_run.args.cell_id) .. ")")
+	else
+		local card_targeted_different_cell = false
+		for index = 2, #quick_runs do
+			run_count = #registry.service_requests
+			guard("run selected card action " .. tostring(index), quick_runs[index])
+			drain_after(100)
+			for request_index = run_count + 1, #registry.service_requests do
+				local request = registry.service_requests[request_index]
+				if request.action == "notebook.run" and request.args and request.args.cell_id ~= primary_run.args.cell_id then
+					card_targeted_different_cell = true
+				end
+			end
+		end
+		if not card_targeted_different_cell then
+			fail("every card Run action targeted the primary selection")
+		end
+	end
+end
+
 if not clicked_cell then fail("host click plus Cmd+C did not serialize a selected fixture block") end
 
 local restore_count_before = 0

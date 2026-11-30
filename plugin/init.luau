@@ -2136,7 +2136,7 @@ local Page = ui.component(function()
 						ui.show(function()
 							return selected_many:get()[id] == true and (ui_settings:get() or {}).quick_actions ~= "never" and zoom:get() >= 0.85
 						end, ui.row { items = "center", gap = "$space.1", shrink = 0, pointer_events = "auto",
-							IconButton { icon = "action-play", label = "Run", tone = "quiet", size = "sm", disabled = function() return active_metablock:get() ~= "" end, on_click = function() run_selected() end },
+							IconButton { icon = "action-play", label = "Run", tone = "quiet", size = "sm", disabled = function() return active_metablock:get() ~= "" end, on_click = function() run_selected(id) end },
 							IconButton { icon = "file-code", label = "Open code", tone = "quiet", size = "sm", disabled = function() return active_metablock:get() ~= "" end, on_click = function() active_code_editor_commands.open(id) end },
 							IconButton { icon = "trash-bin-minimalistic", label = "Delete", tone = "quiet", size = "sm", on_click = function() delete_selected(id) end },
 						}),
@@ -2850,12 +2850,12 @@ local Page = ui.component(function()
 		return MenuAt.show({ x = at.x, y = at.y, local_x = at.local_x, local_y = at.local_y }, canvas_menu(at))
 	end
 
-	run_selected = function()
+	run_selected = function(target_cell_id)
 		if active_metablock:peek() ~= "" then
 			notice:set("Select a notebook cell to run; MetaBlock execution materializes through the application API")
 			return
 		end
-		local cell = selected_cell()
+		local cell = if type(target_cell_id) == "string" and target_cell_id ~= "" then Canvas.node(snapshot:peek().cells or {}, target_cell_id) else selected_cell()
 		if not cell then notice:set("Select a cell first"); return end
 		notice:set("Sending run request to marimo…")
 		observe("Run cell " .. cell.id, function()
