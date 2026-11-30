@@ -53,11 +53,12 @@ def notebook_action_source(action: str, encoded_payload: str) -> str:
         common.extend(
             [
                 "    source = payload.get('source')",
-                "    if not isinstance(source, str) or (not source.strip() and source != ''): raise ValueError('cell source must be empty or non-whitespace text')",
-                "    if len(source.encode('utf-8')) > 1048576: raise ValueError('cell source exceeds 1 MiB')",
-                "    compile(source, '<graphimo-service-cell>', 'exec')",
-                "    cell_id = ctx.create_cell(source, hide_code=False)",
-                "    result = {'ok': True, 'cell_id': str(cell_id), 'source': source}",
+                "    if not isinstance(source, str) or not source.strip(): result = {'ok': False, 'error': {'code': 'empty_cell_source', 'message': 'Graphimo does not create empty marimo cells; use block.add for a new Python block'}}",
+                "    elif len(source.encode('utf-8')) > 1048576: result = {'ok': False, 'error': {'code': 'cell_source_too_large', 'message': 'cell source exceeds 1 MiB'}}",
+                "    else:",
+                "        compile(source, '<graphimo-service-cell>', 'exec')",
+                "        cell_id = ctx.create_cell(source, hide_code=False)",
+                "        result = {'ok': True, 'cell_id': str(cell_id), 'source': source}",
             ]
         )
     elif action == "restore_cells":
@@ -197,6 +198,77 @@ def notebook_action_source(action: str, encoded_payload: str) -> str:
                 "            ctx.edit_cell(cell.id, code=updated)",
                 "            migrated.append(str(cell.id))",
                 "    result = {'ok': True, 'changed_cells': changed, 'conflicts': conflicts, 'migrated_instances': migrated}",
+            ]
+        )
+    elif action == "rename_component_function":
+        common.extend(
+            [
+                "    import ast, hashlib, io, re, tokenize",
+                "    from graphimo.components import ComponentLibrary",
+                "    from graphimo.instance import build_instance_source, disable_instance_source, enable_instance_source, parse_instance_source, result_variable",
+                "    path = payload.get('path'); old_name = payload.get('old_callable'); new_name = payload.get('new_callable')",
+                "    marker = payload.get('library_marker'); library_source = payload.get('library_source')",
+                "    if not isinstance(path, str) or not isinstance(old_name, str) or not old_name.isidentifier() or not isinstance(new_name, str) or not new_name.isidentifier() or old_name == new_name: raise ValueError('invalid component rename request')",
+                "    if not isinstance(marker, str) or marker != '# Graphimo node library: ' + path + ':' + new_name or not isinstance(library_source, str) or not library_source.startswith(marker + chr(10)) or len(library_source.encode('utf-8')) > 1048576: raise ValueError('invalid component library replacement')",
+                "    compile(library_source, '<graphimo-library-rename>', 'exec')",
+                "    library = ComponentLibrary(payload['_graphimo_project_path'])",
+                "    validation = library.validate(path)",
+                "    validated_names = [item.get('name') for item in validation.get('nodes', []) if isinstance(item, dict)]",
+                "    if not validation.get('valid') or new_name not in validated_names: raise ValueError('renamed component source does not validate: ' + str(validation.get('diagnostics', [])))",
+                "    cell_list = list(ctx.cells)",
+                "    if len(cell_list) > 4096: raise ValueError('notebook exceeds the rename scan limit')",
+                "    if sum(len(cell.code.encode('utf-8')) for cell in cell_list) > 16777216: raise ValueError('notebook source exceeds the 16 MiB rename scan limit')",
+                "    old_marker = '# Graphimo node library: ' + path + ':' + old_name",
+                "    library_cells = [cell for cell in cell_list if any(line == old_marker for line in cell.code.splitlines())]",
+                "    if len(library_cells) != 1: raise ValueError('expected exactly one live library cell for the component callable')",
+                "    library_cell = library_cells[0]",
+                "    digest_line = next((line for line in library_cell.code.splitlines() if line.startswith('# Graphimo node source sha256: ')), None)",
+                "    old_digest = digest_line.removeprefix('# Graphimo node source sha256: ') if digest_line else None",
+                "    expected_old_library = library.canonical_library_source(path, old_name, old_digest) if old_digest and re.fullmatch(r'[0-9a-f]{64}', old_digest) else None",
+                "    if expected_old_library is None or library_cell.code != expected_old_library: raise ValueError('component library cell changed outside Graphimo; inspect and retry')",
+                "    def token_rename(source, names):",
+                "        if not any(name in source for name in names): return source",
+                "        lines = source.splitlines(keepends=True); offsets = [0]",
+                "        for line in lines: offsets.append(offsets[-1] + len(line))",
+                "        replacements = []",
+                "        for token in tokenize.generate_tokens(io.StringIO(source).readline):",
+                "            if token.type == tokenize.NAME and token.string in names:",
+                "                start = offsets[token.start[0] - 1] + token.start[1]; end = offsets[token.end[0] - 1] + token.end[1]",
+                "                replacements.append((start, end, names[token.string]))",
+                "        for start, end, value in reversed(replacements): source = source[:start] + value + source[end:]",
+                "        return source",
+                "    instance_cells = []; result_names = {}; blocked = []",
+                "    for cell in cell_list:",
+                "        source = cell.code; disabled = source.startswith('# graphimo:disabled-begin\\n')",
+                "        parse_source = enable_instance_source(source) if disabled else source",
+                "        component_line = next((line.removeprefix('# Graphimo component: ') for line in parse_source.splitlines() if line.startswith('# Graphimo component: ')), None)",
+                "        node_line = next((line.removeprefix('# Graphimo node: ') for line in parse_source.splitlines() if line.startswith('# Graphimo node: ')), None)",
+                "        if component_line != path or node_line != old_name: continue",
+                "        instance = parse_instance_source(parse_source)",
+                "        if instance is None or instance.component_path != path or instance.node_name != old_name:",
+                "            blocked.append(str(cell.id)); continue",
+                "        instance_cells.append((cell, instance, disabled))",
+                "    if blocked: raise ValueError('non-canonical component instance cells prevent safe rename: ' + ', '.join(blocked[:16]))",
+                "    if len(instance_cells) > 512: raise ValueError('component has too many live instances to rename safely')",
+                "    for _cell, instance, _disabled in instance_cells:",
+                "        result_names[instance.result_var] = result_variable(new_name, instance.instance_id)",
+                "    replacements = {}",
+                "    for cell, instance, disabled in instance_cells:",
+                "        bindings = {binding.input_name: token_rename(binding.expression, result_names) for binding in instance.bindings}",
+                "        updated, _spec = build_instance_source(new_name, bindings, instance_id=instance.instance_id, component_path=path)",
+                "        if disabled: updated = disable_instance_source(updated)",
+                "        replacements[str(cell.id)] = (cell, updated)",
+                "    for cell in cell_list:",
+                "        if cell is library_cell or str(cell.id) in replacements: continue",
+                "        updated = token_rename(cell.code, result_names)",
+                "        if updated != cell.code: replacements[str(cell.id)] = (cell, updated)",
+                "    replacements[str(library_cell.id)] = (library_cell, library_source)",
+                "    if len(replacements) > 1024: raise ValueError('component rename touches too many notebook cells')",
+                "    for cell, updated in replacements.values():",
+                "        if len(updated.encode('utf-8')) > 1048576: raise ValueError('renamed notebook cell exceeds 1 MiB')",
+                "        compile(updated, '<graphimo-component-rename>', 'exec')",
+                "    for cell, updated in replacements.values(): ctx.edit_cell(cell.id, code=updated)",
+                "    result = {'ok': True, 'component_path': path, 'previous_callable': old_name, 'callable': new_name, 'instance_ids': [instance.instance_id for _cell, instance, _disabled in instance_cells], 'changed_cell_ids': sorted(replacements)}",
             ]
         )
     elif action == "run":
@@ -543,7 +615,18 @@ def notebook_action_source(action: str, encoded_payload: str) -> str:
                 "    result = {'ok': True, 'cells': cells[:512], 'edges': edges[:4096], 'blocked_by': blocked, 'truncated': len(cells) > 512 or len(edges) > 4096, 'cells_truncated': len(cells) > 512, 'edges_truncated': len(edges) > 4096}",
             ]
         )
-    common.append(
-        "print('GRAPHIMO_KERNEL_RESULT:' + json.dumps(result if result.get('ok') is False else {'ok': True, 'result': result}, ensure_ascii=False, allow_nan=False, separators=(',', ':'))) "
-    )
-    return "\n".join(common)
+    # `_dry_run_compile()` runs from the async context manager's `__aexit__`,
+    # after the action body has returned. Catch that boundary too, so a graph
+    # validation error is returned as structured JSON instead of making the
+    # transport fall back to a truncated stdout/stderr traceback.
+    action_lines = common[3:]
+    wrapped = [
+        *common[:3],
+        "result = None",
+        "try:",
+        *["    " + line for line in action_lines],
+        "except Exception as exc:",
+        "    result = {'ok': False, 'error': {'code': 'marimo_action_failed', 'message': str(exc)[:4000], 'exception_type': type(exc).__name__}}",
+        "print('GRAPHIMO_KERNEL_RESULT:' + json.dumps(result if result.get('ok') is False else {'ok': True, 'result': result}, ensure_ascii=False, allow_nan=False, separators=(',', ':'))) ",
+    ]
+    return "\n".join(wrapped)

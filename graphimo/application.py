@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .components import ComponentLibrary
+from .block_creation import create_empty_block
 from .controls import control_catalog, create_control_source
 from .groups import GroupLibrary, create_group_from_selection
 from .metablocks import GraphimoHostAPI, MetaBlockAddonManager
@@ -72,10 +73,14 @@ class GraphimoApplication:
             "control.create": self._create_control,
             "control.add": self._add_control,
             "component.list": self._list_components,
+            "component.function.read": self._read_component_function,
+            "component.function.write": self._write_component_function,
+            "component.function.rename": self._rename_component_function,
             "component.write": self._write_component,
             "component.validate": self._validate_component,
             "component.instance_source": self._component_instance_source,
             "component.add": self._add_component,
+            "block.add": self._add_empty_block,
             "component.delete": self._delete_component,
             "component.refresh_instances": self._refresh_component_instances,
             "artifact.inspect": self._inspect_artifact,
@@ -264,6 +269,66 @@ class GraphimoApplication:
     def _list_components(self, _args: dict[str, Any]) -> Any:
         return self.components.list()
 
+    def _read_component_function(self, args: dict[str, Any]) -> Any:
+        return self.components.read_function(
+            self._required(args, "path"), self._required(args, "callable")
+        )
+
+    def _write_component_function(self, args: dict[str, Any]) -> Any:
+        return self.components.write_function(
+            self._required(args, "path"),
+            self._required(args, "callable"),
+            self._required(args, "source"),
+            expected_function_sha256=args.get("expected_function_sha256"),
+            expected_source_sha256=args.get("expected_source_sha256"),
+            source_mode=args.get("source_mode"),
+        )
+
+    def _rename_component_function(self, args: dict[str, Any]) -> Any:
+        path = self._required(args, "path")
+        callable_name = self._required(args, "callable")
+        original_source = self.components.read_source(path)
+        renamed = self.components.rename_function(
+            path,
+            callable_name,
+            self._required(args, "source"),
+            expected_source_sha256=self._required(args, "expected_source_sha256"),
+            source_mode=self._required(args, "source_mode"),
+        )
+        if not renamed.get("valid"):
+            return renamed
+        new_callable = str(renamed["callable"])
+        component_items = self.components.list().get("items", [])
+        digest = next(
+            (str(item["sha256"]) for item in component_items if item.get("path") == path),
+            None,
+        )
+        if digest is None:
+            self.components.write(path, original_source)
+            raise ValueError("renamed component disappeared before notebook migration")
+        library_cell = self.components.library_cell(path, new_callable, digest)
+        try:
+            migration = self._invoke_notebook(
+                "rename_component_function",
+                {
+                    "path": path,
+                    "old_callable": callable_name,
+                    "new_callable": new_callable,
+                    "library_marker": library_cell["marker"],
+                    "library_source": library_cell["source"],
+                },
+            )
+            if not isinstance(migration, dict) or migration.get("ok") is not True:
+                raise ValueError("marimo did not confirm the component rename")
+        except Exception as exc:
+            rollback = self.components.write(path, original_source)
+            if not rollback.get("valid"):
+                raise ValueError(
+                    f"component rename failed and source rollback was invalid: {rollback.get('diagnostics')}"
+                ) from exc
+            raise ValueError(f"component rename failed; source was restored: {exc}") from exc
+        return {**renamed, "migration": migration}
+
     def _write_component(self, args: dict[str, Any]) -> Any:
         return self.components.write(self._required(args, "path"), self._required(args, "source"))
 
@@ -338,6 +403,19 @@ class GraphimoApplication:
                     )
             raise ValueError(f"component.add failed; rollback: {rollback}") from exc
         return {**built, **inserted, "library_cell_id": library_cell_id}
+
+    def _add_empty_block(self, args: dict[str, Any]) -> Any:
+        """Create a component-backed block and its generated marimo instance."""
+        callable_name = args.get("callable")
+        component_path = args.get("component_path")
+        output_name = args.get("output_name")
+        return create_empty_block(
+            self.components,
+            self._invoke_notebook,
+            callable_name=callable_name,
+            component_path=component_path,
+            output_name=output_name,
+        )
 
     def _delete_component(self, args: dict[str, Any]) -> Any:
         return self.components.delete(self._required(args, "path"))

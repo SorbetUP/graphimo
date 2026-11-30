@@ -16,11 +16,22 @@ from graphimo.application import GraphimoApplication
 from graphimo.metablocks import GraphimoHostAPI, MetaBlockError
 
 from .events import EventJournal
-from .marimo_kernel import MarimoKernelPort
+from .marimo_kernel import MarimoKernelError, MarimoKernelPort
 from .protocol import execute_batch
 
 _OPERATION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _MAX_OPERATION_JOURNAL = 256
+_NOTEBOOK_KERNEL_ACTIONS = frozenset(
+    {
+        "notebook.edit_guarded",
+        "block.add",
+        "component.add",
+        "component.function.rename",
+        "component.refresh_instances",
+        "control.add",
+        "group.create_from_selection",
+    }
+)
 
 
 class OperationIdConflict(ValueError):
@@ -46,6 +57,7 @@ def _args_fingerprint(action: str, args: dict[str, Any]) -> str:
 _READ_ONLY_ACTIONS = {
     "notebook.inspect",
     "component.list",
+    "component.function.read",
     "component.validate",
     "component.instance_source",
     "control.catalog",
@@ -190,7 +202,24 @@ class ProjectSession:
                         f"action or arguments"
                     )
                 return {"replayed": True, "operation_id": operation_id, "result": recorded_result}
-        result = self.application.execute(action, args)
+        if action in _NOTEBOOK_KERNEL_ACTIONS:
+            self._ensure_kernel_for_notebook_action()
+        try:
+            result = self.application.execute(action, args)
+        except Exception as exc:
+            # Marimo can reject an edit while validating the complete reactive
+            # graph, after the request has crossed the service boundary. Keep
+            # that failure structured for the editor instead of letting a
+            # validation exception become an unparseable/HTTP-level failure.
+            if action != "notebook.edit_guarded":
+                raise
+            return {
+                "ok": False,
+                "error": {
+                    "code": getattr(exc, "code", "marimo_edit_failed"),
+                    "message": str(exc)[:4000],
+                },
+            }
         self._track_runtime_action(action, args, result)
         self.events.publish(
             {
@@ -206,6 +235,26 @@ class ProjectSession:
                 while len(self._operation_journal) > _MAX_OPERATION_JOURNAL:
                     self._operation_journal.popitem(last=False)
         return result
+
+    def _ensure_kernel_for_notebook_action(self) -> None:
+        """Validate or rediscover the marimo port before a notebook action."""
+        with self._state_lock:
+            self._ensure_open()
+            port = self._kernel_port
+        if isinstance(port, MarimoKernelPort) and port.is_live_for_project(self.path):
+            return
+        recovered = MarimoKernelPort.discover_for_project(self.path)
+        if recovered is None:
+            raise MarimoKernelError(
+                "marimo_session_unavailable",
+                "No active local marimo session matches this notebook. "
+                "Reopen the file with More → Open notebook, then save again.",
+            )
+        self.attach_kernel(
+            url=recovered.url,
+            token=recovered.token,
+            session_id=recovered.session_id,
+        )
 
     def attach_kernel(self, *, url: str, token: str, session_id: str) -> dict[str, Any]:
         port = MarimoKernelPort(

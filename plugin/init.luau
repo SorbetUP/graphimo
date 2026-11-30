@@ -6,6 +6,8 @@ local Canvas = require("./canvas")
 local CanvasContextMenu = require("./canvas_context_menu")
 local SnapshotNormalizer = require("./snapshot_normalizer")
 local CodeEditorSave = require("./code_editor_save")
+local BlockClipboard = require("./block_clipboard")
+local LogsPanel = require("./logs_panel")
 local ScopeLayout = require("./scope_layout")
 local PanelDrawers = require("./panel_drawers")
 local InteractionHost = require("./interaction_host")
@@ -392,11 +394,16 @@ local Page = ui.component(function()
 	-- uses the same drawer while a MetaBlock is active.
 	local panel_mode = ui.use_state("")
 	local code_cell_id = ui.use_state("")
+	-- Component-backed blocks edit their reusable @node definition, while the
+	-- selected marimo cell remains the generated invocation managed by Graphimo.
+	local code_component_target = ui.use_state(nil)
 	local code_buffer = ui.use_state("")
 	local code_saved = ui.use_state("")
 	local code_dirty = ui.use_state(false)
 	local code_conflict = ui.use_state(false)
 	local code_save_busy = ui.use_state(false)
+	local code_load_busy = ui.use_state(false)
+	local notebook_generation = 0
 	local library_open = ui.use_state((ui_settings:get() or {}).library_open == true)
 	local function apply_drawer_state(next_state)
 		library_open:set(next_state.library_open)
@@ -463,13 +470,47 @@ local Page = ui.component(function()
 		ui_settings:set(next)
 	end
 
-	local function open_code_panel()
+	local function open_code_panel(target_cell_id)
 		if active_metablock:peek() ~= "" then return end
-		local cell = Canvas.node(snapshot:peek().cells or {}, selected:peek())
+		local cell = Canvas.node(snapshot:peek().cells or {}, target_cell_id or selected:peek())
 		if not cell then notice:set("Select a cell first"); return end
 		code_cell_id:set(cell.id)
-		code_buffer:set(cell.source or "")
-		code_saved:set(cell.source or "")
+		local instance = cell.graphimo_instance
+		local component_id = if type(instance) == "table" then instance.component_id else nil
+		local callable = if type(instance) == "table" then instance.node else nil
+		if type(component_id) == "string" and component_id ~= "" and type(callable) == "string" and callable ~= "" then
+			local generation = notebook_generation
+			local target = { path = component_id, callable = callable, generation = generation }
+			code_component_target:set(target)
+			code_buffer:set("")
+			code_saved:set("")
+			code_load_busy:set(true)
+			notice:set("Loading @node source…")
+			local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
+			observe("Open block source", function()
+				return Service.execute(zeron, path, "component.function.read", { path = component_id, callable = callable })
+			end, function(value)
+				local current = code_component_target:peek()
+				if generation ~= notebook_generation or type(current) ~= "table" or current.path ~= component_id or current.callable ~= callable then return end
+				if type(value) ~= "table" or type(value.source) ~= "string" or type(value.function_sha256) ~= "string" then
+					code_load_busy:set(false)
+					notice:set("Graphimo returned an invalid block source")
+					return
+				end
+				code_component_target:set({ path = component_id, callable = callable, function_sha256 = value.function_sha256, source_sha256 = value.source_sha256, source_mode = value.source_mode, generation = generation })
+				code_buffer:set(value.source)
+				code_saved:set(value.source)
+				code_load_busy:set(false)
+				notice:set("Editing @node " .. callable .. " · generated instance stays managed by Graphimo")
+			end, function(err)
+				if generation == notebook_generation then code_load_busy:set(false); notice:set("Could not load block source: " .. tostring(err)) end
+			end)
+		else
+			code_component_target:set(nil)
+			code_load_busy:set(false)
+			code_buffer:set(cell.source or "")
+			code_saved:set(cell.source or "")
+		end
 		code_dirty:set(false)
 		code_conflict:set(false)
 		code_save_busy:set(false)
@@ -481,12 +522,19 @@ local Page = ui.component(function()
 	end
 
 	local camera_write_generation = 0
-	local function save_current_camera()
+	local function save_current_camera(done)
+		camera_write_generation += 1 -- cancel any pending debounce before flushing the current scope
 		local scope = camera_scope:peek()
-		if type(scope) ~= "table" or type(scope.path) ~= "string" or scope.path == "" then return end
+		if type(scope) ~= "table" or type(scope.path) ~= "string" or scope.path == "" then
+			if done then done(true) end
+			return
+		end
 		Layout.save_camera(zeron, scope.path, scope.scope_id, {
 			x = pan_x:peek(), y = pan_y:peek(), zoom = zoom:peek(),
-		}, function() end)
+		}, function(ok, err)
+			if not ok then log("Camera save failed: " .. tostring(err), "error") end
+			if done then done(ok, err) end
+		end)
 	end
 
 	ui.effect(function()
@@ -499,7 +547,9 @@ local Page = ui.component(function()
 			if mine ~= camera_write_generation or not camera_ready:peek() then return end
 			local current = camera_scope:peek()
 			if current ~= scope then return end
-			Layout.save_camera(zeron, scope.path, scope.scope_id, { x = x, y = y, zoom = scale }, function() end)
+			Layout.save_camera(zeron, scope.path, scope.scope_id, { x = x, y = y, zoom = scale }, function(ok, err)
+				if not ok then log("Camera save failed: " .. tostring(err), "error") end
+			end)
 		end)
 	end)
 
@@ -646,6 +696,7 @@ local Page = ui.component(function()
 	local read_only_actions = {
 		["notebook.inspect"] = true,
 		["component.list"] = true,
+		["component.function.read"] = true,
 		["component.validate"] = true,
 		["component.instance_source"] = true,
 		["component.refresh_instances"] = true,
@@ -668,26 +719,28 @@ local Page = ui.component(function()
 	-- Monotonic tokens: a stale async response (old notebook, old refresh) must
 	-- never overwrite newer state.
 	local refresh_generation = 0
-	local notebook_generation = 0
 	local function activate_camera_scope(path, scope_id, generation, done)
 		local previous = camera_scope:peek()
 		local changed = type(previous) ~= "table" or previous.path ~= path or previous.scope_id ~= scope_id
 		if not changed then done(nil, false); return end
-		if type(previous) == "table" then save_current_camera() end
-		camera_ready:set(false)
-		camera_scope:set({ path = path, scope_id = scope_id })
-		fitted_once:set(false)
-		Layout.load_camera(zeron, path, scope_id, function(camera)
-			if generation ~= refresh_generation then return end
-			if type(camera) == "table" then
-				pan_x:set(camera.x); pan_y:set(camera.y); zoom:set(camera.zoom)
-				fitted_once:set(true)
-			else
-				pan_x:set(24); pan_y:set(24); zoom:set(0.85)
-			end
-			camera_ready:set(true)
-			done(camera, true)
-		end)
+		local function load_scope_camera()
+			camera_ready:set(false)
+			camera_scope:set({ path = path, scope_id = scope_id })
+			fitted_once:set(false)
+			Layout.load_camera(zeron, path, scope_id, function(camera, err)
+				if generation ~= refresh_generation then return end
+				if err then log("Camera load failed: " .. tostring(err), "error") end
+				if type(camera) == "table" then
+					pan_x:set(camera.x); pan_y:set(camera.y); zoom:set(camera.zoom)
+					fitted_once:set(true)
+				else
+					pan_x:set(24); pan_y:set(24); zoom:set(0.85)
+				end
+				camera_ready:set(true)
+				done(camera, true)
+			end)
+		end
+		if type(previous) == "table" then save_current_camera(load_scope_camera) else load_scope_camera() end
 	end
 	local function schedule_refresh_from_events()
 		if refresh_scheduled:peek() or refresh_graph == nil then return end
@@ -746,7 +799,7 @@ local Page = ui.component(function()
 			value = SnapshotNormalizer.normalize(value, active_notebook:peek(), session_id:peek(), url:peek(), graph_path)
 			value.cells = MetaBlockProjection.annotate_parent_cells(value.cells, metablock_labels)
 			local edited_cell = Canvas.node(value.cells, code_cell_id:peek())
-		if panel_mode:peek() == "code" and not code_dirty:peek() and not code_save_busy:peek() and edited_cell then
+		if panel_mode:peek() == "code" and code_component_target:peek() == nil and not code_dirty:peek() and not code_save_busy:peek() and edited_cell then
 				local source = edited_cell.source or ""
 				code_buffer:set(source)
 				code_saved:set(source)
@@ -1654,8 +1707,11 @@ local Page = ui.component(function()
 		end)
 	end
 
-	start_notebook = function(path, nested, on_started, on_session_ready)
-		if type(camera_scope:peek()) == "table" then save_current_camera() end
+	start_notebook = function(path, nested, on_started, on_session_ready, camera_flushed)
+		if not camera_flushed and type(camera_scope:peek()) == "table" then
+			save_current_camera(function() start_notebook(path, nested, on_started, on_session_ready, true) end)
+			return
+		end
 		camera_scope:set(nil)
 		camera_ready:set(false)
 		notebook_generation += 1 -- invalidates any in-flight wait_for_notebook / refresh of the previous notebook
@@ -1667,6 +1723,13 @@ local Page = ui.component(function()
 		runs:set({})
 		panel_mode:set("")
 		code_cell_id:set("")
+		code_component_target:set(nil)
+		code_buffer:set("")
+		code_saved:set("")
+		code_dirty:set(false)
+		code_conflict:set(false)
+		code_save_busy:set(false)
+		code_load_busy:set(false)
 		local generation = notebook_generation -- captured BEFORE the request, not read when the answer arrives
 		-- The old notebook's cells must become non-interactive immediately:
 		-- no click may reach a cell of A while mutations already target B.
@@ -2058,8 +2121,8 @@ local Page = ui.component(function()
 							return selected_many:get()[id] == true and (ui_settings:get() or {}).quick_actions ~= "never" and zoom:get() >= 0.85
 						end, ui.row { items = "center", gap = "$space.1", shrink = 0, pointer_events = "auto",
 							IconButton { icon = "action-play", label = "Run", tone = "quiet", size = "sm", disabled = function() return active_metablock:get() ~= "" end, on_click = function() run_selected() end },
-							IconButton { icon = "file-code", label = "Open code", tone = "quiet", size = "sm", disabled = function() return active_metablock:get() ~= "" end, on_click = function() open_code_panel() end },
-							IconButton { icon = "trash-bin-minimalistic", label = "Delete", tone = "quiet", size = "sm", on_click = function() delete_selected() end },
+							IconButton { icon = "file-code", label = "Open code", tone = "quiet", size = "sm", disabled = function() return active_metablock:get() ~= "" end, on_click = function() open_code_panel(id) end },
+							IconButton { icon = "trash-bin-minimalistic", label = "Delete", tone = "quiet", size = "sm", on_click = function() delete_selected(id) end },
 						}),
 					},
 				},
@@ -2416,14 +2479,15 @@ local Page = ui.component(function()
 		local records = records_for_ids(ids)
 		if #records == 0 then notice:set("Nothing copyable selected"); return false end
 		copied_records:set(records)
-		local ok = pcall(ui.clipboard.write, ui.json.encode({ app = "graphimo", cells = records }))
+		local ok = BlockClipboard.write(ui, records)
 		notice:set(if ok then "Copied " .. #records .. " block(s) to the clipboard" else "Copied " .. #records .. " block(s) (system clipboard unavailable)")
 		return true
 	end
 
 	local function paste_cells()
-		local records = copied_records:peek()
+		local records = BlockClipboard.read(ui, copied_records:peek())
 		if not records or #records == 0 then notice:set("Clipboard is empty — select blocks and ⌘/Ctrl+C first"); return end
+		copied_records:set(records)
 		local project_path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 		if project_path == "" then notice:set("Open a notebook first"); return end
 		observe("Paste blocks", function()
@@ -2738,8 +2802,8 @@ local Page = ui.component(function()
 	end
 
 
-	delete_selected = function()
-		local ids = selected_ids()
+	delete_selected = function(target_cell_id)
+		local ids = if type(target_cell_id) == "string" and target_cell_id ~= "" then { target_cell_id } else selected_ids()
 		if #ids == 0 then notice:set("Select a cell first"); return end
 		if active_metablock:peek() ~= "" then
 			local cell = selected_cell()
@@ -2801,26 +2865,26 @@ local Page = ui.component(function()
 		if active_metablock:peek() ~= "" then notice:set("Add a Python block in the project scope"); return end
 		local function perform_add()
 			if generation ~= notebook_generation then return end
-			observe("Add empty Python block", function()
-				return Service.execute(zeron, path, "notebook.add_cell", { source = "" })
+			observe("Add Graphimo block", function()
+				return Service.execute(zeron, path, "block.add", {})
 			end, function(value)
 				if generation ~= notebook_generation then return end
 				if type(value) ~= "table" or type(value.cell_id) ~= "string" then
-					notice:set("The notebook did not return the new block ID")
+					notice:set("Graphimo did not return the new block ID")
 					return
 				end
 				local at = point or default_cell_position(#cells_now() + 1)
 				local next_positions = clone_positions(positions:peek())
 				next_positions[value.cell_id] = { x = at.x or 0, y = at.y or 0 }
 				positions:set(next_positions)
-				push_history({ kind = "cells", before_records = {}, after_records = { { source = "", x = at.x or 0, y = at.y or 0 } }, current_ids = { value.cell_id } })
+				push_history({ kind = "cells", before_records = {}, after_records = { { source = value.source or "", x = at.x or 0, y = at.y or 0 } }, current_ids = { value.cell_id, value.library_cell_id } })
 				selected:set(value.cell_id)
 				selected_many:set({ [value.cell_id] = true })
 				save_positions()
-				notice:set("Empty Python block added · Add mode remains active")
+				notice:set("Graphimo block added · Edit its @node function in Open Code")
 				refresh_graph()
 			end, function(err)
-				if generation == notebook_generation then notice:set("Could not add empty block: " .. tostring(err)) end
+				if generation == notebook_generation then notice:set("Could not add Graphimo block: " .. tostring(err)) end
 			end)
 		end
 		if kernel_ready then
@@ -3646,51 +3710,70 @@ local Page = ui.component(function()
 		}
 	end
 
-	local function logs_panel()
-		return ui.column { w_full = true, grow = 1, min_h = 0, overflow = "auto", gap = "$space.2",
-			ui.row { w_full = true, items = "center", gap = "$space.1",
-				Text { function() return tostring(#problem_entries:get()) .. " problems · " .. tostring(#log_entries:get()) .. " events" end, style = "caption", tone = "secondary", grow = 1 },
-				Button { "Read marimo log", tone = "ghost", size = "sm", on_click = refresh_marimo_log },
-				Button { "Read events", tone = "ghost", size = "sm", on_click = read_service_events },
-				Button { "Export", tone = "ghost", size = "sm", on_click = export_logs },
-			},
-			Button {
-				function() return if show_technical:get() then "Hide technical cells" else "Show technical cells" end,
-				tone = "secondary", size = "sm", w_full = true,
-				on_click = function()
-					show_technical:set(not show_technical:peek())
-					if session_id:peek() ~= "" then refresh_graph() end
-				end,
-			},
-			ui.div { w_full = true, p = "$space.2", rounded = "$radius.md", bg = "$zeron.secondary.bg",
-				Text { function()
-					local recent = log_entries:get()
-					local problems = problem_entries:get()
-					local first = math.max(1, #recent - 30)
-					local view = {}
-					for index = first, #recent do table.insert(view, recent[index]) end
-					if #problems > 0 then table.insert(view, "--- Saved problems ---") end
-					for index = math.max(1, #problems - 20), #problems do table.insert(view, problems[index]) end
-					if problem_log_text:get() ~= "" then table.insert(view, "--- Persistent problem log file ---"); table.insert(view, problem_log_text:get()) end
-					if server_log_text:get() ~= "" then table.insert(view, "--- Marimo process log ---"); table.insert(view, server_log_text:get()) end
-					return if #view == 0 then "No log events yet" else table.concat(view, "\n")
-				end, style = "caption", tone = "secondary", wrap = true, selectable = true },
-			},
-		}
-	end
 
-
-
-	local function code_panel()
+	active_code_editor_commands.panel = function()
 		local editor_commands = {}
 		local function save_code(source)
 			local cell_id = code_cell_id:peek()
 			local cell = Canvas.node(snapshot:peek().cells or {}, cell_id)
 			if not cell then notice:set("Cannot save: this cell is no longer in the notebook"); return end
-			if code_save_busy:peek() then return end
+			if code_save_busy:peek() or code_load_busy:peek() then return end
 			local before = code_saved:peek()
 			if source == before then code_dirty:set(false); return end
 			local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
+			local target = code_component_target:peek()
+			if type(target) == "table" then
+				if target.generation ~= notebook_generation then notice:set("The notebook changed; reopen this block before saving"); return end
+				if type(target.function_sha256) ~= "string" or type(target.source_sha256) ~= "string" or type(target.source_mode) ~= "string" then notice:set("Block source has not finished loading"); return end
+				local edited_callable = string.match(source, "@node%s*\n%s*def%s+([%a_][%w_]*)%s*%(")
+				if not edited_callable then notice:set("Block source must contain one bare @node def function(...)"); return end
+				local rename = edited_callable ~= target.callable
+				local action = if rename then "component.function.rename" else "component.function.write"
+				code_save_busy:set(true)
+				observe(if rename then "Rename @node " .. tostring(target.callable) else "Save @node " .. tostring(target.callable), function()
+					return Service.execute(zeron, path, action, {
+						path = target.path,
+						callable = target.callable,
+						source = source,
+						expected_function_sha256 = target.function_sha256,
+						expected_source_sha256 = target.source_sha256,
+						source_mode = target.source_mode,
+					})
+				end, function(value)
+					if target.generation ~= notebook_generation then return end
+					code_save_busy:set(false)
+					if type(value) ~= "table" or value.valid ~= true or type(value.function_sha256) ~= "string" then
+						local diagnostic = type(value) == "table" and value.diagnostics and value.diagnostics[1] or nil
+					local detail = type(diagnostic) == "table" and diagnostic.message or "the source does not satisfy the single @node contract"
+					code_saved:set(before)
+					code_dirty:set(code_buffer:peek() ~= before)
+						code_conflict:set(false)
+					notice:set("Could not save block source: " .. tostring(detail))
+					return
+					end
+					local updated_target = table.clone(target)
+					updated_target.function_sha256 = value.function_sha256
+					updated_target.source_sha256 = value.source_sha256
+					updated_target.source_mode = value.source_mode or target.source_mode
+					updated_target.callable = value.callable or target.callable
+					code_component_target:set(updated_target)
+					local canonical_source = value.source or source
+					code_saved:set(canonical_source)
+					if canonical_source ~= source then code_buffer:set(canonical_source) end
+					code_dirty:set(code_buffer:peek() ~= canonical_source)
+					code_conflict:set(false)
+					notice:set(if rename then "Block function renamed; refreshing its ports" else "Block source saved; refreshing its ports")
+					refresh_graph()
+				end, function(err)
+					if target.generation ~= notebook_generation then return end
+					code_save_busy:set(false)
+					code_saved:set(before)
+					code_dirty:set(code_buffer:peek() ~= before)
+					if string.find(string.lower(tostring(err)), "source changed", 1, true) then code_conflict:set(true) end
+					notice:set("Could not save block source: " .. tostring(err))
+				end)
+				return
+			end
 			code_save_busy:set(true)
 			CodeEditorSave.persist(Service, zeron, path, cell_id, before, source, observe, {
 				on_success = function()
@@ -3733,21 +3816,34 @@ local Page = ui.component(function()
 					local save = editor_commands.save
 					if save then save() else save_code(code_buffer:peek()) end
 				end },
-				Button { "Reload latest", tone = "secondary", size = "sm", disabled = function() return not code_conflict:get() end, on_click = function()
+				Button { "Reload latest", tone = "secondary", size = "sm", disabled = function() return not code_conflict:get() or code_load_busy:get() end, on_click = function()
+					local target = code_component_target:peek()
+					if type(target) == "table" then
+						local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
+						local generation = notebook_generation
+						code_load_busy:set(true)
+						observe("Reload block source", function()
+							return Service.execute(zeron, path, "component.function.read", { path = target.path, callable = target.callable })
+						end, function(value)
+							if generation ~= notebook_generation or type(value) ~= "table" then return end
+							code_component_target:set({ path = target.path, callable = target.callable, function_sha256 = value.function_sha256, source_sha256 = value.source_sha256, source_mode = value.source_mode, generation = generation })
+							code_buffer:set(value.source or ""); code_saved:set(value.source or "")
+							code_dirty:set(false); code_conflict:set(false); code_load_busy:set(false); code_save_busy:set(false)
+						end, function(err)
+							code_load_busy:set(false); notice:set("Could not reload block source: " .. tostring(err))
+						end)
+						return
+					end
 					local source = CodeEditorSave.latest_source(snapshot:peek(), code_cell_id:peek())
 					if source == nil then notice:set("This cell is no longer in the current notebook snapshot"); return end
-					code_buffer:set(source)
-					code_saved:set(source)
-					code_dirty:set(false)
-					code_conflict:set(false)
-					code_save_busy:set(false)
+					code_buffer:set(source); code_saved:set(source); code_dirty:set(false); code_conflict:set(false); code_save_busy:set(false)
 				end },
 				IconButton { icon = "close-thin", label = "Close code panel", tone = "quiet", size = "sm", on_click = close_right_panel },
 			},
 			CodeEditor {
 				value = code_buffer,
 				language = "python",
-				readonly = false,
+				readonly = function() return code_load_busy:get() end,
 				line_numbers = true,
 				wrap = true,
 				status = true,
@@ -3918,8 +4014,19 @@ local Page = ui.component(function()
 							IconButton { icon = "close-thin", label = "Close panel", tone = "quiet", size = "sm", on_click = close_right_panel },
 						},
 						ui.show(function() return active_metablock:get() ~= "" end, metablock_editor()),
-						ui.show(function() return active_metablock:get() == "" and panel_mode:get() == "code" end, code_panel()),
-						ui.show(function() return active_metablock:get() == "" and panel_mode:get() == "logs" end, logs_panel()),
+						ui.show(function() return active_metablock:get() == "" and panel_mode:get() == "code" end, active_code_editor_commands.panel()),
+						ui.show(function() return active_metablock:get() == "" and panel_mode:get() == "logs" end, LogsPanel.build(ui, Text, Button, {
+							problem_entries = problem_entries,
+							log_entries = log_entries,
+							show_technical = show_technical,
+							session_id = session_id,
+							problem_log_text = problem_log_text,
+							server_log_text = server_log_text,
+							refresh_marimo_log = refresh_marimo_log,
+							read_service_events = read_service_events,
+							export_logs = export_logs,
+							refresh_graph = refresh_graph,
+						})),
 					},
 				})
 			),

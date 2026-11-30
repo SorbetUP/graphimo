@@ -21,6 +21,7 @@ from urllib.request import urlopen
 import pytest
 
 from graphimo.client import GraphimoClient, GraphimoServiceError
+from graphimo.instance import result_variable
 from graphimo.service.server import GraphimoService
 
 pytestmark = pytest.mark.skipif(
@@ -43,6 +44,14 @@ SPLIT_SOURCE = (
     "@node\n"
     "def split(value: int) -> tuple[int, int, int]:\n"
     "    return value, value + 1, value * 2\n"
+)
+
+RENAME_SOURCE = (
+    "from graphimo import node\n\n@node\ndef function(value: int) -> int:\n    return value * 2\n"
+)
+
+CONSUMER_SOURCE = (
+    "from graphimo import node\n\n@node\ndef consume(value: int) -> int:\n    return value + 1\n"
 )
 
 
@@ -176,6 +185,28 @@ def live_kernel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_live_kernel_projects_formal_ports_collisions_and_refresh(live_kernel) -> None:
     project = live_kernel
 
+    # The Graphimo Add action creates a reusable @node definition and a
+    # separate canonical marimo invocation. It must never submit an empty
+    # scratch cell to marimo.
+    empty_block = project.execute("block.add", {})
+    assert empty_block["kind"] == "block"
+    assert "@node" not in empty_block["source"]
+    assert "# Graphimo instance:" in empty_block["source"]
+    definition = project.execute(
+        "component.function.read",
+        {"path": empty_block["component_id"], "callable": empty_block["callable"]},
+    )
+    assert definition["source"].count("@node") == 1
+    assert f"def {empty_block['callable']}():" in definition["source"]
+    empty_snapshot = project.inspect_notebook()
+    empty_cell = next(
+        cell for cell in empty_snapshot["cells"] if cell["id"] == empty_block["cell_id"]
+    )
+    assert empty_cell["graphimo_instance"]["inputs"] == []
+    assert empty_cell["graphimo_instance"]["outputs"] == []
+    with pytest.raises(GraphimoServiceError, match="does not create empty marimo cells"):
+        project.execute("notebook.add_cell", {"source": ""})
+
     data_cell = project.execute("notebook.add_cell", {"source": "data = 21"})
     assert project.run(data_cell["cell_id"])["status"] == "queued"
     data_output, _ = _wait_for_output(project, data_cell["cell_id"], "data")
@@ -302,6 +333,45 @@ def test_live_kernel_projects_formal_ports_collisions_and_refresh(live_kernel) -
     sink_output, snapshot = _wait_for_output(project, sink["cell_id"], sink["result_var"])
     # New implementation: value * (scale + 10) with value=42, scale=21 -> 1302
     assert sink_output["preview"] == "1302"
+
+    # Function-level editing exposes one @node in a multi-node module. It
+    # writes only that definition, then explicitly refreshes the library;
+    # the generated marimo instance call remains byte-for-byte stable while
+    # the output port projection updates from the changed return expression.
+    table_instance_before = next(
+        cell for cell in project.inspect_notebook()["cells"] if cell["id"] == from_tables["cell_id"]
+    )
+    function = project.execute(
+        "component.function.read", {"path": "tables.py", "callable": "normalize"}
+    )
+    assert function["source"].count("@node") == 1
+    assert "def normalize" in function["source"]
+    assert "def marie" not in function["source"]
+    edited_function = (
+        "@node\n"
+        "def normalize(value: int, scale: int = 2) -> int:\n"
+        "    scaled = value * scale\n"
+        "    return scaled\n"
+    )
+    function_write = project.execute(
+        "component.function.write",
+        {
+            "path": "tables.py",
+            "callable": "normalize",
+            "source": edited_function,
+            "expected_function_sha256": function["function_sha256"],
+        },
+    )
+    assert function_write["valid"] is True
+    refresh_functions = project.execute("component.refresh_instances", {})
+    assert refresh_functions["ok"] is True
+    assert project.run(from_tables["cell_id"])["status"] == "queued"
+    _wait_for_output(project, from_tables["cell_id"], from_tables["result_var"])
+    table_instance_after = next(
+        cell for cell in project.inspect_notebook()["cells"] if cell["id"] == from_tables["cell_id"]
+    )
+    assert table_instance_after["source"] == table_instance_before["source"]
+    assert table_instance_after["graphimo_instance"]["outputs"][0]["name"] == "scaled"
 
     # The whole notebook stays healthy: no marimo multiple-definition or
     # execution errors anywhere after all of the above.
@@ -522,3 +592,88 @@ def test_live_kernel_edge_projection_mutation_guards_and_migration(live_kernel) 
     with pytest.raises(GraphimoServiceError, match="no longer exists") as unavailable:
         project.run(doomed["cell_id"])
     assert getattr(unavailable.value, "code", None) == "component_unavailable"
+
+
+def test_live_edit_guarded_returns_structured_error_when_marimo_rejects_duplicate_definitions(
+    live_kernel,
+) -> None:
+    project = live_kernel
+    first = project.execute(
+        "notebook.add_cell",
+        {"source": "from graphimo import node\n\n@node\ndef collision() -> int:\n    return 1\n"},
+    )
+    second = project.execute("notebook.add_cell", {"source": "placeholder = 1\n"})
+    before = project.inspect_notebook()
+    second_before = next(cell for cell in before["cells"] if cell["id"] == second["cell_id"])
+    assert first["cell_id"] != second["cell_id"]
+
+    rejected = project.execute(
+        "notebook.edit_guarded",
+        {
+            "cell_id": second["cell_id"],
+            "expected_source": "placeholder = 1\n",
+            "source": "from graphimo import node\n\n@node\ndef collision() -> int:\n    return 2\n",
+        },
+    )
+    assert rejected["ok"] is False
+    assert rejected["error"]["code"] == "marimo_action_failed"
+    assert "defined" in rejected["error"]["message"].lower()
+    after = project.inspect_notebook()
+    second_after = next(cell for cell in after["cells"] if cell["id"] == second["cell_id"])
+    assert second_after["source"] == second_before["source"]
+
+
+def test_live_component_callable_rename_preserves_instances_and_downstream_references(live_kernel):
+    project = live_kernel
+    seed = project.execute("notebook.add_cell", {"source": "seed = 10"})
+    assert project.run(seed["cell_id"])["status"] == "queued"
+    _wait_for_output(project, seed["cell_id"], "seed")
+    assert project.execute("component.write", {"path": "model.py", "source": RENAME_SOURCE})[
+        "valid"
+    ]
+    assert project.execute("component.write", {"path": "consumer.py", "source": CONSUMER_SOURCE})[
+        "valid"
+    ]
+    source = project.add_component(
+        "model.py", "function", output_name="model_output", bindings={"value": {"variable": "seed"}}
+    )
+    sink = project.add_component(
+        "consumer.py",
+        "consume",
+        output_name="consumer_output",
+        bindings={"value": {"literal": 0}},
+    )
+    project.connect(source["cell_id"], source["result_var"], sink["cell_id"], "value")
+
+    opened = project.execute(
+        "component.function.read", {"path": "model.py", "callable": "function"}
+    )
+    assert opened["source_mode"] == "module"
+    edited = opened["source"].replace("def function(", "def load_lfw(")
+    renamed = project.execute(
+        "component.function.rename",
+        {
+            "path": "model.py",
+            "callable": "function",
+            "source": edited,
+            "source_mode": opened["source_mode"],
+            "expected_source_sha256": opened["source_sha256"],
+        },
+    )
+    assert renamed["valid"] is True
+    assert renamed["callable"] == "load_lfw"
+    assert source["cell_id"] in renamed["migration"]["changed_cell_ids"]
+    assert sink["cell_id"] in renamed["migration"]["changed_cell_ids"]
+
+    snapshot = project.inspect_notebook()
+    cells = {cell["id"]: cell for cell in snapshot["cells"]}
+    assert cells[source["cell_id"]]["source"].startswith("# Graphimo node: load_lfw\n")
+    assert (
+        "# Graphimo node library: model.py:load_lfw" in cells[source["library_cell_id"]]["source"]
+    )
+    new_result = result_variable("load_lfw", source["instance_id"])
+    assert f"value={new_result}" in cells[sink["cell_id"]]["source"]
+    assert source["instance_id"] == renamed["migration"]["instance_ids"][0]
+    assert project.run(sink["cell_id"])["status"] == "queued"
+    sink_output, _ = _wait_for_output(project, sink["cell_id"], sink["result_var"])
+    assert sink_output["preview"] == "21"

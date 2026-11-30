@@ -93,6 +93,194 @@ class ComponentLibrary:
             raise FileNotFoundError(f"component '{path}' does not exist")
         return self._validate_file(target, path)
 
+    def read_function(self, path: str, callable_name: str) -> dict[str, Any]:
+        """Read the editing surface for one node function.
+
+        Single-node modules are exposed whole so imports and module helpers can
+        be edited naturally. Multi-node modules expose only the selected
+        decorated function, avoiding accidental edits to sibling blocks.
+        """
+        target = self._target(path)
+        if not target.is_file():
+            raise FileNotFoundError(f"component '{path}' does not exist")
+        source = target.read_text(encoding="utf-8")
+        function, function_source = _component_function_source(source, callable_name, path)
+        node_functions = _component_node_functions(source, path)
+        source_mode = "module" if len(node_functions) == 1 else "function"
+        displayed_source = source if source_mode == "module" else function_source
+        displayed_digest = hashlib.sha256(displayed_source.encode("utf-8")).hexdigest()
+        return {
+            "path": path,
+            "callable": callable_name,
+            "source": displayed_source,
+            "source_mode": source_mode,
+            "source_sha256": displayed_digest,
+            "function_sha256": hashlib.sha256(function_source.encode("utf-8")).hexdigest(),
+            "component_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+            "contract": _static_node_contract(source, function),
+        }
+
+    def read_source(self, path: str) -> str:
+        """Read the complete module source for transactional rollback."""
+        target = self._target(path)
+        if not target.is_file():
+            raise FileNotFoundError(f"component '{path}' does not exist")
+        return target.read_text(encoding="utf-8")
+
+    def write_function(
+        self,
+        path: str,
+        callable_name: str,
+        function_source: str,
+        *,
+        expected_function_sha256: str | None = None,
+        expected_source_sha256: str | None = None,
+        source_mode: str | None = None,
+    ) -> dict[str, Any]:
+        """Replace only one ``@node`` function and preserve the rest of its module."""
+        target = self._target(path)
+        if not target.is_file():
+            raise FileNotFoundError(f"component '{path}' does not exist")
+        if not isinstance(function_source, str):
+            raise ComponentError("component function source must be text")
+        if len(function_source.encode("utf-8")) > MAX_COMPONENT_SOURCE_BYTES:
+            raise ComponentError(
+                f"component function source exceeds the {MAX_COMPONENT_SOURCE_BYTES}-byte limit"
+            )
+        original = target.read_text(encoding="utf-8")
+        old_function, old_source = _component_function_source(original, callable_name, path)
+        current_mode = (
+            "module" if len(_component_node_functions(original, path)) == 1 else "function"
+        )
+        legacy_function_edit = (
+            source_mode is None
+            and expected_source_sha256 is None
+            and isinstance(expected_function_sha256, str)
+            and hashlib.sha256(old_source.encode("utf-8")).hexdigest() == expected_function_sha256
+        )
+        requested_mode = "function" if legacy_function_edit else (source_mode or current_mode)
+        if requested_mode != current_mode:
+            if not legacy_function_edit:
+                raise ComponentError("component source mode changed since it was opened")
+        write_mode = "function" if legacy_function_edit else current_mode
+        current_display = (
+            old_source
+            if legacy_function_edit
+            else (original if current_mode == "module" else old_source)
+        )
+        expected_digest = expected_source_sha256 or expected_function_sha256
+        if (
+            not isinstance(expected_digest, str)
+            or re.fullmatch(r"[0-9a-f]{64}", expected_digest) is None
+            or hashlib.sha256(current_display.encode("utf-8")).hexdigest() != expected_digest
+        ):
+            raise ComponentError("component source changed since it was opened")
+
+        if write_mode == "module":
+            _parse_module_replacement(
+                function_source, callable_name=callable_name, component_path=path
+            )
+            updated_source = function_source
+        else:
+            _parse_replacement_function(
+                function_source,
+                callable_name=callable_name,
+                original_source=original,
+                component_path=path,
+            )
+            lines = original.splitlines(keepends=True)
+            start_line = min(
+                [decorator.lineno for decorator in old_function.decorator_list]
+                or [old_function.lineno]
+            )
+            end_line = old_function.end_lineno
+            if end_line is None:
+                raise ComponentError("component function source has no complete AST location")
+            replacement_text = function_source.strip("\r\n") + "\n"
+            updated_source = "".join(
+                [*lines[: start_line - 1], replacement_text, *lines[end_line:]]
+            )
+
+        result = self.write(path, updated_source)
+        if not result.get("valid"):
+            return {**result, "callable": callable_name}
+        written = self.read_function(path, callable_name)
+        return {
+            **result,
+            "callable": callable_name,
+            "source_mode": written["source_mode"],
+            "source_sha256": written["source_sha256"],
+            "function_sha256": written["function_sha256"],
+            "contract": written["contract"],
+        }
+
+    def rename_function(
+        self,
+        path: str,
+        callable_name: str,
+        edited_source: str,
+        *,
+        expected_source_sha256: str,
+        source_mode: str,
+    ) -> dict[str, Any]:
+        """Validate and persist an edited source that renames its target node."""
+        target = self._target(path)
+        if not target.is_file():
+            raise FileNotFoundError(f"component '{path}' does not exist")
+        original = target.read_text(encoding="utf-8")
+        old_function, old_function_source = _component_function_source(
+            original, callable_name, path
+        )
+        actual_mode = (
+            "module" if len(_component_node_functions(original, path)) == 1 else "function"
+        )
+        if source_mode != actual_mode:
+            raise ComponentError("component source mode changed since it was opened")
+        displayed = original if actual_mode == "module" else old_function_source
+        if hashlib.sha256(displayed.encode("utf-8")).hexdigest() != expected_source_sha256:
+            raise ComponentError("component source changed since it was opened")
+
+        if actual_mode == "module":
+            new_function = _parse_module_replacement(
+                edited_source, callable_name=None, component_path=path
+            )
+            updated_source = edited_source
+        else:
+            new_function = _parse_replacement_function(
+                edited_source,
+                callable_name=None,
+                original_source=original,
+                component_path=path,
+            )
+            lines = original.splitlines(keepends=True)
+            start_line = min(
+                [decorator.lineno for decorator in old_function.decorator_list]
+                or [old_function.lineno]
+            )
+            end_line = old_function.end_lineno
+            if end_line is None:
+                raise ComponentError("component function source has no complete source span")
+            updated_source = "".join(
+                [*lines[: start_line - 1], edited_source.strip("\r\n") + "\n", *lines[end_line:]]
+            )
+        new_callable = new_function.name
+        if new_callable == callable_name:
+            raise ComponentError("edited function keeps the existing callable name")
+        result = self.write(path, updated_source)
+        if not result.get("valid"):
+            return {**result, "callable": new_callable, "previous_callable": callable_name}
+        written = self.read_function(path, new_callable)
+        return {
+            **result,
+            "callable": new_callable,
+            "previous_callable": callable_name,
+            "source_mode": written["source_mode"],
+            "source": written["source"],
+            "source_sha256": written["source_sha256"],
+            "function_sha256": written["function_sha256"],
+            "contract": written["contract"],
+        }
+
     def instance_source(
         self,
         path: str,
@@ -278,6 +466,11 @@ class ComponentLibrary:
         if digest is None:
             digest = _component_digest(self._target(path), Path(path))
         return self._library_source(path, callable_name, digest)[1]
+
+    def library_cell(self, path: str, callable_name: str, digest: str) -> dict[str, str]:
+        """Build the marker and source for the component's marimo library cell."""
+        marker, source = self._library_source(path, callable_name, digest)
+        return {"marker": marker, "source": source}
 
     def static_node_contract(self, path: str, callable_name: str) -> dict[str, Any] | None:
         """Read one node's static contract from disk without importing it."""
@@ -596,6 +789,101 @@ def _contains_yield(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     for statement in function.body:
         finder.visit(statement)
     return finder.found
+
+
+def _component_function_source(
+    source: str, callable_name: str, component_path: str
+) -> tuple[ast.FunctionDef, str]:
+    if (
+        not isinstance(callable_name, str)
+        or not callable_name.isidentifier()
+        or keyword.iskeyword(callable_name)
+    ):
+        raise ComponentError("callable must be a Python identifier")
+    try:
+        tree = ast.parse(source, filename=component_path)
+    except SyntaxError as exc:
+        raise ComponentError(f"component source is not valid Python: {exc}") from exc
+    aliases, modules = _node_import_aliases(tree)
+    matches = [
+        item
+        for item in tree.body
+        if isinstance(item, ast.FunctionDef)
+        and item.name == callable_name
+        and len(item.decorator_list) == 1
+        and _is_node_decorator(item.decorator_list[0], aliases, modules)
+    ]
+    if len(matches) != 1:
+        raise ComponentError(
+            f"component '{component_path}' must contain exactly one top-level @node function named '{callable_name}'"
+        )
+    function = matches[0]
+    start_line = min(
+        [decorator.lineno for decorator in function.decorator_list] or [function.lineno]
+    )
+    end_line = function.end_lineno
+    if end_line is None:
+        raise ComponentError(f"component function '{callable_name}' has no complete source span")
+    lines = source.splitlines(keepends=True)
+    function_source = "".join(lines[start_line - 1 : end_line])
+    return function, function_source
+
+
+def _component_node_functions(source: str, component_path: str) -> list[ast.FunctionDef]:
+    try:
+        tree = ast.parse(source, filename=component_path)
+    except SyntaxError as exc:
+        raise ComponentError(f"component source is not valid Python: {exc}") from exc
+    aliases, modules = _node_import_aliases(tree)
+    return [
+        item
+        for item in tree.body
+        if isinstance(item, ast.FunctionDef)
+        and len(item.decorator_list) == 1
+        and _is_node_decorator(item.decorator_list[0], aliases, modules)
+    ]
+
+
+def _parse_module_replacement(
+    source: str, *, callable_name: str | None, component_path: str
+) -> ast.FunctionDef:
+    if not isinstance(source, str) or len(source.encode("utf-8")) > MAX_COMPONENT_SOURCE_BYTES:
+        raise ComponentError("component module source is invalid or too large")
+    functions = _component_node_functions(source, component_path)
+    if len(functions) != 1:
+        raise ComponentError("module editor source must contain exactly one @node function")
+    if callable_name is not None and functions[0].name != callable_name:
+        raise ComponentError(
+            "module editor cannot rename the callable; use component.function.rename"
+        )
+    return functions[0]
+
+
+def _parse_replacement_function(
+    source: str,
+    *,
+    callable_name: str | None,
+    original_source: str,
+    component_path: str,
+) -> ast.FunctionDef:
+    try:
+        tree = ast.parse(source, filename=f"{component_path}:{callable_name}")
+    except SyntaxError as exc:
+        raise ComponentError(f"replacement function is not valid Python: {exc}") from exc
+    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
+        raise ComponentError("replacement source must contain exactly one @node function")
+    function = tree.body[0]
+    if callable_name is not None and function.name != callable_name:
+        raise ComponentError(
+            f"replacement function must be named '{callable_name}', got '{function.name}'"
+        )
+    original_tree = ast.parse(original_source, filename=component_path)
+    aliases, modules = _node_import_aliases(original_tree)
+    if len(function.decorator_list) != 1 or not _is_node_decorator(
+        function.decorator_list[0], aliases, modules
+    ):
+        raise ComponentError("replacement source must use exactly one bare @node decorator")
+    return function
 
 
 def _node_import_aliases(tree: ast.Module) -> tuple[set[str], set[str]]:

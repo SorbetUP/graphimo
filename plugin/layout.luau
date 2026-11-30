@@ -16,10 +16,11 @@ end
 
 function Layout.load(zeron, notebook_path, done)
 	local code = table.concat({
-		"import json, pathlib, sys",
+		"import fcntl, json, pathlib, sys",
 		"notebook = pathlib.Path(sys.argv[1]).expanduser()",
 		"if not notebook.is_absolute() or notebook.suffix != '.py' or not notebook.is_file(): print('{}'); raise SystemExit(0)",
 		"notebook = notebook.resolve(); path = notebook.parent / '.graphimo.json'",
+		"lock = open(str(path) + '.lock', 'a'); fcntl.flock(lock.fileno(), fcntl.LOCK_SH)",
 		"try:",
 		" data = json.loads(path.read_text(encoding='utf-8'))",
 		"except (OSError, ValueError): data = {}",
@@ -46,6 +47,11 @@ function Layout.save(zeron, notebook_path, cells, done)
 		"notebook = pathlib.Path(sys.argv[1]).expanduser()",
 		"if not notebook.is_absolute() or notebook.suffix != '.py' or not notebook.is_file(): raise SystemExit('Local notebook path unavailable; layout was not written')",
 		"notebook = notebook.resolve(); path = notebook.parent / '.graphimo.json'; cells = json.loads(sys.argv[2])",
+		"lock = open(str(path) + '.lock', 'a+b')",
+		"if os.name == 'nt':",
+		" import msvcrt; lock.seek(0, 2); lock.write(b'0') if lock.tell() == 0 else None; lock.flush(); lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)",
+		"else:",
+		" import fcntl; fcntl.flock(lock.fileno(), fcntl.LOCK_EX)",
 		"try:",
 		" data = json.loads(path.read_text(encoding='utf-8'))",
 		" if data.get('version') != 1 or not isinstance(data.get('notebooks'), dict): data = {'version': 1, 'notebooks': {}}",
@@ -66,10 +72,15 @@ end
 -- writes cannot overwrite it.
 function Layout.load_camera(zeron, notebook_path, scope_id, done)
 	local code = table.concat({
-		"import hashlib, json, math, pathlib, sys",
+		"import hashlib, json, math, os, pathlib, sys",
 		"notebook = pathlib.Path(sys.argv[1]).expanduser()",
 		"if not notebook.is_absolute() or notebook.suffix != '.py' or not notebook.is_file(): print('null'); raise SystemExit(0)",
 		"notebook = notebook.resolve(); path = notebook.parent / '.graphimo.json'",
+		"lock = open(str(path) + '.lock', 'a+b')",
+		"if os.name == 'nt':",
+		" import msvcrt; lock.seek(0, 2); lock.write(b'0') if lock.tell() == 0 else None; lock.flush(); lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)",
+		"else:",
+		" import fcntl; fcntl.flock(lock.fileno(), fcntl.LOCK_SH)",
 		"scope_id = sys.argv[2]",
 		"if not scope_id or len(scope_id) > 128 or any(ch not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for ch in scope_id): print('null'); raise SystemExit(0)",
 		"project_key = 'project_' + hashlib.sha256(str(notebook).encode('utf-8')).hexdigest()[:20] + '_' + scope_id",
@@ -103,6 +114,11 @@ function Layout.save_camera(zeron, notebook_path, scope_id, camera, done)
 		"notebook = pathlib.Path(sys.argv[1]).expanduser()",
 		"if not notebook.is_absolute() or notebook.suffix != '.py' or not notebook.is_file(): raise SystemExit('Local notebook path unavailable; camera was not written')",
 		"notebook = notebook.resolve(); path = notebook.parent / '.graphimo.json'; scope_id = sys.argv[2]; camera = json.loads(sys.argv[3])",
+		"lock = open(str(path) + '.lock', 'a+b')",
+		"if os.name == 'nt':",
+		" import msvcrt; lock.seek(0, 2); lock.write(b'0') if lock.tell() == 0 else None; lock.flush(); lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)",
+		"else:",
+		" import fcntl; fcntl.flock(lock.fileno(), fcntl.LOCK_EX)",
 		"if not scope_id or len(scope_id) > 128 or any(ch not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for ch in scope_id): raise SystemExit('Invalid layout scope ID')",
 		"if not isinstance(camera, dict) or any(type(camera.get(key)) not in (int, float) or not math.isfinite(camera[key]) for key in ('x', 'y', 'zoom')) or not 0.35 <= camera['zoom'] <= 2: raise SystemExit('Invalid camera state')",
 		"try:",

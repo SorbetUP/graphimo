@@ -50,6 +50,11 @@ def test_operation_id_makes_mutations_idempotent(tmp_path: Path) -> None:
         assert "replayed" not in listing
         again = project.execute("component.list", {"operation_id": "list-1"})
         assert "replayed" not in again
+        function = project.execute(
+            "component.function.read", {"path": "normalize.py", "callable": "normalize"}
+        )
+        assert function["source_mode"] == "module"
+        assert function["source"].startswith("from graphimo import node\n")
 
         with pytest.raises(Exception, match="operation_id"):
             project.execute(

@@ -8,6 +8,7 @@ cell updates.
 from __future__ import annotations
 
 import hashlib
+from functools import wraps
 import importlib.metadata
 import json
 import math
@@ -29,6 +30,43 @@ _DIALECT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 
 class MetaBlockError(RuntimeError):
     """Base error for generic MetaBlock operations."""
+
+
+def _serialize_presentation_write(function):
+    """Serialize read/modify/replace writers sharing the project presentation file."""
+
+    @wraps(function)
+    def wrapped(self, *args, **kwargs):
+        path = self.presentation_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = path.with_name(path.name + ".lock")
+        with lock_path.open("a+b") as lock:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0, os.SEEK_END)
+                if lock.tell() == 0:
+                    lock.write(b"0")
+                    lock.flush()
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+
+                def unlock() -> None:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+
+                def unlock() -> None:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+            try:
+                return function(self, *args, **kwargs)
+            finally:
+                unlock()
+
+    return wrapped
 
 
 class AddonUnavailableError(MetaBlockError):
@@ -276,6 +314,7 @@ class GraphimoHostAPI:
             return _validate_layout(notebook.get("cells", {}))
         return {}
 
+    @_serialize_presentation_write
     def write_layout(self, scope_id: str, layout: dict[str, Any]) -> None:
         _validate_scope_id(scope_id)
         validated = _validate_layout(layout)
@@ -384,7 +423,9 @@ def _validate_layout(value: Any) -> dict[str, dict[str, Any]]:
             normalized["group"] = rect["group"]
         if "title" in rect:
             if not isinstance(rect["title"], str) or len(rect["title"]) > 128:
-                raise MetaBlockStateError("Graphimo element title must be text of at most 128 characters")
+                raise MetaBlockStateError(
+                    "Graphimo element title must be text of at most 128 characters"
+                )
             normalized["title"] = rect["title"]
         result[element_id] = normalized
     return result

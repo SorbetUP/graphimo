@@ -30,6 +30,35 @@ check("sends replacement source", captured and captured.args.source == "x = 2")
 check("successful save records history and refreshes", history_count == 1 and refresh_count == 1)
 check("successful save reports no failure", failure_count == 0)
 
+local structured_failure_seen = false
+local function rejected_observe(_label, start, on_success, on_failure)
+	local value = start()
+	if type(value) == "table" and value.ok == false then
+		local message = value.error and value.error.message or "rejected"
+		if on_failure then on_failure(message) end
+	elseif on_success then
+		on_success(value)
+	end
+end
+service.execute = function()
+	return { ok = false, error = { code = "marimo_action_failed", message = "Multiply-defined names: x" } }
+end
+Save.persist(service, {}, "/project/nb.py", "c1", "x = 1", "x = 2", rejected_observe, {
+	on_success = function() error("rejected edit must not be reported as successful") end,
+	on_failure = function(message) structured_failure_seen = string.find(message, "defined", 1, true) ~= nil end,
+})
+check("structured marimo validation error reaches failure callback", structured_failure_seen)
+
+local structured_conflict_seen, structured_conflict_failure = false, false
+service.execute = function()
+	return { ok = false, error = { code = "stale_source", message = "source changed since open" } }
+end
+Save.persist(service, {}, "/project/nb.py", "c1", "x = 1", "x = 2", rejected_observe, {
+	on_conflict = function() structured_conflict_seen = true end,
+	on_failure = function() structured_conflict_failure = true end,
+})
+check("structured stale source is reported as conflict", structured_conflict_seen and not structured_conflict_failure)
+
 local conflict_seen, failure_seen = false, false
 local function conflict_observe(_label, _start, _on_success, on_failure)
 	if on_failure then on_failure("source changed since this editor was opened") end

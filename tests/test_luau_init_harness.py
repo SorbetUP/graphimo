@@ -27,6 +27,8 @@ PLUGIN_MODULES = [
     "canvas_context_menu",
     "snapshot_normalizer",
     "code_editor_save",
+    "block_clipboard",
+    "logs_panel",
     "auto_save",
     "title_editor",
     "scope_layout",
@@ -230,7 +232,7 @@ def test_card_quick_actions_stay_compact_and_delete_remains_available() -> None:
 
 def test_code_panel_exposes_save_and_keeps_failed_edits_dirty() -> None:
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
-    start = init.index("local function code_panel()")
+    start = init.index("active_code_editor_commands.panel = function()")
     end = init.index("\n\treturn ui.column { w_full = true, h_full = true, min_h = 0, gap = 0,", start)
     panel = init[start:end]
     assert 'Button { function() return if code_save_busy:get() then "Saving…" else "Save" end' in panel
@@ -365,6 +367,23 @@ def test_interaction_state_machine_scenarios() -> None:
     )
     assert result.returncode == 0 and "INTERACTION_OK" in result.stdout, (
         f"interaction scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
+def test_block_clipboard_reads_and_validates_graphimo_envelopes() -> None:
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for clipboard envelope tests")
+    result = subprocess.run(
+        [luau, "tests/test_block_clipboard.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "BLOCK_CLIPBOARD_OK" in result.stdout, (
+        f"block clipboard scenarios failed:\n{result.stdout}\n{result.stderr}"
     )
 
 

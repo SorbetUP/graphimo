@@ -3,16 +3,93 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 from .kernel_action_sources import metablock_action_source, notebook_action_source
 
 _ADDON_ACTION = re.compile(r"^[a-z][a-z0-9_.-]{0,127}$")
 _MAX_KERNEL_ACTION_BYTES = 1024 * 1024
+_MAX_SESSIONS_RESPONSE_BYTES = 1024 * 1024
+_MARIMO_SERVER_REGISTRY = Path.home() / ".local" / "state" / "marimo" / "servers"
+
+
+def _canonical_file(value: Any) -> Path | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        path = Path(value).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return path if path.is_file() else None
+
+
+def _loopback_base_url(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+        or port is None
+        or parsed.path not in ("", "/")
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    # MarimoKernelPort deliberately only accepts the IPv4 loopback endpoint.
+    return f"http://127.0.0.1:{port}"
+
+
+def _session_entries(data: Any) -> list[tuple[str, str]]:
+    if isinstance(data, dict):
+        source = data.get("sessions", data)
+        entries = (
+            source.items()
+            if isinstance(source, dict)
+            else enumerate(source)
+            if isinstance(source, list)
+            else ()
+        )
+    elif isinstance(data, list):
+        entries = enumerate(data)
+    else:
+        return []
+    result = []
+    for key, item in entries:
+        if not isinstance(item, dict):
+            continue
+        session_id = key if isinstance(key, str) else item.get("session_id") or item.get("id")
+        path = item.get("path") or item.get("filename")
+        if isinstance(session_id, str) and session_id and isinstance(path, str) and path:
+            result.append((session_id, path))
+    return result
+
+
+def _read_sessions(url: str, token: str = "") -> list[tuple[str, str]]:
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url + "/api/sessions", headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=1) as response:
+            raw = response.read(_MAX_SESSIONS_RESPONSE_BYTES + 1)
+        if len(raw) > _MAX_SESSIONS_RESPONSE_BYTES:
+            return []
+        return _session_entries(json.loads(raw.decode("utf-8")))
+    except (OSError, TimeoutError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
 
 
 class MarimoKernelError(ValueError):
@@ -47,6 +124,61 @@ class MarimoKernelPort:
         self.token = token
         self.session_id = session_id
         self.project_path = project_path
+
+    def is_live_for_project(self, project_path: str | Path) -> bool:
+        """Check that this port still names the active marimo session for the file."""
+        target = _canonical_file(str(project_path))
+        attached_path = _canonical_file(self.project_path)
+        if target is None or attached_path != target:
+            return False
+        return any(
+            session_id == self.session_id and _canonical_file(path) == target
+            for session_id, path in _read_sessions(self.url, self.token)
+        )
+
+    @classmethod
+    def discover_for_project(cls, project_path: str | Path) -> MarimoKernelPort | None:
+        """Find the unique live local marimo session whose notebook is this file."""
+        target = _canonical_file(str(project_path))
+        if target is None:
+            return None
+        matches: dict[tuple[str, str], None] = {}
+        try:
+            registry_files = sorted(_MARIMO_SERVER_REGISTRY.glob("*.json"))
+        except OSError:
+            return None
+        for registry_file in registry_files:
+            try:
+                info = json.loads(registry_file.read_text(encoding="utf-8"))
+                if not isinstance(info, dict):
+                    continue
+                pid = int(info.get("pid") or 0)
+                if pid:
+                    try:
+                        os.kill(pid, 0)
+                    except (ProcessLookupError, PermissionError):
+                        continue
+                base_url = _loopback_base_url(
+                    info.get("base_url")
+                    or f"http://{info.get('host', '127.0.0.1')}:{info.get('port', '')}"
+                )
+                if base_url is None:
+                    continue
+                for session_id, notebook_path in _read_sessions(base_url):
+                    if _canonical_file(notebook_path) == target:
+                        matches[(base_url, session_id)] = None
+            except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                continue
+        if len(matches) > 1:
+            raise MarimoKernelError(
+                "marimo_session_ambiguous",
+                "More than one active local marimo session matches this notebook. "
+                "Close duplicate marimo sessions, then reopen the notebook in Graphimo.",
+            )
+        if not matches:
+            return None
+        url, session_id = next(iter(matches))
+        return cls(url=url, token="", session_id=session_id, project_path=str(target))
 
     def invoke(self, metablock_id: str, action: str, args: dict[str, Any]) -> Any:
         if not isinstance(action, str) or not _ADDON_ACTION.fullmatch(action):
@@ -91,6 +223,7 @@ class MarimoKernelPort:
             "set_literal",
             "disconnect",
             "refresh_component_hashes",
+            "rename_component_function",
             "capture_output",
         }:
             raise MarimoKernelError(

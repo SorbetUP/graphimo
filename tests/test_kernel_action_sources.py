@@ -22,6 +22,7 @@ NOTEBOOK_ACTIONS = [
     "set_literal",
     "disconnect",
     "refresh_component_hashes",
+    "rename_component_function",
     "capture_output",
 ]
 
@@ -49,6 +50,20 @@ def _compiles(source: str) -> bool:
 def test_every_notebook_action_source_compiles() -> None:
     for action in NOTEBOOK_ACTIONS:
         assert _compiles(notebook_action_source(action, _payload())), action
+
+
+def test_notebook_action_catches_context_exit_compile_errors_as_structured_results() -> None:
+    source = notebook_action_source("edit_guarded", _payload())
+    assert _compiles(source)
+    assert "except Exception as exc:" in source
+    assert "marimo_action_failed" in source
+    assert "exception_type" in source
+
+
+def test_empty_marimo_cell_is_rejected_without_creating_a_cell() -> None:
+    source = notebook_action_source("add_cell", _payload())
+    assert "empty_cell_source" in source
+    assert "Graphimo does not create empty marimo cells; use block.add" in source
 
 
 def test_metablock_action_source_compiles() -> None:

@@ -673,15 +673,23 @@ def test_real_marimo_kernel_owns_runtime_hooks_and_reconnects_without_blocking_t
                 history_journal["operations"][1]["assertions"][0]["result"]["cell_id"]
                 == restored_id
             )
-            with pytest.raises(GraphimoServiceError, match="source changed since"):
-                project.execute(
-                    "notebook.edit_guarded",
-                    {
-                        "cell_id": restored_id,
-                        "expected_source": "history_value = 10",
-                        "source": "history_value = 12",
-                    },
-                )
+            stale_edit = project.execute(
+                "notebook.edit_guarded",
+                {
+                    "cell_id": restored_id,
+                    "expected_source": "history_value = 10",
+                    "source": "history_value = 12",
+                },
+            )
+            assert stale_edit["ok"] is False
+            assert stale_edit["error"]["code"] in {"stale_source", "unsafe_edit"}
+            assert any(
+                term in stale_edit["error"]["message"].lower()
+                for term in ("source changed", "unsafe_edit", "target")
+            )
+            unchanged = project.inspect_notebook()
+            restored_cell = next(cell for cell in unchanged["cells"] if cell["id"] == restored_id)
+            assert restored_cell["source"].strip() == "history_value = 11"
 
             group_input = project.execute("notebook.add_cell", {"source": "group_input_value = 4"})
             group_output = project.execute(

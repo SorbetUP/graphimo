@@ -265,9 +265,15 @@ else
 					fail("Cmd+C clipboard value is not the Graphimo cells envelope")
 				else
 					local record = payload.cells[1]
-					if #payload.cells ~= 1 or type(record) ~= "table" or record.id ~= "c2"
+					-- Clipboard data deliberately excludes marimo cell IDs: a paste may
+					-- target another notebook and must create fresh cells there.
+					if #payload.cells ~= 1 or type(record) ~= "table" or record.id ~= nil
 						or record.source ~= c2.source or record.x ~= 720 or record.y ~= 80 then
-						fail("Cmd+C did not serialize c2 selected through the canvas host")
+						fail("Cmd+C clipboard mismatch: count=" .. tostring(#payload.cells)
+							.. " id=" .. tostring(type(record) == "table" and record.id)
+							.. " source_matches=" .. tostring(type(record) == "table" and record.source == c2.source)
+							.. " x=" .. tostring(type(record) == "table" and record.x)
+							.. " y=" .. tostring(type(record) == "table" and record.y))
 					else
 						clicked_cell = table.clone(record)
 					end
