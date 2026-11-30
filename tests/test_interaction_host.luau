@@ -26,7 +26,7 @@ end
 local ui_stub = { use_state = function(v) return state(v) end }
 
 local function make_ctx()
-	local calls = { added = {}, empty_added = {}, reconnects = {}, controls = {}, notices = {}, selected = {}, histories = {}, menus = {}, saves = 0, library = state(false), panel = state(""), category = state("nodes") }
+	local calls = { added = {}, empty_added = {}, reconnects = {}, connected = {}, controls = {}, notices = {}, selected = {}, histories = {}, menus = {}, saves = 0, library = state(false), panel = state(""), category = state("nodes") }
 	local cells = {
 		{ id = "c1", source = "x = 1", refs = { "y" }, defs = { "x" } },
 	}
@@ -76,7 +76,10 @@ local function make_ctx()
 		apply_metablock_intent = function() end,
 		refresh_graph = function() end,
 		observe = function(_label, start, ok, _err) local v = start(); if ok then ok(v) end end,
-		Service = { execute = function(_z, _p, action, args) return { action = action, args = args, source = "new_source" } end },
+		Service = { execute = function(_z, _p, action, args)
+			if action == "notebook.connect" then table.insert(calls.connected, args) end
+			return { action = action, args = args, source = "new_source" }
+		end },
 		zeron = {},
 		zoom_at = function(z, _x, _y) ctx.zoom:set(z) end,
 		show_context_menu = function(point) table.insert(calls.menus, point) end,
@@ -250,6 +253,29 @@ do
 	check("named left button reaches Add placement", #ctx._calls.empty_added == 1 and ctx._calls.empty_added[1].x == 100 and ctx._calls.empty_added[1].y == 110)
 end
 
+-- 10. A complete wire gesture hits rendered port geometry and executes one
+-- Graphimo connection without moving either node.
+do
+	local ctx = make_ctx()
+	local source = { id = "source", source = "def seed(): return 1", refs = {}, defs = { "value" } }
+	local target = { id = "target", source = "def increment(value): return value + 1", refs = { "value" }, defs = { "result" } }
+	ctx.snapshot:peek().cells = { source, target }
+	ctx.interactive_cells = function() return { source, target } end
+	ctx.positions:set({ source = { x = 100, y = 100 }, target = { x = 500, y = 100 } })
+	local host = Host.attach(ctx)
+	-- Canvas geometry: output x=100+260, target input x=500; first row y=100+64+11.
+	host.on_press({ button = 0, local_x = 360, local_y = 175 })
+	check("output dot starts a wire gesture", host.ix.drag ~= nil and host.ix.drag.kind == "wire")
+	host.on_move({ button = 0, local_x = 500, local_y = 175 })
+	host.on_release({ button = 0, local_x = 500, local_y = 175 })
+	check("wire calls notebook.connect once", #ctx._calls.connected == 1, #ctx._calls.connected)
+	if ctx._calls.connected[1] then
+		check("wire uses source variable and target input", ctx._calls.connected[1].from_cell_id == "source" and ctx._calls.connected[1].variable == "value" and ctx._calls.connected[1].to_cell_id == "target" and ctx._calls.connected[1].input_ref == "value")
+	end
+	check("wire adds one source edit to history", #ctx._calls.histories == 1 and ctx._calls.histories[1].kind == "edit", #ctx._calls.histories)
+	check("wire gesture does not move nodes", ctx.positions:peek().source.x == 100 and ctx.positions:peek().target.x == 500)
+end
+
 -- 7. Wheel: consumed only when an effect is produced.
 do
 	local ctx = make_ctx()
@@ -274,4 +300,4 @@ end
 if #failures > 0 then
 	error("INTERACTION HOST TESTS FAILED:\n" .. table.concat(failures, "\n"), 0)
 end
-print("INTERACTION_HOST_OK (12 scenarios)")
+print("INTERACTION_HOST_OK (13 scenarios)")
