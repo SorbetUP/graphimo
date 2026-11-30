@@ -183,10 +183,16 @@ do
 	check("press alone does not move or save", ctx.positions:peek().c1.x == 100 and ctx._calls.saves == 0 and #ctx._calls.histories == 0)
 	host.on_move({ button = 0, local_x = 180, local_y = 150 }) -- past threshold -> real drag, delta +30,+30
 	check("positions moved", ctx.positions:peek().c1.x == 130 and ctx.positions:peek().c1.y == 130)
-	host.on_release({ button = 0, local_x = 180, local_y = 150 })
+	host.on_move({ button = 0, local_x = 200, local_y = 160 }) -- delta is from original press, not previous move
+	check("multi-move drag stays relative to press origin", ctx.positions:peek().c1.x == 150 and ctx.positions:peek().c1.y == 140)
+	host.on_release({ button = 0, local_x = 220, local_y = 180 }) -- release position is the final delta (+70,+60)
 	check("exactly one history entry", #ctx._calls.histories == 1 and ctx._calls.histories[1].kind == "layout")
-	check("history before has original pos", ctx._calls.histories[1].before.c1.x == 100 and ctx._calls.histories[1].after.c1.x == 130)
+	check("history preserves original and release positions", ctx._calls.histories[1].before.c1.x == 100 and ctx._calls.histories[1].before.c1.y == 100 and ctx._calls.histories[1].after.c1.x == 170 and ctx._calls.histories[1].after.c1.y == 160)
 	check("positions saved once on drag", ctx._calls.saves == 1)
+	-- The host's undo payload is complete and restores the layout exactly.
+	local undo = ctx._calls.histories[1].before
+	ctx.positions:set(ctx.clone_positions(undo))
+	check("undo payload restores original position", ctx.positions:peek().c1.x == 100 and ctx.positions:peek().c1.y == 100)
 	-- plain click without move: no history AND no save
 	host.on_press({ button = 0, local_x = 150, local_y = 120 })
 	host.on_release({ button = 0, local_x = 150, local_y = 120 })
@@ -202,6 +208,7 @@ do
 	host.escape()
 	check("escape rolls back positions", ctx.positions:peek().c1.x == 100 and ctx.positions:peek().c1.y == 100)
 	check("escape leaves select tool", ctx.tool:peek() == "select")
+	check("escape clears owned gesture and drag baseline", host.ix.gesture == nil and host.pending_wire() == nil and #ctx._calls.histories == 0 and ctx._calls.saves == 0)
 end
 
 -- 5. Right click vs right drag through the handlers.
@@ -210,12 +217,12 @@ do
 	local host = Host.attach(ctx)
 	host.open_context_menu({ x = 310, y = 420, local_x = 20, local_y = 30 })
 	check("explicit menu request reaches renderer", #ctx._calls.menus == 1 and ctx._calls.menus[1].x == 310 and ctx._calls.menus[1].y == 420)
-	check("keyboard menu request is not a gesture", host.ix.drag == nil and host.ix.right == nil)
+	check("keyboard menu request is not a gesture", host.ix.gesture == nil)
 	ctx._calls.menus = {}
 	host.on_press({ button = 2, local_x = 50, local_y = 50 })
 	check("right press does not open menu", #ctx._calls.menus == 0)
 	host.on_release({ button = 0, x = 150, y = 250, local_x = 50, local_y = 50 })
-	check("wrong-button release leaves right click pending", #ctx._calls.menus == 0 and host.ix.right ~= nil)
+	check("wrong-button release leaves right click pending", #ctx._calls.menus == 0 and host.ix.gesture ~= nil and host.ix.gesture.kind == "pending_right")
 	host.on_release({ button = 2, x = 150, y = 250, local_x = 50, local_y = 50 })
 	check("right click: no pan", ctx.pan_x:peek() == 0 and ctx.pan_y:peek() == 0)
 	check("right release opens menu once at pointer", #ctx._calls.menus == 1 and ctx._calls.menus[1].x == 150 and ctx._calls.menus[1].y == 250 and ctx._calls.menus[1].local_x == 50 and ctx._calls.menus[1].local_y == 50)
@@ -234,9 +241,12 @@ do
 	ctx.selected_many:set({ other = true }); ctx.selected:set("other")
 	host.on_press({ button = 0, shift = true, local_x = 0, local_y = 0 })
 	host.on_move({ button = 0, local_x = 500, local_y = 500 }) -- past threshold: marquee starts
+	local marquee = host.marquee_view:get()
+	check("marquee preview follows reducer gesture", marquee ~= nil and marquee.x0 == 0 and marquee.y0 == 0 and marquee.x1 == 500 and marquee.y1 == 500)
 	host.on_release({ button = 0, local_x = 500, local_y = 500 })
 	local many = ctx.selected_many:peek()
 	check("shift marquee adds c1 and keeps other", many.c1 == true and many.other == true)
+	check("marquee preview clears on release", host.marquee_view:get() == nil)
 end
 
 -- 9. Runtime button aliases and missing window coordinates survive host wiring.
@@ -245,9 +255,9 @@ do
 	ctx.canvas.x, ctx.canvas.y = 30, 40
 	local host = Host.attach(ctx)
 	host.on_press({ button = "right", local_x = 10, local_y = 20 })
-	host.on_release({ button = "right", local_x = 12, local_y = 34 })
+	host.on_release({ button = "right", local_x = 10, local_y = 20 })
 	check("named right button opens menu", #ctx._calls.menus == 1)
-	check("menu coordinates fall back to canvas origin", ctx._calls.menus[1].x == 42 and ctx._calls.menus[1].y == 74)
+	check("menu coordinates fall back to canvas origin", ctx._calls.menus[1].x == 40 and ctx._calls.menus[1].y == 60)
 	host.arm_add()
 	host.on_press({ button = "left", local_x = 100, local_y = 110 })
 	check("named left button reaches Add placement", #ctx._calls.empty_added == 1 and ctx._calls.empty_added[1].x == 100 and ctx._calls.empty_added[1].y == 110)
@@ -265,9 +275,14 @@ do
 	local host = Host.attach(ctx)
 	-- Canvas geometry: output x=100+260, target input x=500; first row y=100+64+11.
 	host.on_press({ button = 0, local_x = 360, local_y = 175 })
-	check("output dot starts a wire gesture", host.ix.drag ~= nil and host.ix.drag.kind == "wire")
+	check("output dot starts a wire gesture", host.ix.gesture ~= nil and host.ix.gesture.kind == "wire")
+	local pending = host.pending_wire()
+	check("pending wire starts at the source output", pending ~= nil and pending.from_cell_id == "source" and pending.port == "value" and pending.x == 360 and pending.y == 175)
 	host.on_move({ button = 0, local_x = 500, local_y = 175 })
+	pending = host.pending_wire()
+	check("pending wire follows the pointer", pending ~= nil and pending.x == 500 and pending.y == 175)
 	host.on_release({ button = 0, local_x = 500, local_y = 175 })
+	check("pending wire clears after release", host.pending_wire() == nil and ctx.wire_cursor:peek() == nil)
 	check("wire calls notebook.connect once", #ctx._calls.connected == 1, #ctx._calls.connected)
 	if ctx._calls.connected[1] then
 		check("wire uses source variable and target input", ctx._calls.connected[1].from_cell_id == "source" and ctx._calls.connected[1].variable == "value" and ctx._calls.connected[1].to_cell_id == "target" and ctx._calls.connected[1].input_ref == "value")
@@ -294,7 +309,7 @@ do
 	host.arm_add()
 	host.on_press({ button = 0, local_x = 150, local_y = 120 }) -- node drag
 	host.reset()
-	check("reset clears gesture and tool", ctx.tool:peek() == "select" and host.ix.drag == nil and host.ix.armed == nil)
+	check("reset clears gesture and tool", ctx.tool:peek() == "select" and host.ix.gesture == nil and host.ix.armed == nil)
 end
 
 if #failures > 0 then

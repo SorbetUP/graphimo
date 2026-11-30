@@ -1,10 +1,9 @@
 -- Host wiring for the interaction state machine (plugin/interaction.luau).
 --
--- Owns the live gesture state (ix, marquee view) and translates Zeron
--- pointer/key/wheel events into reducer calls, then executes the emitted
--- effects against the app state passed in `ctx`. The reducer state (ix) is
--- the single source of truth for interactions; this host never writes into
--- it directly — effects carry the data they need.
+-- Translates Zeron pointer/key/wheel events into reducer calls and applies
+-- effects to the app state in `ctx`. The reducer owns gesture classification;
+-- the host keeps only a node-position baseline while a drag is active because
+-- layout state belongs to the host, not the interaction reducer.
 --
 -- `ctx.ui` is passed explicitly so the module stays loadable/testable outside
 -- the Zeron runtime.
@@ -41,13 +40,17 @@ function Host.attach(ctx)
 	local ix = Interaction.new()
 	local marquee_view = ui.use_state(nil)
 
-	-- The reducer owns the decisions; tool/armed_place/space_held are the
-	-- reactive view of it, re-synced after each event.
+	-- The reducer owns gesture decisions. The host keeps only the immutable
+	-- baseline needed to turn node_move deltas into layout/history operations.
+	local active_node_drag = nil
 	local function sync()
 		ctx.tool:set(ix.tool)
 		ctx.armed_place:set(ix.armed)
 		ctx.space_held:set(ix.space)
-		marquee_view:set(ix.marquee)
+		local gesture = ix.gesture
+		marquee_view:set(if gesture and gesture.kind == "marquee" then gesture.rect else nil)
+		local cursor = if gesture and gesture.kind == "wire" then gesture.cursor else nil
+		ctx.wire_cursor:set(cursor and { x = cursor.x, y = cursor.y } or nil)
 	end
 
 	local function press_opts()
@@ -167,8 +170,6 @@ function Host.attach(ctx)
 				ctx.add_control(e.control_kind, { x = e.x, y = e.y })
 			elseif e.type == "pan_to" then
 				ctx.pan_x:set(e.x); ctx.pan_y:set(e.y)
-			elseif e.type == "wire_cursor" then
-				ctx.wire_cursor:set(e.cursor)
 			elseif e.type == "marquee" then
 				marquee_view:set(e.rect)
 			elseif e.type == "start_node_drag" then
@@ -180,22 +181,29 @@ function Host.attach(ctx)
 				end
 				-- Force-include the pressed node only if it is still selected:
 				-- a Shift-click may have just toggled it off, and it must not drag.
-				if not origins[e.id] and ctx.selected_many:peek()[e.id] == true then
-					local pos = ps[e.id] or { x = 0, y = 0 }
-					origins[e.id] = { x = pos.x or 0, y = pos.y or 0 }
+				local gesture = ix.gesture
+				local pressed_id = gesture and gesture.id
+				if pressed_id and not origins[pressed_id] and ctx.selected_many:peek()[pressed_id] == true then
+					local pos = ps[pressed_id] or { x = 0, y = 0 }
+					origins[pressed_id] = { x = pos.x or 0, y = pos.y or 0 }
 				end
-				ix.drag.origins = origins
-				ix.drag.before_positions = ctx.clone_positions(ps)
+				active_node_drag = {
+					origins = origins,
+					before_positions = ctx.clone_positions(ps),
+				}
 			elseif e.type == "node_move" then
+				if not active_node_drag then continue end
 				local next = table.clone(ctx.positions:peek())
-				for id, origin in (ix.drag and ix.drag.origins) or {} do
+				for id, origin in active_node_drag.origins do
 					local position = table.clone(next[id] or {})
 					position.x, position.y = origin.x + (e.dx or 0), origin.y + (e.dy or 0)
 					next[id] = position
 				end
 				ctx.positions:set(next)
 			elseif e.type == "end_node_drag" then
-				local before = e.before_positions or {}
+				local drag = active_node_drag
+				active_node_drag = nil
+				local before = drag and drag.before_positions or {}
 				local after = ctx.clone_positions(ctx.positions:peek())
 				local changed = false
 				for id, point in after do
@@ -209,7 +217,9 @@ function Host.attach(ctx)
 				end
 			elseif e.type == "cancel_node_drag" then
 				-- Roll back a node drag abandoned mid-gesture (Escape/tool switch).
-				if e.before_positions then ctx.positions:set(ctx.clone_positions(e.before_positions)) end
+				local drag = active_node_drag
+				active_node_drag = nil
+				if drag then ctx.positions:set(ctx.clone_positions(drag.before_positions)) end
 			elseif e.type == "cancel_gesture" then
 				-- wire/marquee/pan: nothing to commit
 			elseif e.type == "select_marquee" then
@@ -273,7 +283,6 @@ function Host.attach(ctx)
 			local_x = e.local_x or 0, local_y = e.local_y or 0, wx = x, wy = y,
 		})
 		dispatch(effects)
-		if ix.drag == nil then ctx.wire_cursor:set(nil) end
 	end
 
 	local function on_wheel(e)
@@ -313,7 +322,6 @@ function Host.attach(ctx)
 				if open and ctx.close_right_panel then ctx.close_right_panel() end
 				ctx.library_open:set(open)
 			end
-			dispatch(select(2, Interaction.library_toggled(ix, open)))
 		end,
 		open_code_panel = function() ctx.open_code_panel() end,
 		choose_item = function(component_id, callable)
@@ -338,9 +346,15 @@ function Host.attach(ctx)
 		on_wheel = on_wheel,
 		-- Pending wire for the canvas draw overlay, or nil.
 		pending_wire = function()
-			if ix.drag and ix.drag.kind == "wire" then
-				local p = ctx.wire_cursor:peek() or { x = 0, y = 0 }
-				return { from_cell_id = ix.drag.cell_id, port = ix.drag.port, x = p.x or 0, y = p.y or 0 }
+			local gesture = ix.gesture
+			if gesture and gesture.kind == "wire" then
+				local from, cursor = gesture.from or {}, gesture.cursor or {}
+				return {
+					from_cell_id = from.cell_id,
+					port = from.port,
+					x = cursor.x or 0,
+					y = cursor.y or 0,
+				}
 			end
 			return nil
 		end,
