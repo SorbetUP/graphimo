@@ -59,6 +59,28 @@ Save.persist(service, {}, "/project/nb.py", "c1", "x = 1", "x = 2", rejected_obs
 })
 check("structured stale source is reported as conflict", structured_conflict_seen and not structured_conflict_failure)
 
+local unsafe_edit_conflict_seen, unsafe_edit_failure_seen = false, false
+local function unsafe_edit_observe(_label, _start, _on_success, on_failure)
+	-- SafeObserve passes its normalized error detail to this callback. Older
+	-- marimo adapters include the unsafe_edit code in that detail string.
+	if on_failure then on_failure("unsafe_edit: selected target port is stale") end
+end
+Save.persist(service, {}, "/project/nb.py", "c1", "x = 1", "x = 2", unsafe_edit_observe, {
+	on_conflict = function() unsafe_edit_conflict_seen = true end,
+	on_failure = function() unsafe_edit_failure_seen = true end,
+})
+check("unsafe_edit rejection is reported as conflict", unsafe_edit_conflict_seen and not unsafe_edit_failure_seen)
+
+local structured_unsafe_edit_conflict = false
+local function structured_unsafe_edit_observe(_label, _start, _on_success, on_failure)
+	if on_failure then on_failure({ error = { code = "unsafe_edit", message = "target is stale" } }) end
+end
+Save.persist(service, {}, "/project/nb.py", "c1", "x = 1", "x = 2", structured_unsafe_edit_observe, {
+	on_conflict = function() structured_unsafe_edit_conflict = true end,
+	on_failure = function() error("structured unsafe_edit must be reported as a conflict") end,
+})
+check("structured unsafe_edit code is reported as conflict", structured_unsafe_edit_conflict)
+
 local conflict_seen, failure_seen = false, false
 local function conflict_observe(_label, _start, _on_success, on_failure)
 	if on_failure then on_failure("source changed since this editor was opened") end
