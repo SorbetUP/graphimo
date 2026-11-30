@@ -3,7 +3,7 @@
 -- wrapper prepends `local ui = require("../luau_harness_runtime").ui` to every
 -- generated plugin module copy under tests/.harness/.
 
-local M = { failures = {}, after_queue = {}, focused_element = nil, clipboard_text = "", clipboard_writes = {}, component_state_sets = {} }
+local M = { failures = {}, after_queue = {}, focused_element = nil, clipboard_text = "", clipboard_writes = {}, component_state_sets = {}, open_files_path = "/tmp/lfw-demo/nb.py" }
 
 local function fail(msg)
 	table.insert(M.failures, msg)
@@ -174,7 +174,7 @@ local ui = {
 	end,
 	open_files = function(_opts)
 		local p = {}
-		function p:after(s) s({ { path = "/tmp/lfw-demo/nb.py" } }); return nil end
+		function p:after(s) s({ { path = M.open_files_path } }); return nil end
 		return p
 	end,
 	read_file = function(_path)

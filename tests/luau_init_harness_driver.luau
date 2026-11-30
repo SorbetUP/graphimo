@@ -104,12 +104,40 @@ local function click_canvas_cell(cell, point)
 	guard("canvas release " .. tostring(cell.id), canvas_pointer_surface.on_release, click)
 end
 
+local function text_content(node, seen)
+	if type(node) == "string" then return node end
+	if type(node) ~= "table" then return "" end
+	seen = seen or {}
+	if seen[node] then return "" end
+	seen[node] = true
+	local parts = {}
+	local props = node.props or {}
+	for _, value in props do
+		if type(value) == "string" then table.insert(parts, value)
+		elseif type(value) == "function" then
+			local ok, resolved = pcall(value)
+			if ok and type(resolved) == "string" then table.insert(parts, resolved) end
+		elseif type(value) == "table" then table.insert(parts, text_content(value, seen)) end
+	end
+	for _, value in node do
+		if type(value) == "string" then table.insert(parts, value)
+		elseif type(value) == "table" then table.insert(parts, text_content(value, seen)) end
+	end
+	return table.concat(parts, " ")
+end
+
 local function collect_buttons(tree)
 	local buttons = {}
 	walk(tree, function(node)
 		local props = node.props or {}
 		if type(props.on_click) == "function" then
-			table.insert(buttons, { label = tostring(props.label or props[1] or ""), fn = props.on_click, kind = node.__kind or "?", disabled = props.disabled })
+			local label = props.label or props[1] or ""
+			if type(label) == "function" then
+				local ok, value = pcall(label)
+				label = if ok then value else ""
+			end
+			if type(label) ~= "string" or label == "" then label = text_content(node) end
+			table.insert(buttons, { label = tostring(label), fn = props.on_click, kind = node.__kind or "?", disabled = props.disabled })
 		end
 	end)
 	return buttons
@@ -199,8 +227,27 @@ end
 
 --------------------------------------------------------------- scenario ----
 local page = registry.pages[1]
+local choose_notebook_action
+local empty_tree
 guard("page.build (empty)", function()
-	exercise_tree(page.build({}), "empty")
+	empty_tree = page.build({})
+	for _, button in collect_buttons(empty_tree) do
+		if button.label == "Open notebook" then choose_notebook_action = button.fn end
+	end
+	walk(empty_tree, function(node)
+		local items = node.props and node.props.items
+		if type(items) == "function" then
+			local ok, values = pcall(items)
+			if ok and type(values) == "table" then
+				for _, item in values do
+					if item.label == "Open notebook" and type(item.on_select) == "function" then
+						choose_notebook_action = item.on_select
+					end
+				end
+			end
+		end
+	end)
+	exercise_tree(empty_tree, "empty")
 end)
 drain_after(50)
 
@@ -211,8 +258,16 @@ guard("open notebook flow", function()
 	walk(tree, function(node)
 		local props = node.props or {}
 		if type(props.on_click) == "function" and node.__kind == "button" then
-			local label = tostring(props[1] or props.label or "")
-			if string.find(label, "Open notebook", 1, true) then props.on_click() end
+			local raw_label = props.label or props[1] or ""
+			if type(raw_label) == "function" then
+				local ok, value = pcall(raw_label)
+				raw_label = if ok then value else ""
+			end
+			local label = tostring(raw_label)
+			if string.find(label, "Open notebook", 1, true) then
+				choose_notebook_action = props.on_click
+				props.on_click()
+			end
 		end
 	end)
 end)
@@ -595,6 +650,65 @@ if not code_tool then fail("open_code tool missing") else
 end
 
 drain_after(100)
+
+-- A delete begun in notebook A must keep using A's immutable project context
+-- if the user opens notebook B before marimo answers the first delete.
+do
+	local current_key_handler, current_key_ref = on_key_handler, canvas_key_ref
+	if not choose_notebook_action then fail("notebook-switch regression could not capture Open notebook callback") end
+	if not current_key_handler then fail("notebook-switch regression could not capture canvas keyboard handler") end
+	if not current_key_ref then fail("notebook-switch regression could not capture canvas keyboard ref") end
+	if not choose_notebook_action or not current_key_handler or not current_key_ref then
+	else
+		local active_before = registry.states["active-notebook-v1"]
+		local path_a = type(active_before) == "table" and active_before:peek().path or ""
+		current_key_ref:peek().focus()
+		local function send_key(event, label)
+			local ok, handled = pcall(current_key_handler, fake_event(event))
+			if not ok or handled ~= true then fail(label .. " was not handled: " .. tostring(handled)) end
+		end
+		send_key({ key = "a", cmd = true }, "Cmd+A before notebook-switch delete")
+		local request_start = #registry.service_requests + 1
+		registry.test_controls.defer_action = "notebook.delete"
+		registry.test_controls.resume_deferred = nil
+		registry.test_controls.reject_action = "notebook.delete"
+		registry.test_controls.reject_action_skip = 0
+		send_key({ key = "delete" }, "Delete before notebook switch")
+		local resume_delete = registry.test_controls.resume_deferred
+		if type(resume_delete) ~= "function" then
+			fail("notebook-switch regression did not defer the first notebook.delete response")
+		else
+			runtime.open_files_path = "/tmp/lfw-demo/nb-b.py"
+			guard("open notebook B during pending delete", choose_notebook_action)
+			drain_after(8)
+			local active = registry.states["active-notebook-v1"]
+			if type(active) ~= "table" or type(active.peek) ~= "function" or active:peek().path ~= "/tmp/lfw-demo/nb-b.py" then
+				fail("notebook-switch regression did not actually enter notebook B")
+			end
+			local after_open_b = #registry.service_requests
+			guard("resume notebook A delete after switch", resume_delete)
+			drain_after(8)
+			local observed_delete_count = 0
+			for index = request_start, #registry.service_requests do
+				local request = registry.service_requests[index]
+				if request.action == "notebook.delete" then
+					observed_delete_count += 1
+					if request.path ~= path_a then
+						fail("a recursive delete from notebook A was sent to " .. tostring(request.path))
+						break
+					end
+				end
+			end
+			if observed_delete_count ~= 2 then fail("notebook-switch regression did not stop after the injected second-delete failure") end
+			for index = after_open_b + 1, #registry.service_requests do
+				local request = registry.service_requests[index]
+				if request.action == "layout.set" and request.path == "/tmp/lfw-demo/nb-b.py" then
+					fail("late notebook A delete wrote notebook B's layout")
+				end
+			end
+		end
+	end
+end
 
 -- behavioural assertions: the canned "open notebook" flow must have driven the
 -- service batch (groups/addons/…), and clicking the Blocks buttons must have

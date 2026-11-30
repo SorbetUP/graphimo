@@ -1728,6 +1728,7 @@ local Page = ui.component(function()
 		artifact_has_more:set(false)
 		artifacts:set({})
 		runs:set({})
+		history_state.busy:set(false)
 		history_state.pending_pastes.clear()
 		panel_mode:set("")
 		code_cell_id:set("")
@@ -2270,9 +2271,16 @@ local Page = ui.component(function()
 		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 		return table.concat({ path, session_id:peek(), scope }, "\n")
 	end
+	history_state.capture_context = function()
+		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
+		return { path = path, key = history_context(), generation = notebook_generation }
+	end
+	history_state.is_current_context = function(context)
+		return type(context) == "table" and context.generation == notebook_generation and context.key == history_context()
+	end
 
-	local function push_history(action)
-		action.context = history_context()
+	local function push_history(action, context_key)
+		action.context = context_key or history_context()
 		require("./history_stack").push(history_state.undo, action, 50)
 		history_state.redo:set({})
 	end
@@ -2290,31 +2298,33 @@ local Page = ui.component(function()
 		return records
 	end
 
-	local function delete_history_ids(ids, index, deleted, callback)
+	local function delete_history_ids(ids, index, deleted, callback, operation_context)
 		index = index or 1
 		deleted = deleted or {}
+		operation_context = operation_context or history_state.capture_context()
 		if index > #ids then callback(deleted); return end
 		local id = ids[index]
 		observe("Remove block for history", function()
-			local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
-			return Service.execute(zeron, path, "notebook.delete", { cell_id = id })
+			return Service.execute(zeron, operation_context.path, "notebook.delete", { cell_id = id })
 		end, function()
-			clear_code_panel_if_deleted(id)
-			history_state.pending_pastes.remove(id)
+			if history_state.is_current_context(operation_context) then
+				clear_code_panel_if_deleted(id)
+				history_state.pending_pastes.remove(id)
+			end
 			table.insert(deleted, id)
-			delete_history_ids(ids, index + 1, deleted, callback)
+			delete_history_ids(ids, index + 1, deleted, callback, operation_context)
 		end, function(err)
 			callback(deleted, err)
 		end)
 	end
 
-	local function restore_history_records(records, callback)
+	local function restore_history_records(records, callback, operation_context)
+		operation_context = operation_context or history_state.capture_context()
 		if #records == 0 then callback({}); return end
 		local source_records = {}
 		for _, record in records do table.insert(source_records, { source = record.source }) end
 		observe("Restore blocks for history", function()
-		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
-		return Service.execute(zeron, path, "notebook.restore_cells", { records = source_records })
+		return Service.execute(zeron, operation_context.path, "notebook.restore_cells", { records = source_records })
 		end, function(value)
 			if type(value) ~= "table" or type(value.cell_ids) ~= "table" or #value.cell_ids ~= #records then
 				callback({}, "marimo returned an incomplete history restore result")
@@ -2324,9 +2334,11 @@ local Page = ui.component(function()
 			for index, record in records do
 				local id = value.cell_ids[index]
 				if type(id) ~= "string" or id == "" then callback({}, "marimo returned an invalid restored cell ID"); return end
-				history_state.pending_pastes.add(id, {
-					id = id, source = record.source, status = "idle", refs = {}, defs = {}, graphimo_pending = true,
-				})
+				if history_state.is_current_context(operation_context) then
+					history_state.pending_pastes.add(id, {
+						id = id, source = record.source, status = "idle", refs = {}, defs = {}, graphimo_pending = true,
+					})
+				end
 				table.insert(restored, { id = id, x = record.x or 80, y = record.y or 80 })
 			end
 			callback(restored)
@@ -2354,26 +2366,30 @@ local Page = ui.component(function()
 			notice:set(if undoing then "Undid block movement" else "Redid block movement")
 			return true
 		end
+		local operation_context = history_state.capture_context()
 		if action.kind == "edit" then
 			history_state.busy:set(true)
 			local expected_source = if undoing then action.after else action.before
 			local replacement_source = if undoing then action.before else action.after
 			observe(if undoing then "Undo source edit" else "Redo source edit", function()
-				local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
-				return Service.execute(zeron, path, "notebook.edit_guarded", {
+				return Service.execute(zeron, operation_context.path, "notebook.edit_guarded", {
 					cell_id = action.cell_id,
 					expected_source = expected_source,
 					source = replacement_source,
 				})
 			end, function()
-				history_state.busy:set(false)
-				require("./history_stack").push(destination_stack, action)
-				notice:set(if undoing then "Undid the connection change" else "Redid the connection change")
-				refresh_graph()
+				if history_state.is_current_context(operation_context) then history_state.busy:set(false) end
+				if history_state.is_current_context(operation_context) then
+					require("./history_stack").push(destination_stack, action)
+					notice:set(if undoing then "Undid the connection change" else "Redid the connection change")
+					refresh_graph()
+				end
 			end, function(err)
-				history_state.busy:set(false)
-				require("./history_stack").push(source_stack, action)
-				notice:set("Could not update source history: " .. tostring(err))
+				if history_state.is_current_context(operation_context) then history_state.busy:set(false) end
+				if history_state.is_current_context(operation_context) then
+					require("./history_stack").push(source_stack, action)
+					notice:set("Could not update source history: " .. tostring(err))
+				end
 			end)
 			return true
 		end
@@ -2391,26 +2407,30 @@ local Page = ui.component(function()
 					if deleted_set[record.id] then table.insert(repair, record) end
 				end
 				local finish = function()
-					history_state.busy:set(false)
-					require("./history_stack").push(source_stack, action)
-					notice:set("Could not update block history: " .. tostring(delete_error))
-					refresh_graph()
+					if history_state.is_current_context(operation_context) then history_state.busy:set(false) end
+					if history_state.is_current_context(operation_context) then
+						require("./history_stack").push(source_stack, action)
+						notice:set("Could not update block history: " .. tostring(delete_error))
+						refresh_graph()
+					end
 				end
 				if #repair > 0 then
 					restore_history_records(repair, function(restored)
 						action.current_ids = {}
 						for _, item in restored or {} do table.insert(action.current_ids, item.id) end
 						finish()
-					end)
+					end, operation_context)
 				else
 					finish()
 				end
 				return
 			end
-			local next_positions = clone_positions(positions:peek())
-			for _, id in deleted do next_positions[id] = nil end
-			positions:set(next_positions)
-		restore_history_records(target_records, function(restored, restore_error)
+			if history_state.is_current_context(operation_context) then
+				local next_positions = clone_positions(positions:peek())
+				for _, id in deleted do next_positions[id] = nil end
+				positions:set(next_positions)
+			end
+			restore_history_records(target_records, function(restored, restore_error)
 				if restore_error then
 					-- Remove any partial target restoration before rebuilding the original side.
 					local partial_ids = {}
@@ -2418,20 +2438,22 @@ local Page = ui.component(function()
 					delete_history_ids(partial_ids, 1, {}, function(removed_partial)
 						local partial_positions = clone_positions(positions:peek())
 						for _, id in removed_partial do partial_positions[id] = nil end
-						positions:set(partial_positions)
+						if history_state.is_current_context(operation_context) then positions:set(partial_positions) end
 						local rollback_records = if undoing then action.after_records else action.before_records
 						restore_history_records(rollback_records, function(rollback, rollback_error)
 							local rollback_positions = clone_positions(positions:peek())
-						for _, item in rollback do rollback_positions[item.id] = { x = item.x, y = item.y } end
-							positions:set(rollback_positions)
+							for _, item in rollback do rollback_positions[item.id] = { x = item.x, y = item.y } end
+							if history_state.is_current_context(operation_context) then positions:set(rollback_positions) end
 							action.current_ids = {}
 							for _, item in rollback do table.insert(action.current_ids, item.id) end
-							history_state.busy:set(false)
-							require("./history_stack").push(source_stack, action)
-							notice:set("History restore failed: " .. tostring(restore_error) .. (if rollback_error then "; rollback failed: " .. tostring(rollback_error) else ""))
-							refresh_graph()
-						end)
-					end)
+							if history_state.is_current_context(operation_context) then history_state.busy:set(false) end
+							if history_state.is_current_context(operation_context) then
+								require("./history_stack").push(source_stack, action)
+								notice:set("History restore failed: " .. tostring(restore_error) .. (if rollback_error then "; rollback failed: " .. tostring(rollback_error) else ""))
+								refresh_graph()
+							end
+						end, operation_context)
+					end, operation_context)
 					return
 				end
 				local ids, restored_positions = {}, clone_positions(positions:peek())
@@ -2439,20 +2461,24 @@ local Page = ui.component(function()
 					table.insert(ids, item.id)
 					restored_positions[item.id] = { x = item.x, y = item.y }
 				end
-				positions:set(restored_positions)
+				if history_state.is_current_context(operation_context) then positions:set(restored_positions) end
 				action.current_ids = ids
-				history_state.busy:set(false)
-				if #ids > 0 then
-					selected:set(ids[#ids]); local many = {}; for _, id in ids do many[id] = true end; selected_many:set(many)
-				else
-					selected:set(""); selected_many:set({})
+				if history_state.is_current_context(operation_context) then
+					history_state.busy:set(false)
+					if #ids > 0 then
+						selected:set(ids[#ids]); local many = {}; for _, id in ids do many[id] = true end; selected_many:set(many)
+					else
+						selected:set(""); selected_many:set({})
+					end
+					save_positions()
 				end
-				save_positions()
-				require("./history_stack").push(destination_stack, action)
-				notice:set(if undoing then "Undid the last Graphimo change" else "Redid the Graphimo change")
-				refresh_graph()
-			end)
-		end)
+				if history_state.is_current_context(operation_context) then
+					require("./history_stack").push(destination_stack, action)
+					notice:set(if undoing then "Undid the last Graphimo change" else "Redid the Graphimo change")
+					refresh_graph()
+				end
+			end, operation_context)
+		end, operation_context)
 		return true
 	end
 
@@ -2881,20 +2907,23 @@ local Page = ui.component(function()
 			selected:set("")
 			return
 		end
+		local operation_context = history_state.capture_context()
 		local records, original_positions = records_for_ids(ids), clone_positions(positions:peek())
 		delete_history_ids(ids, 1, {}, function(deleted, err)
 			if #deleted > 0 then
 				local deleted_set, deleted_records = {}, {}
 				for _, id in deleted do deleted_set[id] = true end
 				for _, record in records do if deleted_set[record.id] then table.insert(deleted_records, record) end end
-				local next_positions = clone_positions(original_positions)
-				for _, id in deleted do next_positions[id] = nil end
-				positions:set(next_positions)
-				push_history({ kind = "cells", before_records = deleted_records, after_records = {}, current_ids = {} })
-				selected:set(""); selected_many:set({}); save_positions(); refresh_graph()
+				if history_state.is_current_context(operation_context) then
+					push_history({ kind = "cells", before_records = deleted_records, after_records = {}, current_ids = {} }, operation_context.key)
+					local next_positions = clone_positions(original_positions)
+					for _, id in deleted do next_positions[id] = nil end
+					positions:set(next_positions)
+					selected:set(""); selected_many:set({}); save_positions(); refresh_graph()
+				end
 			end
-			if err then notice:set("Could not delete every selected cell: " .. tostring(err)) end
-		end)
+			if err and history_state.is_current_context(operation_context) then notice:set("Could not delete every selected cell: " .. tostring(err)) end
+		end, operation_context)
 	end
 
 	local function add_control(kind, point)

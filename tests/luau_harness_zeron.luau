@@ -43,7 +43,7 @@ local add_counter = 0
 local restore_counter = 0
 local service_requests = {}
 local restored_ids = {}
-local test_controls = { delay_duplicate_visibility = false, stale_inspections = 0 }
+local test_controls = { delay_duplicate_visibility = false, stale_inspections = 0, defer_action = nil, resume_deferred = nil, reject_action = nil, reject_action_skip = 0 }
 local delayed_visible_cells = {}
 local delay_next_inspect = false
 local function service_result(request_text)
@@ -141,6 +141,9 @@ end
 local run_log = {}
 local function fake_run(program, args, opts)
 	local stdin = opts and opts.stdin or ""
+	local request
+	local request_ok, parsed_request = pcall(json.decode, stdin)
+	if request_ok and type(parsed_request) == "table" then request = parsed_request end
 	table.insert(run_log, program .. " " .. table.concat(args or {}, " ") .. "|" .. string.sub(stdin, 1, 400))
 	local stdout = ""
 	if program == "python3" and args and args[1] == "-m" and args[2] == "graphimo.service.invoke" then
@@ -151,7 +154,7 @@ local function fake_run(program, args, opts)
 	elseif program == "curl" and args then
 		local joined = table.concat(args, " ")
 		if string.find(joined, "/api/sessions", 1, true) then
-			stdout = json.encode({ lfwprobe = { session_id = "sess-1", path = "/tmp/lfw-demo/nb.py", filename = "/tmp/lfw-demo/nb.py" } }) .. "\n"
+			stdout = json.encode({ lfwprobe = { session_id = "sess-1", path = runtime.open_files_path, filename = runtime.open_files_path } }) .. "\n"
 		elseif string.find(joined, "/api/kernel/execute", 1, true) then
 			-- The live-kernel attach path configures telemetry through the real
 			-- marimo bridge before notebook.inspect can populate the graph.
@@ -166,7 +169,24 @@ local function fake_run(program, args, opts)
 		end
 	end
 	local p = {}
-	function p:after(s) s({ status = 0, stdout = stdout, stderr = "" }); return nil end
+	function p:after(s, f)
+		local response = { status = 0, stdout = stdout, stderr = "" }
+		if request and test_controls.defer_action ~= nil and request.action == test_controls.defer_action then
+			test_controls.defer_action = nil
+			test_controls.resume_deferred = function() s(response) end
+		elseif request and test_controls.reject_action ~= nil and request.action == test_controls.reject_action then
+			if test_controls.reject_action_skip > 0 then
+				test_controls.reject_action_skip -= 1
+				s(response)
+			else
+				test_controls.reject_action = nil
+				if f then f("injected harness rejection") else s({ status = 1, stdout = "", stderr = "injected harness rejection" }) end
+			end
+		else
+			s(response)
+		end
+		return nil
+	end
 	return p
 end
 
