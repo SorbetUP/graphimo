@@ -16,7 +16,7 @@ from graphimo.application import GraphimoApplication
 from graphimo.metablocks import GraphimoHostAPI, MetaBlockError
 
 from .events import EventJournal
-from .marimo_kernel import MarimoKernelError, MarimoKernelPort
+from .marimo_kernel import MarimoKernelError, MarimoKernelPort, MarimoSessionAttachment
 from .protocol import execute_batch
 
 _OPERATION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -154,6 +154,7 @@ class ProjectSession:
         self._operation_journal: OrderedDict[str, tuple[str, str, Any]] = OrderedDict()
         self._closed = False
         self._kernel_port: MarimoKernelPort | None = None
+        self._marimo_attachment: MarimoSessionAttachment | None = None
         host = GraphimoHostAPI(
             project_id=self.project_id,
             project_path=path,
@@ -292,6 +293,34 @@ class ProjectSession:
                 self._kernel_port = port
         return {"attached": True, "session_id": session_id}
 
+    def open_kernel(self, *, url: str, token: str = "") -> dict[str, Any]:
+        """Create and own a live marimo session without opening its editor UI."""
+        with self._action_lock:
+            with self._state_lock:
+                self._ensure_open()
+                current = self._marimo_attachment
+                if current is not None and current.url == url and current.project_path == self.path:
+                    return {"attached": True, "session_id": current.session_id, "reused": True}
+            session_id = "graphimo-" + self.project_id
+            attachment = MarimoSessionAttachment(
+                url=url,
+                token=token,
+                project_path=self.path,
+                session_id=session_id,
+            ).start()
+            try:
+                attachment.wait_ready()
+                attached = self.attach_kernel(url=url, token=token, session_id=session_id)
+            except Exception:
+                attachment.close()
+                raise
+            with self._state_lock:
+                previous = self._marimo_attachment
+                self._marimo_attachment = attachment
+            if previous is not None and previous is not attachment:
+                previous.close()
+            return {**attached, "reused": False}
+
     def poll_events(
         self, cursor: str | None = None, *, limit: int = 128, wait_ms: int = 750
     ) -> dict[str, Any]:
@@ -355,6 +384,7 @@ class ProjectSession:
                 pending = tuple(self._subscriptions)
                 self._subscriptions.clear()
                 port = self._kernel_port
+                attachment = self._marimo_attachment
             for metablock_id in {item[0] for item in pending}:
                 try:
                     self.application.execute(
@@ -372,8 +402,11 @@ class ProjectSession:
                     port.stop_publisher()
                 except Exception:
                     pass
+            if attachment is not None:
+                attachment.close()
             with self._state_lock:
                 self._kernel_port = None
+                self._marimo_attachment = None
                 self._closed = True
             self.events.close()
 

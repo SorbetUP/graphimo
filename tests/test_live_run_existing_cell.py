@@ -148,6 +148,85 @@ def live_kernel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         service.close()
 
 
+def test_graphimo_opens_a_headless_marimo_session_without_a_browser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Opening a notebook in Graphimo must create the marimo kernel itself."""
+    monkeypatch.setenv("GRAPHIMO_ARTIFACT_STORE", str(tmp_path / "artifact-store"))
+    notebook = tmp_path / "headless.py"
+    notebook.write_text(NOTEBOOK, encoding="utf-8")
+    port = _free_port()
+    base = f"http://127.0.0.1:{port}"
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(ROOT), *([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])]
+    )
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    log_path = tmp_path / "headless-marimo.log"
+    service = GraphimoService(manifest_path=tmp_path / "headless-service.json").start()
+    process = None
+    project = None
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "marimo",
+                    "edit",
+                    str(notebook),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--headless",
+                    "--no-token",
+                    "--no-sandbox",
+                    "--skip-update-check",
+                ],
+                cwd=tmp_path,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise AssertionError(log_path.read_text(encoding="utf-8"))
+            try:
+                with urlopen(base + "/api/sessions", timeout=1) as response:
+                    assert json.loads(response.read().decode()) == {}
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise AssertionError("headless marimo server did not start")
+
+        client = GraphimoClient.connect_local(
+            manifest_path=tmp_path / "headless-service.json", auto_start=False
+        )
+        project = client.open_project(notebook)
+        opened = project.open_kernel(url=base)
+        assert opened["attached"] is True
+        assert opened["session_id"].startswith("graphimo-")
+        snapshot = project.inspect_notebook()
+        assert len(snapshot["cells"]) == 2
+        assert all(isinstance(cell.get("id"), str) for cell in snapshot["cells"])
+
+        # The service reuses the same transport attachment and session.
+        assert project.open_kernel(url=base)["session_id"] == opened["session_id"]
+    finally:
+        if project is not None:
+            project.close()
+        service.close()
+        if process is not None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
 def test_live_run_existing_file_cell(live_kernel) -> None:
     project, _, _ = live_kernel
     snapshot = project.execute("notebook.inspect", {})

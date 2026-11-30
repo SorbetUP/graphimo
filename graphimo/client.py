@@ -189,10 +189,33 @@ class GraphimoClient:
             {"project": project_id, "url": url, "token": token, "session_id": session_id},
         )
 
+    def open_kernel(
+        self,
+        project: str | GraphimoProject,
+        *,
+        url: str,
+        token: str = "",
+    ) -> dict[str, Any]:
+        """Create a live marimo kernel session without opening a browser UI."""
+        project_id = project.project_id if isinstance(project, GraphimoProject) else project
+        return self._request(
+            "POST",
+            "/v1/kernels/open",
+            {"project": project_id, "url": url, "token": token},
+            timeout=40.0,
+        )
+
     def close(self) -> None:
         self._closed = True
 
-    def _request(self, method: str, route: str, value: Any = None) -> Any:
+    def _request(
+        self,
+        method: str,
+        route: str,
+        value: Any = None,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
         if self._closed:
             raise GraphimoServiceError("client_closed", "Graphimo client is closed")
         data = None if value is None else json.dumps(value, ensure_ascii=False).encode("utf-8")
@@ -207,7 +230,7 @@ class GraphimoClient:
             method=method,
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             try:
@@ -250,6 +273,10 @@ class GraphimoProject:
     ) -> dict[str, Any]:
         self._ensure_open()
         return self.client.batch(self, operations, continue_on_error=continue_on_error)
+
+    def open_kernel(self, *, url: str, token: str = "") -> dict[str, Any]:
+        self._ensure_open()
+        return self.client.open_kernel(self, url=url, token=token)
 
     def events(
         self,

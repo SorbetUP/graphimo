@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +100,114 @@ class MarimoKernelError(ValueError):
     def __init__(self, code: str, message: str):
         self.code = code
         super().__init__(message)
+
+
+class MarimoSessionAttachment:
+    """Own a local marimo SSE connection so a headless editor has a live kernel.
+
+    Marimo creates edit-mode sessions when a client connects to its session
+    transport. Graphimo has its own canvas, so it keeps a small server-to-host
+    SSE connection instead of opening marimo's browser UI. The service owns
+    this connection and closes it with the project session.
+    """
+
+    def __init__(self, *, url: str, token: str, project_path: str | Path, session_id: str):
+        base = _loopback_base_url(url)
+        path = _canonical_file(str(project_path))
+        if base is None:
+            raise ValueError("marimo session URL must be a local loopback endpoint")
+        if path is None:
+            raise ValueError("marimo project path must name an existing notebook file")
+        if not isinstance(token, str) or "\r" in token or "\n" in token:
+            raise ValueError("marimo token must be single-line text")
+        if not isinstance(session_id, str) or not session_id or len(session_id) > 256:
+            raise ValueError("marimo session_id must contain 1-256 characters")
+        self.url = base
+        self.token = token
+        self.project_path = path
+        self.session_id = session_id
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._lock = threading.Lock()
+        self._response = None
+        self._error: str | None = None
+        self._thread = threading.Thread(
+            target=self._run, name=f"graphimo-marimo-{session_id[:24]}", daemon=True
+        )
+
+    def start(self) -> MarimoSessionAttachment:
+        self._thread.start()
+        return self
+
+    def wait_ready(self, timeout: float = 30.0) -> bool:
+        if not self._ready.wait(timeout):
+            detail = f": {self._error}" if self._error else ""
+            raise MarimoKernelError(
+                "marimo_session_start_failed",
+                f"marimo did not create a live notebook session within {timeout:g}s{detail}",
+            )
+        return True
+
+    def close(self) -> None:
+        self._stop.set()
+        with self._lock:
+            response = self._response
+        if response is not None:
+            try:
+                stream = response.fp
+                sock = stream.raw._sock if stream is not None else None
+                if sock is not None:
+                    sock.shutdown(socket.SHUT_RDWR)
+            except (AttributeError, OSError):
+                pass
+        if self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        if response is not None:
+            try:
+                response.close()
+            except OSError:
+                pass
+        with self._lock:
+            self._response = None
+
+    def _run(self) -> None:
+        query = urllib.parse.urlencode(
+            {"session_id": self.session_id, "file": str(self.project_path)}
+        )
+        request = urllib.request.Request(
+            f"{self.url}/sse?{query}",
+            headers={
+                "Accept": "text/event-stream",
+                **({"Authorization": f"Bearer {self.token}"} if self.token else {}),
+            },
+        )
+        while not self._stop.is_set():
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    with self._lock:
+                        self._response = response
+                    for raw_line in response:
+                        if self._stop.is_set():
+                            return
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        try:
+                            message = json.loads(line[5:].strip())
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(message, dict) and message.get("op") == "kernel-ready":
+                            self._ready.set()
+                    if not self._stop.is_set():
+                        raise OSError("marimo SSE connection ended")
+            except Exception as exc:
+                if self._stop.is_set():
+                    return
+                with self._lock:
+                    self._response = None
+                    if not self._ready.is_set():
+                        self._error = str(exc)[:500]
+                self._stop.wait(0.5 if self._ready.is_set() else 1.0)
 
 
 class MarimoKernelPort:
@@ -269,9 +379,9 @@ class MarimoKernelPort:
                 "print('GRAPHIMO_KERNEL_RESULT:' + json.dumps({'ok': True, 'result': result}, ensure_ascii=False, allow_nan=False, separators=(',', ':'))) ",
             )
         )
-        self._execute(source)
+        self._execute(source, timeout=3)
 
-    def _execute(self, source: str) -> Any:
+    def _execute(self, source: str, *, timeout: float = 15.0) -> Any:
         body = json.dumps({"code": source}, ensure_ascii=False).encode("utf-8")
         headers = {
             "Marimo-Session-Id": self.session_id,
@@ -287,7 +397,7 @@ class MarimoKernelPort:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=15) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 raw = response.read(4 * 1024 * 1024 + 1)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise MarimoKernelError("kernel_unavailable", "marimo kernel action failed") from exc

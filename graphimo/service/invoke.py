@@ -15,8 +15,10 @@ def dispatch(request: dict[str, Any]) -> Any:
     operation = request.get("operation")
     if not isinstance(path, str) or not path:
         raise ValueError("path must be a non-empty project path")
-    if operation not in {"execute", "batch", "events", "telemetry_config"}:
-        raise ValueError("operation must be execute, batch, events or telemetry_config")
+    if operation not in {"execute", "batch", "events", "telemetry_config", "kernel_open"}:
+        raise ValueError(
+            "operation must be execute, batch, events, telemetry_config or kernel_open"
+        )
     client = GraphimoClient.connect_local()
     project = client.open_project(path)
     if operation == "telemetry_config":
@@ -37,6 +39,12 @@ def dispatch(request: dict[str, Any]) -> Any:
             "project_id": project.project_id,
             "session_id": session_id,
         }
+    if operation == "kernel_open":
+        kernel_url = request.get("marimo_url")
+        kernel_token = request.get("marimo_token", "")
+        if not isinstance(kernel_url, str) or not isinstance(kernel_token, str):
+            raise ValueError("kernel_open requires the marimo URL and token")
+        return project.open_kernel(url=kernel_url, token=kernel_token)
     if operation == "execute":
         action = request.get("action")
         args = request.get("args", {})

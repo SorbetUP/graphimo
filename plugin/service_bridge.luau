@@ -133,6 +133,15 @@ function Service.telemetry_config(zeron, project_path, marimo_url, marimo_token,
 	}, 15)
 end
 
+function Service.open_live_kernel(zeron, project_path, marimo_url, marimo_token)
+	return call(zeron, {
+		path = project_path,
+		operation = "kernel_open",
+		marimo_url = marimo_url,
+		marimo_token = marimo_token or "",
+	}, 40)
+end
+
 local function is_loopback_url(value)
 	local rest = string.match(value or "", "^https?://(.+)$")
 	if not rest then return false end

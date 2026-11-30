@@ -1748,10 +1748,30 @@ local Page = ui.component(function()
 			if started.session_id and started.session_id ~= "" then
 				refresh_graph(on_session_ready)
 			else
-				-- The marimo editor stays hidden: the canvas is the surface.
-				-- "Open marimo editor" in the toolbar's more menu opens it on demand.
-				log("Waiting for the marimo kernel session (editor stays hidden)")
-				wait_for_notebook(path, started.url, 0, generation, on_session_ready)
+				-- Headless marimo does not create an edit session until a client
+				-- attaches. Ask the Graphimo service to own that local session
+				-- transport so the canvas can stay in front without a browser UI.
+				log("Creating the headless marimo kernel session")
+				observe("Attach headless marimo kernel", function()
+					return Service.open_live_kernel(zeron, path, started.url, "")
+				end, function(attached)
+					if generation ~= notebook_generation then return end
+					if type(attached) ~= "table" or type(attached.session_id) ~= "string" or attached.session_id == "" then
+						local message = "Graphimo service did not return a live marimo session"
+						notice:set(message); log(message, "error")
+						return
+					end
+					session_id:set(attached.session_id)
+					local connected = table.clone(active_notebook:peek())
+					connected.session_id = attached.session_id
+					active_notebook:set(connected)
+					log("Headless marimo kernel connected: " .. path)
+					refresh_graph(on_session_ready)
+				end, function(err)
+					if generation ~= notebook_generation then return end
+					local message = "Could not create a headless marimo kernel session: " .. tostring(err)
+					notice:set(message); log(message, "error")
+				end)
 			end
 			if on_started then on_started() end
 		end, function(err)

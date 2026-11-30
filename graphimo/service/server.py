@@ -257,6 +257,15 @@ class GraphimoService:
                 )
             except (ValueError, TypeError) as exc:
                 raise ServiceProtocolError("invalid_kernel_config", str(exc), status=422) from exc
+        if path == "/v1/kernels/open":
+            session = self._project(request)
+            try:
+                return session.open_kernel(
+                    url=request.get("url"),
+                    token=request.get("token", ""),
+                )
+            except (ValueError, TypeError) as exc:
+                raise ServiceProtocolError(_action_error_code(exc), str(exc), status=422) from exc
         if path == "/v1/execute":
             session = self._project(request)
             action = request.get("action")

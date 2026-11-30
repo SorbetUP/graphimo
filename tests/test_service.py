@@ -686,7 +686,7 @@ def test_kernel_stop_publisher_source_is_addon_agnostic() -> None:
     )
     captured = {}
 
-    def fake_execute(source: str) -> None:
+    def fake_execute(source: str, **_kwargs: object) -> None:
         captured["source"] = source
 
     port._execute = fake_execute  # type: ignore[method-assign]

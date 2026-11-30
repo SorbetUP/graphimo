@@ -114,15 +114,17 @@ def test_plugin_uses_only_valid_ds_button_tones() -> None:
 def test_ui_logs_are_not_rehydrated_from_plugin_store() -> None:
     """Large legacy UI logs must not be decoded on every Graphimo startup."""
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
-    clear = init.index('saved_logs:set({})')
-    page = init.index('zeron.page({')
+    clear = init.index("saved_logs:set({})")
+    page = init.index("zeron.page({")
     assert clear < page, "legacy persisted UI logs must be cleared before Page reads store state"
-    assert 'local log_entries = ui.use_state({})' in init
-    log_start = init.index('local function log(message, level)')
-    log_end = init.index('\n\tlocal function ', log_start + 1)
+    assert "local log_entries = ui.use_state({})" in init
+    log_start = init.index("local function log(message, level)")
+    log_end = init.index("\n\tlocal function ", log_start + 1)
     log_body = init[log_start:log_end]
-    assert 'saved_logs:set(' not in log_body, "new UI logs must stay in memory, not grow shared storage"
-    assert 'while #entries > 200' in log_body
+    assert "saved_logs:set(" not in log_body, (
+        "new UI logs must stay in memory, not grow shared storage"
+    )
+    assert "while #entries > 200" in log_body
 
 
 def test_canvas_context_menu_is_opened_only_by_interaction_host() -> None:
@@ -160,7 +162,9 @@ def test_plugin_uses_only_valid_ds_icon_names() -> None:
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             # Only icon props passed to ds components; plain data tables (e.g.
             # Theme.categories) reference Logo.roles keys, not ds icons.
-            if not re.search(r"\b(IconButton|EmptyState|Icon)\b", line) and not re.search(r"\bicon\s*=", line):
+            if not re.search(r"\b(IconButton|EmptyState|Icon)\b", line) and not re.search(
+                r"\bicon\s*=", line
+            ):
                 continue
             for name in re.findall(r'icon\s*=\s*"([^"]+)"', line):
                 assert name in known, (
@@ -207,7 +211,9 @@ def test_card_quick_actions_stay_compact_and_delete_remains_available() -> None:
     card_start = init.index("local function card(id)")
     card_end = init.index("-- Port rows:", card_start)
     header = init[card_start:card_end]
-    assert 'zoom:get() >= 0.85' in header, "native toolbar should only show when header can contain it"
+    assert "zoom:get() >= 0.85" in header, (
+        "native toolbar should only show when header can contain it"
+    )
     assert 'IconButton { icon = "trash-bin-minimalistic", label = "Delete"' in header, (
         "Delete must stay directly visible inside the selected card's header"
     )
@@ -227,20 +233,28 @@ def test_card_quick_actions_stay_compact_and_delete_remains_available() -> None:
     assert header_height >= required_height, "visible controls must fit inside the header height"
 
     context_menu = (ROOT / "plugin" / "canvas_context_menu.luau").read_text(encoding="utf-8")
-    assert 'label = "Delete", icon = "trash-bin-minimalistic", on_select = actions.delete' in context_menu, (
-        "Delete must stay available from the block context menu at smaller zooms"
-    )
+    assert (
+        'label = "Delete", icon = "trash-bin-minimalistic", on_select = actions.delete'
+        in context_menu
+    ), "Delete must stay available from the block context menu at smaller zooms"
 
 
 def test_code_panel_exposes_save_and_keeps_failed_edits_dirty() -> None:
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
     start = init.index("active_code_editor_commands.panel = function()")
-    end = init.index("\n\treturn ui.column { w_full = true, h_full = true, min_h = 0, gap = 0,", start)
+    end = init.index(
+        "\n\treturn ui.column { w_full = true, h_full = true, min_h = 0, gap = 0,", start
+    )
     panel = init[start:end]
-    assert 'Button { function() return if code_save_busy:get() then "Saving…" else "Save" end' in panel
+    assert (
+        'Button { function() return if code_save_busy:get() then "Saving…" else "Save" end' in panel
+    )
     assert "local editor_commands = {}" in panel and "commands = editor_commands" in panel
     assert "if save then save() else save_code(code_buffer:peek()) end" in panel
-    assert "code_saved:set(before)" in panel and "code_dirty:set(code_buffer:peek() ~= before)" in panel
+    assert (
+        "code_saved:set(before)" in panel
+        and "code_dirty:set(code_buffer:peek() ~= before)" in panel
+    )
     assert "code_conflict:get() end, on_click = function()" in panel, (
         "a conflict must expose Reload latest and block a stale retry"
     )
@@ -250,11 +264,14 @@ def test_code_and_title_autosave_are_wired_to_the_core_layout() -> None:
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
     auto_save = (ROOT / "plugin" / "auto_save.luau").read_text(encoding="utf-8")
     title_editor = (ROOT / "plugin" / "title_editor.luau").read_text(encoding="utf-8")
-    assert 'AutoSave.attach(ui, {' in init and 'delay = 900' in init
+    assert "AutoSave.attach(ui, {" in init and "delay = 900" in init
     assert "options.save(latest)" in auto_save and "mine ~= generation" in auto_save
-    assert 'TitleEditor {' in init and 'save_positions(function(ok, err)' in init
-    assert 'ui.after(700' in title_editor and 'on_commit = function(value) persist(value) end' in title_editor
-    assert 'title' in (ROOT / "graphimo" / "metablocks.py").read_text(encoding="utf-8")
+    assert "TitleEditor {" in init and "save_positions(function(ok, err)" in init
+    assert (
+        "ui.after(700" in title_editor
+        and "on_commit = function(value) persist(value) end" in title_editor
+    )
+    assert "title" in (ROOT / "graphimo" / "metablocks.py").read_text(encoding="utf-8")
 
 
 def test_text_monospace_uses_the_supported_style_variant() -> None:
@@ -321,13 +338,22 @@ def test_marimo_kernel_is_attached_before_notebook_inspection() -> None:
 
     wait_start = init.index("local function wait_for_notebook(")
     start_start = init.index("start_notebook = function(", wait_start)
-    notebook_start = init[wait_start:start_start]
-    assert "refresh_graph(on_session_ready)" in notebook_start, (
+    wait_block = init[wait_start:start_start]
+    start_end = init.index("\n\tlocal function choose_notebook()", start_start)
+    notebook_start = init[start_start:start_end]
+    assert "refresh_graph(on_session_ready)" in wait_block, (
         "finding the live marimo session must resume Add only after refresh_graph attaches it"
     )
-    assert "attempt + 1, generation, on_session_ready" in notebook_start, (
+    assert "attempt + 1, generation, on_session_ready" in wait_block, (
         "the reconnect callback must survive every session polling retry"
     )
+    assert "Service.open_live_kernel(zeron, path, started.url" in notebook_start, (
+        "a fresh headless marimo server needs a real session transport before Graphimo can inspect it"
+    )
+    assert (
+        "session_id:set(attached.session_id)" in notebook_start
+        and "refresh_graph(on_session_ready)" in notebook_start
+    ), "the returned marimo session must be installed into UI state before the graph refresh"
 
     add_start = init.index("local function add_empty_block(")
     add_end = init.index("add_selected_component = function(", add_start)
