@@ -300,6 +300,34 @@ else
 	end
 end
 
+-- Cutting uses the same verified clipboard snapshot as copy, then deletes only
+-- the selected notebook cell through the existing undoable delete path.
+if clicked_cell and c2 then
+	local deletes_before, clipboard_before = 0, runtime.clipboard_text
+	for _, request in registry.service_requests do
+		if request.action == "notebook.delete" then deletes_before += 1 end
+	end
+	if dispatch_canvas_key({ key = "x", cmd = true }, "Cmd+X") then
+		drain_after(100)
+		local cut_delete
+		local deletes_after = 0
+		for _, request in registry.service_requests do
+			if request.action == "notebook.delete" then
+				deletes_after += 1
+				if request.args and request.args.cell_id == c2.id then cut_delete = request end
+			end
+		end
+		if deletes_after ~= deletes_before + 1 or not cut_delete then
+			fail("Cmd+X did not delete exactly the selected cell")
+		end
+		if runtime.clipboard_text ~= clipboard_before then
+			fail("Cmd+X changed the copied Graphimo clipboard payload")
+		end
+	else
+		fail("Cmd+X was not handled")
+	end
+end
+
 -- Reproduce the user path: select a real @node instance, click its visible
 -- Open code action, resolve component.function.read, then build/traverse the
 -- code drawer. This previously was not covered by the harness.
@@ -452,7 +480,7 @@ drain_after(200)
 if on_key_handler then
 	local keys = {
 		{ key = "z", cmd = true }, { key = "z", cmd = true, shift = true }, { key = "y", ctrl = true },
-		{ key = "a", cmd = true }, { key = "d", cmd = true },
+		{ key = "a", cmd = true }, { key = "c", cmd = true }, { key = "x", ctrl = true }, { key = "d", cmd = true },
 		{ key = "delete" }, { key = "backspace" }, { key = "escape" }, { key = "r" }, { key = "o" },
 		{ key = "arrowleft" }, { key = "arrowright", shift = true }, { key = "arrowup" }, { key = "arrowdown" },
 		{ key = "+" }, { key = "-" }, { key = "0", cmd = true }, { key = "enter" },

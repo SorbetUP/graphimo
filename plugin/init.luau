@@ -2485,6 +2485,16 @@ local Page = ui.component(function()
 		return true
 	end
 
+	local function cut_selected()
+		if active_metablock:peek() ~= "" then
+			notice:set("Cut is available in the notebook scope")
+			return false
+		end
+		if not copy_selected() then return false end
+		delete_selected()
+		return true
+	end
+
 	local function paste_cells()
 		local records = BlockClipboard.read(ui, copied_records:peek())
 		if not records or #records == 0 then notice:set("Clipboard is empty — select blocks and ⌘/Ctrl+C first"); return end
@@ -2562,6 +2572,9 @@ local Page = ui.component(function()
 			return true
 		elseif command and key == "c" then
 			copy_selected()
+			return true
+		elseif command and key == "x" then
+			cut_selected()
 			return true
 		elseif command and key == "v" then
 			paste_cells()
