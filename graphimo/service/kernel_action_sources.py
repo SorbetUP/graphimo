@@ -85,6 +85,32 @@ def notebook_action_source(action: str, encoded_payload: str) -> str:
                 "        result = {'ok': False, 'error': {'code': 'restore_failed', 'message': str(exc), 'rollback_errors': rollback_errors}}",
             ]
         )
+    elif action == "duplicate_cells":
+        common.extend(
+            [
+                "    records = payload.get('records')",
+                "    if not isinstance(records, list) or not 1 <= len(records) <= 128: raise ValueError('invalid_records: expected 1-128 cell records')",
+                "    sources = []",
+                "    total_size = 0",
+                "    for record in records:",
+                "        if not isinstance(record, dict) or not isinstance(record.get('source'), str): raise ValueError('invalid_records: each cell record must have source text')",
+                "        source = record['source']; size = len(source.encode('utf-8')); total_size += size",
+                "        if size > 1048576 or total_size > 4194304: raise ValueError('invalid_records: duplicated cell sources exceed the size limit')",
+                "        sources.append(source)",
+                "    cloned_sources = sources",
+                "    for source in cloned_sources: compile(source, '<graphimo-duplicate>', 'exec')",
+                "    created = []",
+                "    try:",
+                "        for source in cloned_sources: created.append(ctx.create_cell(source, hide_code=False))",
+                "        result = {'ok': True, 'cell_ids': [str(cell_id) for cell_id in created]} ",
+                "    except Exception as exc:",
+                "        rollback_errors = []",
+                "        for cell_id in reversed(created):",
+                "            try: ctx.delete_cell(cell_id)",
+                "            except Exception as rollback_exc: rollback_errors.append(str(rollback_exc))",
+                "        result = {'ok': False, 'error': {'code': 'duplicate_failed', 'message': str(exc), 'rollback_errors': rollback_errors}}",
+            ]
+        )
     elif action == "delete":
         common.extend(
             [

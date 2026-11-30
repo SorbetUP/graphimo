@@ -6,6 +6,7 @@ import pytest
 
 from graphimo.application import GraphimoApplication
 from graphimo.components import ComponentError, ComponentLibrary
+from graphimo.instance import build_instance_source, parse_instance_source
 from graphimo.metablocks import GraphimoHostAPI
 
 NODE_SOURCE = '''"""A test component."""
@@ -302,6 +303,35 @@ def test_application_routes_live_notebook_intents_to_host(tmp_path: Path) -> Non
 
     assert application.execute("notebook.run", {"cell_id": "cell-1"}) == {"ok": True}
     assert calls == [("run", {"cell_id": "cell-1"})]
+
+
+def test_application_clones_graphimo_instances_before_sending_them_to_marimo(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "notebook.py"
+    project.write_text("# marimo project\n", encoding="utf-8")
+    source, original = build_instance_source(
+        "normalize", {"value": "data"}, instance_id="4f2a7c91", component_path="normalize.py"
+    )
+    calls: list[tuple[str, dict[str, object]]] = []
+    host = GraphimoHostAPI(
+        "project",
+        project,
+        invoke_notebook=lambda action, args: calls.append((action, args)) or {"ok": True},
+    )
+    application = GraphimoApplication(host)
+
+    result = application.execute("notebook.duplicate_cells", {"records": [{"source": source}]})
+    assert result["ok"] is True
+    assert len(result["records"]) == 1
+    action, args = calls[0]
+    cloned = args["records"][0]["source"]
+    parsed = parse_instance_source(cloned)
+    assert action == "duplicate_cells"
+    assert parsed is not None
+    assert parsed.instance_id != original.instance_id
+    assert parsed.result_var != original.result_var
+    assert "4f2a7c91" not in cloned
 
 
 def test_application_add_component_uses_the_attached_marimo_host(tmp_path: Path) -> None:

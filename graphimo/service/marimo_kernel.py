@@ -322,6 +322,7 @@ class MarimoKernelPort:
             "inspect",
             "add_cell",
             "restore_cells",
+            "duplicate_cells",
             "connect",
             "run",
             "delete",

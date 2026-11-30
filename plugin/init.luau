@@ -568,8 +568,11 @@ local Page = ui.component(function()
 		if z ~= "" then ui.after(900, function() if zoom_toast:peek() == z then zoom_toast:set("") end end) end
 	end)
 	local wire_cursor = ui.use_state(nil) -- reactive cursor while dragging a wire, feeds the pending edge
-	local undo_stack, redo_stack = {}, {}
-	local history_busy = false
+	local history_state = {
+		undo = ui.use_state({}),
+		redo = ui.use_state({}),
+		busy = ui.use_state(false),
+	}
 
 	local function cells_now()
 		return snapshot:get().cells or {}
@@ -2254,9 +2257,8 @@ local Page = ui.component(function()
 
 	local function push_history(action)
 		action.context = history_context()
-		table.insert(undo_stack, action)
-		if #undo_stack > 50 then table.remove(undo_stack, 1) end
-		table.clear(redo_stack)
+		require("./history_stack").push(history_state.undo, action, 50)
+		history_state.redo:set({})
 	end
 
 	local function records_for_ids(ids, cells)
@@ -2313,26 +2315,26 @@ local Page = ui.component(function()
 	end
 
 	local function move_history(source_stack, destination_stack, undoing)
-		if history_busy then return true end
-		local action = table.remove(source_stack)
+		if history_state.busy:peek() then return true end
+		local action = require("./history_stack").pop(source_stack)
 		if not action then
 			notice:set(if undoing then "Nothing to undo" else "Nothing to redo")
 			return true
 		end
 		if action.context ~= history_context() then
-			table.insert(source_stack, action)
+			require("./history_stack").push(source_stack, action)
 			notice:set("This history entry belongs to another notebook or scope")
 			return true
 		end
 		if action.kind == "layout" then
 			positions:set(clone_positions(if undoing then action.before else action.after))
 			save_positions()
-			table.insert(destination_stack, action)
+			require("./history_stack").push(destination_stack, action)
 			notice:set(if undoing then "Undid block movement" else "Redid block movement")
 			return true
 		end
 		if action.kind == "edit" then
-			history_busy = true
+			history_state.busy:set(true)
 			local expected_source = if undoing then action.after else action.before
 			local replacement_source = if undoing then action.before else action.after
 			observe(if undoing then "Undo source edit" else "Redo source edit", function()
@@ -2343,18 +2345,18 @@ local Page = ui.component(function()
 					source = replacement_source,
 				})
 			end, function()
-				history_busy = false
-				table.insert(destination_stack, action)
+				history_state.busy:set(false)
+				require("./history_stack").push(destination_stack, action)
 				notice:set(if undoing then "Undid the connection change" else "Redid the connection change")
 				refresh_graph()
 			end, function(err)
-				history_busy = false
-				table.insert(source_stack, action)
+				history_state.busy:set(false)
+				require("./history_stack").push(source_stack, action)
 				notice:set("Could not update source history: " .. tostring(err))
 			end)
 			return true
 		end
-		history_busy = true
+		history_state.busy:set(true)
 		local target_records = if undoing then action.before_records else action.after_records
 		local previous_ids = action.current_ids or {}
 		delete_history_ids(previous_ids, 1, {}, function(deleted, delete_error)
@@ -2368,8 +2370,8 @@ local Page = ui.component(function()
 					if deleted_set[record.id] then table.insert(repair, record) end
 				end
 				local finish = function()
-					history_busy = false
-					table.insert(source_stack, action)
+					history_state.busy:set(false)
+					require("./history_stack").push(source_stack, action)
 					notice:set("Could not update block history: " .. tostring(delete_error))
 					refresh_graph()
 				end
@@ -2403,8 +2405,8 @@ local Page = ui.component(function()
 							positions:set(rollback_positions)
 							action.current_ids = {}
 							for _, item in rollback do table.insert(action.current_ids, item.id) end
-							history_busy = false
-							table.insert(source_stack, action)
+							history_state.busy:set(false)
+							require("./history_stack").push(source_stack, action)
 							notice:set("History restore failed: " .. tostring(restore_error) .. (if rollback_error then "; rollback failed: " .. tostring(rollback_error) else ""))
 							refresh_graph()
 						end)
@@ -2418,14 +2420,14 @@ local Page = ui.component(function()
 				end
 				positions:set(restored_positions)
 				action.current_ids = ids
-				history_busy = false
+				history_state.busy:set(false)
 				if #ids > 0 then
 					selected:set(ids[#ids]); local many = {}; for _, id in ids do many[id] = true end; selected_many:set(many)
 				else
 					selected:set(""); selected_many:set({})
 				end
 				save_positions()
-				table.insert(destination_stack, action)
+				require("./history_stack").push(destination_stack, action)
 				notice:set(if undoing then "Undid the last Graphimo change" else "Redid the Graphimo change")
 				refresh_graph()
 			end)
@@ -2436,34 +2438,34 @@ local Page = ui.component(function()
 	local function move_history_for_active_scope(action, label)
 		local metablock_id = active_metablock:peek()
 		if metablock_id == "" then return false end
-		if history_busy then return true end
+		if history_state.busy:peek() then return true end
 		if metablock_history:peek().stale then
 			notice:set("MetaBlock history is stale because its saved graph changed outside this session")
 			return true
 		end
-		history_busy = true
+		history_state.busy:set(true)
 		local path = project_root_path:peek() ~= "" and project_root_path:peek() or (notebook_snapshot:peek().notebook.path or "")
 		observe(label, function()
 			return Service.execute(zeron, path, action, { metablock_id = metablock_id, scope = active_metablock_scope:peek() })
 		end, function(value)
-			history_busy = false
+			history_state.busy:set(false)
 			metablock_history:set(value.history or { undo_depth = 0, redo_depth = 0, stale = false })
 			local idle_message = if action == "metablock.undo" then "Nothing to undo in this MetaBlock" else "Nothing to redo in this MetaBlock"
 			notice:set(if value.changed == false then idle_message else label .. " completed")
 			refresh_metablock()
 		end, function(err)
-			history_busy = false
+			history_state.busy:set(false)
 			notice:set(label .. " failed: " .. tostring(err))
 		end)
 		return true
 	end
 	local function undo_canvas()
 		if move_history_for_active_scope("metablock.undo", "Undo MetaBlock change") then return true end
-		return move_history(undo_stack, redo_stack, true)
+		return move_history(history_state.undo, history_state.redo, true)
 	end
 	local function redo_canvas()
 		if move_history_for_active_scope("metablock.redo", "Redo MetaBlock change") then return true end
-		return move_history(redo_stack, undo_stack, false)
+		return move_history(history_state.redo, history_state.undo, false)
 	end
 
 	-- Clipboard of selected cells (sources + positions), also exported to the
@@ -2488,19 +2490,37 @@ local Page = ui.component(function()
 		local project_path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 		if project_path == "" then notice:set("Open a notebook first"); return end
 		observe("Paste blocks", function()
-			return Service.execute(zeron, project_path, "notebook.restore_cells", { records = records })
+			return Service.execute(zeron, project_path, "notebook.duplicate_cells", { records = records })
 		end, function(result)
 			local new_ids = result.cell_ids or {}
+			local duplicated_records = result.records or {}
+			if #new_ids ~= #duplicated_records then
+				notice:set("Paste completed, but marimo returned incomplete undo data")
+				refresh_graph()
+				return
+			end
 			local ps = clone_positions(positions:peek())
+			local history_records = {}
 			local min_x, min_y = math.huge, math.huge
 			for _, record in records do
 				min_x = math.min(min_x, record.x or 0); min_y = math.min(min_y, record.y or 0)
 			end
 			for index, cell_id in new_ids do
-				local record = records[index] or {}
+				local record = duplicated_records[index] or {}
 				ps[cell_id] = { x = (record.x or min_x) + 40, y = (record.y or min_y) + 40 }
+				table.insert(history_records, {
+					source = record.source,
+					x = ps[cell_id].x,
+					y = ps[cell_id].y,
+				})
 			end
 			positions:set(ps)
+			push_history({
+				kind = "cells",
+				before_records = {},
+				after_records = history_records,
+				current_ids = new_ids,
+			})
 			save_positions()
 			notice:set("Pasted " .. #new_ids .. " block(s)")
 			refresh_graph()
@@ -3895,26 +3915,28 @@ local Page = ui.component(function()
 			end, pointer_events = "none" },
 			ui.div {
 				absolute = true, left = 0, top = 0, right = 0, bottom = 0, pointer_events = "auto",
+				-- Keyboard shortcuts belong to the actual pointer surface. The drawing
+				-- canvas below is pointer-transparent and is not a reliable native
+				-- focus target on every Zeron host.
+				ref = canvas_keyboard,
+				focusable = true,
+				on_key = on_canvas_key,
+				on_key_up = function(key)
+					local k = string.lower(tostring(key))
+					if k == " " or k == "space" then
+						host.space(false)
+					end
+				end,
 				on_press = host.on_press, on_pointer_move = host.on_move, on_release = host.on_release,
 				on_wheel = host.on_wheel,
+				on_mount = function(el)
+					el:focus()
+					ui.after(150, function()
+						if url:peek() ~= "" and session_id:peek() ~= "" then refresh_sessions() end
+					end)
+				end,
 
-				ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function() end, pointer_events = "none",
-					ref = canvas_keyboard,
-					focusable = true,
-					on_key = on_canvas_key,
-					on_key_up = function(key)
-						local k = string.lower(tostring(key))
-						if k == " " or k == "space" then
-							host.space(false)
-						end
-					end,
-					on_mount = function(el)
-						el:focus()
-						ui.after(150, function()
-							if url:peek() ~= "" and session_id:peek() ~= "" then refresh_sessions() end
-						end)
-					end,
-				},
+				ui.canvas { absolute = true, left = 0, top = 0, w_full = true, h_full = true, draw = function() end, pointer_events = "none" },
 			},
 
 			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, pointer_events = "none",
@@ -3955,12 +3977,12 @@ local Page = ui.component(function()
 				Surface.pill(ui, {
 					ui.row { items = "center", gap = "$space.1",
 						IconButton { icon = "arrow-left", label = "Undo", tone = "quiet", size = "sm", disabled = function()
-							if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_busy or history.stale or history.undo_depth == 0 end
-							return #undo_stack == 0 or history_busy
+							if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_state.busy:get() or history.stale or history.undo_depth == 0 end
+							return #history_state.undo:get() == 0 or history_state.busy:get()
 						end, on_click = undo_canvas },
 						IconButton { icon = "arrow-right", label = "Redo", tone = "quiet", size = "sm", disabled = function()
-							if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_busy or history.stale or history.redo_depth == 0 end
-							return #redo_stack == 0 or history_busy
+							if active_metablock:get() ~= "" then local history = metablock_history:get(); return history_state.busy:get() or history.stale or history.redo_depth == 0 end
+							return #history_state.redo:get() == 0 or history_state.busy:get()
 						end, on_click = redo_canvas },
 					},
 				}),

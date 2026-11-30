@@ -15,6 +15,7 @@ from .components import ComponentLibrary
 from .block_creation import create_empty_block
 from .controls import control_catalog, create_control_source
 from .groups import GroupLibrary, create_group_from_selection
+from .instance import duplicate_instance_sources
 from .metablocks import GraphimoHostAPI, MetaBlockAddonManager
 
 
@@ -96,6 +97,7 @@ class GraphimoApplication:
             "notebook.inspect": lambda value: self._invoke_notebook("inspect", value),
             "notebook.add_cell": lambda value: self._invoke_notebook("add_cell", value),
             "notebook.restore_cells": lambda value: self._invoke_notebook("restore_cells", value),
+            "notebook.duplicate_cells": self._duplicate_cells,
             "notebook.connect": lambda value: self._invoke_notebook("connect", value),
             "notebook.run": lambda value: self._invoke_notebook("run", value),
             "notebook.delete": lambda value: self._invoke_notebook("delete", value),
@@ -629,6 +631,24 @@ class GraphimoApplication:
         if not isinstance(stats, dict):
             raise TypeError("ArtifactStore stats() must return an object")
         return {"stats": stats}
+
+    def _duplicate_cells(self, args: dict[str, Any]) -> Any:
+        records = args.get("records")
+        if not isinstance(records, list) or not 1 <= len(records) <= 128:
+            raise ValueError("records must contain 1-128 notebook cells")
+        sources: list[str] = []
+        for record in records:
+            if not isinstance(record, dict) or not isinstance(record.get("source"), str):
+                raise ValueError("each duplicated cell must contain source text")
+            sources.append(record["source"])
+        cloned_sources = duplicate_instance_sources(sources)
+        cloned_records = [
+            {**record, "source": source} for record, source in zip(records, cloned_sources)
+        ]
+        result = self._invoke_notebook("duplicate_cells", {"records": cloned_records})
+        if isinstance(result, dict) and result.get("ok") is True:
+            return {**result, "records": cloned_records}
+        return result
 
     def _invoke_notebook(self, action: str, args: dict[str, Any]) -> Any:
         invoke = self.host.invoke_notebook

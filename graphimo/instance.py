@@ -237,6 +237,53 @@ def build_instance_source(
     )
 
 
+def duplicate_instance_sources(sources: list[str]) -> list[str]:
+    """Clone marked Graphimo instance cells with fresh IDs and internal refs.
+
+    Ordinary Python source is preserved verbatim. Marimo cell IDs are created
+    separately by the kernel; this helper only updates Graphimo-owned IDs and
+    references between instances in the copied selection.
+    """
+    if not isinstance(sources, list) or len(sources) > 128:
+        raise ValueError("sources must be a list containing at most 128 strings")
+    if any(not isinstance(source, str) for source in sources):
+        raise ValueError("every source must be text")
+
+    specs = [parse_instance_source(source) for source in sources]
+    cloned_ids = {index: new_instance_id() for index, spec in enumerate(specs) if spec is not None}
+    remapped_results = {
+        spec.result_var: result_variable(spec.node_name, cloned_ids[index])
+        for index, spec in enumerate(specs)
+        if spec is not None
+    }
+    cloned: list[str] = []
+    for index, (source, spec) in enumerate(zip(sources, specs, strict=True)):
+        if spec is None:
+            updated = source
+        else:
+            bindings = {
+                binding.input_name: _remap_identifiers(binding.expression, remapped_results)
+                for binding in spec.bindings
+            }
+            updated, _ = build_instance_source(
+                spec.node_name,
+                bindings,
+                instance_id=cloned_ids[index],
+                component_path=spec.component_path,
+            )
+        # Downstream copied ordinary cells may refer to a copied Graphimo
+        # instance. Replace complete identifiers, never substrings.
+        updated = _remap_identifiers(updated, remapped_results)
+        cloned.append(updated)
+    return cloned
+
+
+def _remap_identifiers(source: str, mapping: Mapping[str, str]) -> str:
+    for old_name, new_name in mapping.items():
+        source = re.sub(rf"\b{re.escape(old_name)}\b", new_name, source)
+    return source
+
+
 def parse_instance_source(source: str) -> InstanceSpec | None:
     """Recognize only a single, marked, direct node-call assignment."""
     if not isinstance(source, str):

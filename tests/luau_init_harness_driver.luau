@@ -109,7 +109,7 @@ local function collect_buttons(tree)
 	walk(tree, function(node)
 		local props = node.props or {}
 		if type(props.on_click) == "function" then
-			table.insert(buttons, { label = tostring(props.label or props[1] or ""), fn = props.on_click, kind = node.__kind or "?" })
+			table.insert(buttons, { label = tostring(props.label or props[1] or ""), fn = props.on_click, kind = node.__kind or "?", disabled = props.disabled })
 		end
 	end)
 	return buttons
@@ -243,6 +243,12 @@ local c1, c2, point
 if not canvas_pointer_surface then
 	fail("canvas pointer event surface was not found")
 else
+	if canvas_pointer_surface.on_key ~= on_key_handler then
+		fail("canvas keyboard handler must share the focusable pointer surface")
+	end
+	if canvas_pointer_surface.focusable ~= true or canvas_pointer_surface.ref ~= canvas_key_ref then
+		fail("canvas pointer surface must own the focusable keyboard ref")
+	end
 	-- Fit with the actual canvas shortcut so the known fixture cell lies in the
 	-- viewport, then click its computed center through the host.
 	if canvas_key_ref then canvas_key_ref:peek().focus() end
@@ -347,21 +353,21 @@ if not clicked_cell then fail("host click plus Cmd+C did not serialize a selecte
 
 local restore_count_before = 0
 for _, request in registry.service_requests do
-	if request.action == "notebook.restore_cells" then restore_count_before += 1 end
+		if request.action == "notebook.duplicate_cells" then restore_count_before += 1 end
 end
 if dispatch_canvas_key({ key = "v", ctrl = true }, "Ctrl+V") then
 	drain_after(100)
 	local restore_count_after, restore_request = 0, nil
 	for _, request in registry.service_requests do
-		if request.action == "notebook.restore_cells" then restore_count_after += 1; restore_request = request end
+		if request.action == "notebook.duplicate_cells" then restore_count_after += 1; restore_request = request end
 	end
 	if restore_count_after ~= restore_count_before + 1 or type(restore_request) ~= "table" then
-		fail("Ctrl+V did not issue exactly one notebook.restore_cells request")
+		fail("Ctrl+V did not issue exactly one notebook.duplicate_cells request")
 	else
 		local records = restore_request.args and restore_request.args.records or {}
 		if #records ~= 1 or not clicked_cell or records[1].source ~= clicked_cell.source
 			or records[1].x ~= clicked_cell.x or records[1].y ~= clicked_cell.y then
-			fail("notebook.restore_cells did not receive the copied source and position")
+			fail("notebook.duplicate_cells did not receive the copied source and position")
 		end
 		local new_id = registry.restored_ids[#registry.restored_ids]
 		local saved_layout
@@ -373,6 +379,27 @@ if dispatch_canvas_key({ key = "v", ctrl = true }, "Ctrl+V") then
 		if not new_id or not saved_layout or saved_layout.x ~= clicked_cell.x + 40 or saved_layout.y ~= clicked_cell.y + 40 then
 			fail("paste did not save the returned cell ID at the copied position offset by +40,+40")
 		end
+		tree = page.build({})
+		local undo_button, redo_button
+		for _, button in collect_buttons(tree) do
+			if button.label == "Undo" then undo_button = button end
+			if button.label == "Redo" then redo_button = button end
+		end
+		local undo_disabled = if not undo_button then true elseif type(undo_button.disabled) == "function" then undo_button.disabled() else undo_button.disabled == true
+		if undo_disabled then fail("Undo stayed disabled after pasting a block") end
+		if undo_button then guard("undo pasted block", undo_button.fn); drain_after(100) end
+		local deleted_paste = false
+		for _, request in registry.service_requests do
+			if request.action == "notebook.delete" and request.args and request.args.cell_id == new_id then deleted_paste = true end
+		end
+		if not deleted_paste then fail("Undo did not delete the pasted marimo cell") end
+		tree = page.build({})
+		for _, button in collect_buttons(tree) do
+			if button.label == "Redo" then redo_button = button end
+		end
+		local redo_disabled = if not redo_button then true elseif type(redo_button.disabled) == "function" then redo_button.disabled() else redo_button.disabled == true
+		if redo_disabled then fail("Redo stayed disabled after undoing the pasted block") end
+		if redo_button then guard("redo pasted block", redo_button.fn); drain_after(100) end
 	end
 end
 

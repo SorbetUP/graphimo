@@ -91,7 +91,7 @@ local function service_result(request_text)
 	end
 	if string.find(request_text, '"action":"notebook.run"', 1, true) then return { ok = true } end
 	if string.find(request_text, '"action":"notebook.delete"', 1, true) then return { ok = true } end
-	if request.action == "notebook.restore_cells" then
+	if request.action == "notebook.restore_cells" or request.action == "notebook.duplicate_cells" then
 		local cell_ids = {}
 		for _, record in request.args.records or {} do
 			restore_counter += 1
@@ -102,7 +102,7 @@ local function service_result(request_text)
 				id = cell_id, source = record.source, status = "idle", refs = {}, defs = {},
 			})
 		end
-		return { cell_ids = cell_ids }
+		return { ok = true, cell_ids = cell_ids, records = request.args.records or {} }
 	end
 	if string.find(request_text, '"action":"control.add"', 1, true) then
 		return { control_cell_id = "cc1", value_cell_id = "vc1", control_source = "# Graphimo control: slider\n", value_source = "v = 1\n", label = "Slider", value_name = "v" }

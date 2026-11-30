@@ -11,6 +11,7 @@ NOTEBOOK_ACTIONS = [
     "inspect",
     "add_cell",
     "restore_cells",
+    "duplicate_cells",
     "connect",
     "run",
     "delete",
@@ -64,6 +65,15 @@ def test_empty_marimo_cell_is_rejected_without_creating_a_cell() -> None:
     source = notebook_action_source("add_cell", _payload())
     assert "empty_cell_source" in source
     assert "Graphimo does not create empty marimo cells; use block.add" in source
+
+
+def test_duplicate_cells_uses_precloned_sources_and_rolls_back_partial_creation() -> None:
+    source = notebook_action_source("duplicate_cells", _payload())
+    assert _compiles(source)
+    assert "cloned_sources = sources" in source
+    assert "from graphimo import duplicate_instance_sources" not in source
+    assert "duplicate_failed" in source
+    assert "ctx.delete_cell(cell_id)" in source
 
 
 def test_metablock_action_source_compiles() -> None:

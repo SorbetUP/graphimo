@@ -28,6 +28,7 @@ PLUGIN_MODULES = [
     "snapshot_normalizer",
     "code_editor_save",
     "block_clipboard",
+    "history_stack",
     "logs_panel",
     "safe_action",
     "safe_observe",
@@ -395,6 +396,24 @@ def test_interaction_state_machine_scenarios() -> None:
     )
     assert result.returncode == 0 and "INTERACTION_OK" in result.stdout, (
         f"interaction scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
+def test_history_stack_detaches_actions_from_frozen_reactive_state() -> None:
+    """Undo/redo mutates transient action fields; reactive state values are frozen."""
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for history stack scenarios")
+    result = subprocess.run(
+        [luau, "tests/test_history_stack.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "HISTORY_STACK_OK" in result.stdout, (
+        f"history stack scenarios failed:\n{result.stdout}\n{result.stderr}"
     )
 
 

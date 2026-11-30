@@ -10,6 +10,7 @@ from graphimo import (
     build_instance_source,
     disconnect_instance_source,
     disable_instance_source,
+    duplicate_instance_sources,
     enable_instance_source,
     new_instance_id,
     output_expression,
@@ -70,6 +71,32 @@ def test_build_parse_round_trip_and_safe_rejection() -> None:
     assert parse_instance_source(source + "\nprint('extra statement')") is None
     assert parse_instance_source(source.replace("g_scale_0123abcd", "other")) is None
     assert parse_instance_source(source.replace("scale(\n", "scale(*values,\n")) is None
+
+
+def test_duplicate_instance_sources_get_fresh_ids_and_remap_selected_edges() -> None:
+    upstream, upstream_spec = build_instance_source("load_data", {}, instance_id="a1b2c3d4")
+    downstream, downstream_spec = build_instance_source(
+        "normalize",
+        {"dataset": upstream_spec.result_var},
+        instance_id="b2c3d4e5",
+    )
+    follower = f"preview = {upstream_spec.result_var}[0]\n"
+
+    cloned = duplicate_instance_sources([upstream, downstream, follower])
+    cloned_upstream = parse_instance_source(cloned[0])
+    cloned_downstream = parse_instance_source(cloned[1])
+    assert cloned_upstream is not None and cloned_downstream is not None
+    assert cloned_upstream.instance_id not in {
+        upstream_spec.instance_id,
+        downstream_spec.instance_id,
+    }
+    assert cloned_downstream.instance_id not in {
+        upstream_spec.instance_id,
+        downstream_spec.instance_id,
+    }
+    assert cloned_downstream.bindings[0].expression == cloned_upstream.result_var
+    assert cloned[2] == f"preview = {cloned_upstream.result_var}[0]\n"
+    assert cloned[0] != upstream and cloned[1] != downstream
 
 
 def test_reconnect_changes_only_the_requested_binding() -> None:

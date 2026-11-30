@@ -24,6 +24,7 @@ _MAX_OPERATION_JOURNAL = 256
 _NOTEBOOK_KERNEL_ACTIONS = frozenset(
     {
         "notebook.edit_guarded",
+        "notebook.duplicate_cells",
         "block.add",
         "component.add",
         "component.function.rename",
