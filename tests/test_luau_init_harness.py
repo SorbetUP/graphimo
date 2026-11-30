@@ -30,6 +30,7 @@ PLUGIN_MODULES = [
     "block_clipboard",
     "logs_panel",
     "safe_action",
+    "safe_observe",
     "auto_save",
     "title_editor",
     "scope_layout",
@@ -457,6 +458,23 @@ def test_safe_action_contains_and_reports_ui_failures() -> None:
     )
     assert result.returncode == 0 and "SAFE_ACTION_OK" in result.stdout, (
         f"safe action scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
+def test_safe_observe_contains_async_transport_and_callback_failures() -> None:
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for async transport guard tests")
+    result = subprocess.run(
+        [luau, "tests/test_safe_observe.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "SAFE_OBSERVE_OK" in result.stdout, (
+        f"safe observe scenarios failed:\n{result.stdout}\n{result.stderr}"
     )
 
 

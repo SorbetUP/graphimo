@@ -9,6 +9,7 @@ local CodeEditorSave = require("./code_editor_save")
 local BlockClipboard = require("./block_clipboard")
 local LogsPanel = require("./logs_panel")
 local SafeAction = require("./safe_action")
+local SafeObserve = require("./safe_observe")
 local ScopeLayout = require("./scope_layout")
 local PanelDrawers = require("./panel_drawers")
 local InteractionHost = require("./interaction_host")
@@ -617,41 +618,7 @@ local Page = ui.component(function()
 	end)
 
 	observe = function(label, start, on_success, on_failure)
-		local function report_failure(err)
-			local detail = err
-			if type(err) == "table" and type(err.error) == "table" then detail = err.error.message or err.error.code or "Marimo operation failed" end
-			local message = label .. " failed: " .. tostring(detail)
-			log(message, "error")
-			if on_failure then pcall(on_failure, detail) end
-		end
-		local ok, promise = pcall(start)
-		if not ok then
-			local message = label .. " failed to start: " .. tostring(promise)
-			log(message, "error")
-			if on_failure then on_failure(promise) end
-			return
-		end
-		local valid, after = pcall(function() return promise and promise.after end)
-		if not valid or type(after) ~= "function" then
-			local message = label .. " failed: Zeron returned no request promise; check Graphimo's curl/python3 permissions"
-			log(message, "error")
-			if on_failure then on_failure(message) end
-			return
-		end
-		log(label .. " started")
-		promise:after(function(value)
-			if type(value) == "table" and value.ok == false then
-				report_failure(value)
-				return
-			end
-			log(label .. " completed")
-			if on_success then
-				local success, err = pcall(on_success, value)
-				if not success then report_failure(err) end
-			end
-		end, function(err)
-			report_failure(err)
-		end)
+		return SafeObserve.run(label, start, on_success, on_failure, log)
 	end
 
 	local function positioned_cells()

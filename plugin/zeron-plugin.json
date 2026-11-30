@@ -1,7 +1,7 @@
 {
   "id": "graphimo",
   "name": "Graphimo",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "description": "A live canvas view over marimo notebooks.",
   "entry": "init.luau",
   "icon": "graphimo.svg",
