@@ -35,7 +35,8 @@ end
 local function eval_cond(cond)
 	if type(cond) == "function" then
 		local ok, v = pcall(cond)
-		return ok and v or nil
+		if not ok then fail("ui.show condition: " .. tostring(v)); return nil end
+		return v
 	end
 	if type(cond) == "table" and type(cond.get) == "function" then return cond:get() end
 	return cond
@@ -52,10 +53,9 @@ local function walk(node, visit)
 	end
 	if node.__presence then
 		local ok, watched = pcall(node.watch)
-		if ok then
-			local rok, rendered = pcall(node.render, watched)
-			if rok then walk(rendered, visit) else fail("presence render: " .. tostring(rendered)) end
-		end
+		if not ok then fail("presence watch: " .. tostring(watched)); return end
+		local rok, rendered = pcall(node.render, watched)
+		if rok then walk(rendered, visit) else fail("presence render: " .. tostring(rendered)) end
 		return
 	end
 	if node.__each then
@@ -70,6 +70,13 @@ local function walk(node, visit)
 		return
 	end
 	visit(node)
+	for key, value in node.props or {} do
+		local name = tostring(key)
+		if type(value) == "function" and not string.match(name, "^on_")
+			and name ~= "draw" and name ~= "block_view" and name ~= "key" and name ~= "ref" then
+			guard("render getter " .. name .. " on " .. tostring(node.__kind or "?"), value)
+		end
+	end
 	for _, child in node do if type(child) == "table" then walk(child, visit) end end
 	for _, child in node.props or {} do walk(child, visit) end
 end
@@ -90,6 +97,13 @@ local function fake_event(overrides)
 	return e
 end
 
+local function click_canvas_cell(cell, point)
+	if not canvas_pointer_surface then fail("canvas pointer event surface was not found"); return end
+	local click = fake_event({ local_x = point.x, local_y = point.y, x = point.x, y = point.y, button = 0 })
+	guard("canvas press " .. tostring(cell.id), canvas_pointer_surface.on_press, click)
+	guard("canvas release " .. tostring(cell.id), canvas_pointer_surface.on_release, click)
+end
+
 local function collect_buttons(tree)
 	local buttons = {}
 	walk(tree, function(node)
@@ -108,7 +122,7 @@ local function collect_text_values(tree)
 		local value = (node.props or {})[1]
 		if type(value) == "function" then
 			local ok, result = pcall(value)
-			if ok then value = result end
+			if ok then value = result else fail("text getter: " .. tostring(result)) end
 		end
 		if type(value) == "string" then table.insert(values, value) end
 	end)
@@ -225,6 +239,7 @@ walk(tree, function(node)
 end)
 
 local clicked_cell
+local c1, c2, point
 if not canvas_pointer_surface then
 	fail("canvas pointer event surface was not found")
 else
@@ -232,11 +247,9 @@ else
 	-- viewport, then click its computed center through the host.
 	if canvas_key_ref then canvas_key_ref:peek().focus() end
 	dispatch_canvas_key({ key = "0", cmd = true }, "Cmd+0 before clipboard")
-	local c1, c2
 	for _, candidate in registry.inspect_payload.cells do
 		if candidate.id == "c1" then c1 = candidate elseif candidate.id == "c2" then c2 = candidate end
 	end
-	local point
 	if c1 and c2 then
 		local left, top = 400, 80
 		local right = 720 + Canvas.width
@@ -249,9 +262,7 @@ else
 	if not point then
 		fail("c2 fixture block was unavailable for canvas selection")
 	else
-		local click = fake_event({ local_x = point.x, local_y = point.y, x = point.x, y = point.y, button = 0 })
-		canvas_pointer_surface.on_press(click)
-		canvas_pointer_surface.on_release(click)
+		click_canvas_cell(c2, point)
 		if not canvas_key_ref or runtime.focused_element ~= canvas_key_ref:peek() then
 			fail("canvas host selection did not focus the keyboard element")
 		else
@@ -281,6 +292,55 @@ else
 			end
 		end
 	end
+end
+
+-- Reproduce the user path: select a real @node instance, click its visible
+-- Open code action, resolve component.function.read, then build/traverse the
+-- code drawer. This previously was not covered by the harness.
+if c1 and point then
+	local left, top = 400, 80
+	local right = 720 + Canvas.width
+	local bottom = math.max(top + Canvas.height(c1), top + Canvas.height(c2))
+	local scale = math.clamp(math.min((800 - 64) / (right - left), (600 - 64) / (bottom - top), 1.3), 0.35, 1.3)
+	local pan_x = (800 - (right - left) * scale) / 2 - left * scale
+	local pan_y = (600 - (bottom - top) * scale) / 2 - top * scale
+	local p1 = { x = pan_x + (400 + Canvas.width / 2) * scale, y = pan_y + (80 + Canvas.height(c1) / 2) * scale }
+	click_canvas_cell(c1, p1)
+	dispatch_canvas_key({ key = "2", shift = true }, "Shift+2 before Open code")
+	tree = page.build({})
+	local open_code
+	for _, button in collect_buttons(tree) do
+		if button.label == "Open code" then open_code = button.fn end
+	end
+	if not open_code then
+		-- The canvas shortcut is the same production callback and keeps this
+		-- scenario independent of whether the host renders card quick-actions.
+		guard("Open code keyboard action", function()
+			on_key_handler(fake_event({ key = "o" }))
+		end)
+	else
+		guard("Open code @node action", open_code)
+	end
+	drain_after(100)
+	local code_tree
+	guard("build code drawer after Open code", function() code_tree = page.build({}) end)
+	if code_tree then walk(code_tree, function(node)
+		if node.__kind == "code_editor" then
+			local props = node.props or {}
+			if props.language ~= "python" then fail("@node code editor did not use Python language") end
+			if type(props.readonly) ~= "boolean" then fail("@node code editor readonly prop must be boolean") end
+			if type(props.value) ~= "table" or type(props.value.peek) ~= "function" then
+				fail("@node code editor value is not a readable state")
+			elseif props.value:peek() ~= "@node\ndef load_digits() -> tuple:\n    return 1, 2\n" then
+				fail("@node source was not loaded into the code editor")
+			end
+		end
+	end) end
+	local read_requested = false
+	for _, request in registry.service_requests do
+		if request.action == "component.function.read" then read_requested = true end
+	end
+	if not read_requested then fail("Open code did not request the selected @node source") end
 end
 
 if not clicked_cell then fail("host click plus Cmd+C did not serialize a selected fixture block") end

@@ -65,6 +65,14 @@ local function service_result(request_text)
 	end
 	if string.find(request_text, '"action":"notebook.inspect"', 1, true) then return inspect_payload end
 	if string.find(request_text, '"action":"component.list"', 1, true) then return components_payload end
+	if string.find(request_text, '"action":"component.function.read"', 1, true) then
+		return {
+			source = "@node\ndef load_digits() -> tuple:\n    return 1, 2\n",
+			function_sha256 = "function-hash",
+			source_sha256 = "source-hash",
+			source_mode = "module",
+		}
+	end
 	if string.find(request_text, '"action":"component.refresh_instances"', 1, true) then return { changed_cells = {} } end
 	if string.find(request_text, '"action":"component.write"', 1, true) then return { valid = true, nodes = {} } end
 	if string.find(request_text, '"action":"component.add"', 1, true) then

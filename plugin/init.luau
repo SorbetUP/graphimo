@@ -8,6 +8,7 @@ local SnapshotNormalizer = require("./snapshot_normalizer")
 local CodeEditorSave = require("./code_editor_save")
 local BlockClipboard = require("./block_clipboard")
 local LogsPanel = require("./logs_panel")
+local SafeAction = require("./safe_action")
 local ScopeLayout = require("./scope_layout")
 local PanelDrawers = require("./panel_drawers")
 local InteractionHost = require("./interaction_host")
@@ -463,6 +464,9 @@ local Page = ui.component(function()
 	local space_held = ui.use_state(false)
 	local zoom_toast = ui.use_state("")
 	local fitted_once = ui.use_state(false)
+	-- open_code_panel is declared before the async observer implementation;
+	-- forward-declare it so its closure captures this local, not a nil global.
+	local observe
 
 	local function update_setting(key, value)
 		local next = table.clone(ui_settings:get() or {})
@@ -605,8 +609,14 @@ local Page = ui.component(function()
 		end
 		print("[Graphimo] " .. entry)
 	end
+	active_code_editor_commands.open = SafeAction.wrap("Open code", open_code_panel, function(label, err)
+		code_load_busy:set(false)
+		local message = label .. " action failed: " .. tostring(err)
+		log(message, "error")
+		notice:set("Could not open code: " .. tostring(err))
+	end)
 
-	local function observe(label, start, on_success, on_failure)
+	observe = function(label, start, on_success, on_failure)
 		local function report_failure(err)
 			local detail = err
 			if type(err) == "table" and type(err.error) == "table" then detail = err.error.message or err.error.code or "Marimo operation failed" end
@@ -2121,7 +2131,7 @@ local Page = ui.component(function()
 							return selected_many:get()[id] == true and (ui_settings:get() or {}).quick_actions ~= "never" and zoom:get() >= 0.85
 						end, ui.row { items = "center", gap = "$space.1", shrink = 0, pointer_events = "auto",
 							IconButton { icon = "action-play", label = "Run", tone = "quiet", size = "sm", disabled = function() return active_metablock:get() ~= "" end, on_click = function() run_selected() end },
-							IconButton { icon = "file-code", label = "Open code", tone = "quiet", size = "sm", disabled = function() return active_metablock:get() ~= "" end, on_click = function() open_code_panel(id) end },
+							IconButton { icon = "file-code", label = "Open code", tone = "quiet", size = "sm", disabled = function() return active_metablock:get() ~= "" end, on_click = function() active_code_editor_commands.open(id) end },
 							IconButton { icon = "trash-bin-minimalistic", label = "Delete", tone = "quiet", size = "sm", on_click = function() delete_selected(id) end },
 						}),
 					},
@@ -2570,14 +2580,14 @@ local Page = ui.component(function()
 			run_selected()
 			return true
 		elseif key == "o" and not command then
-			open_code_panel()
+			active_code_editor_commands.open()
 			return true
 		elseif key == "arrowleft" then nudge_selected(if e.shift then -1 else -10, 0); return true
 		elseif key == "arrowright" then nudge_selected(if e.shift then 1 else 10, 0); return true
 		elseif key == "arrowup" then nudge_selected(0, if e.shift then -1 else -10); return true
 		elseif key == "arrowdown" then nudge_selected(0, if e.shift then 1 else 10); return true
 		elseif key == "enter" then
-			open_code_panel()
+			active_code_editor_commands.open()
 			return true
 		elseif key == "contextmenu" or key == "menu" or (key == "f10" and e.shift == true) then
 			local cell = Canvas.node(snapshot:peek().cells or {}, selected:peek())
@@ -2757,7 +2767,7 @@ local Page = ui.component(function()
 			session_active = session_id:peek() ~= "",
 			in_metablock = active_metablock:peek() ~= "",
 		}, {
-			open_code = function() open_code_panel() end,
+			open_code = function() active_code_editor_commands.open() end,
 			run = function() run_selected() end,
 			copy = function() copy_selected() end,
 			duplicate = function() duplicate_selected() end,
@@ -2976,7 +2986,7 @@ local Page = ui.component(function()
 		selected = selected, selected_many = selected_many,
 		canvas = canvas, canvas_keyboard = canvas_keyboard, wire_cursor = wire_cursor,
 		select_cell = select_cell, selected_ids = selected_ids, clone_positions = clone_positions,
-		interactive_cells = interactive_cells, open_code_panel = open_code_panel,
+		interactive_cells = interactive_cells, open_code_panel = active_code_editor_commands.open,
 		open_library_drawer = open_library_drawer,
 		close_library_drawer = close_library_drawer,
 		close_right_panel = close_right_panel,
@@ -3843,7 +3853,9 @@ local Page = ui.component(function()
 			CodeEditor {
 				value = code_buffer,
 				language = "python",
-				readonly = function() return code_load_busy:get() end,
+				-- CodeEditor.readonly is a boolean prop, not a reactive getter.
+				-- Rebuilding with the busy state disables edits until source arrives.
+				readonly = code_load_busy:get(),
 				line_numbers = true,
 				wrap = true,
 				status = true,
@@ -3937,7 +3949,7 @@ local Page = ui.component(function()
 							selected = selected, active_metablock = active_metablock, grid = grid, url = url,
 						}, {
 							choose_notebook = choose_notebook, create_notebook = create_notebook,
-							open_code = open_code_panel, open_logs = function() open_right_panel("logs") end,
+							open_code = active_code_editor_commands.open, open_logs = function() open_right_panel("logs") end,
 							open_settings = function() settings_open:set(true) end, fit = fit,
 							zoom_reset = function() zoom_at(1, (canvas.width or 0) / 2, (canvas.height or 0) / 2) end,
 							toggle_grid = function() grid:set(not grid:peek()) end,
@@ -4009,7 +4021,7 @@ local Page = ui.component(function()
 								if active_metablock:get() ~= "" then return "MetaBlock" end
 								return if panel_mode:get() == "logs" then "Logs" else "Code"
 							end, style = "label", grow = 1 },
-							Button { "Code", tone = function() return if panel_mode:get() == "code" then "primary" else "ghost" end, size = "sm", disabled = function() return selected:get() == "" end, on_click = open_code_panel },
+							Button { "Code", tone = function() return if panel_mode:get() == "code" then "primary" else "ghost" end, size = "sm", disabled = function() return selected:get() == "" end, on_click = active_code_editor_commands.open },
 							Button { "Logs", tone = function() return if panel_mode:get() == "logs" then "primary" else "ghost" end, size = "sm", on_click = function() open_right_panel("logs") end },
 							IconButton { icon = "close-thin", label = "Close panel", tone = "quiet", size = "sm", on_click = close_right_panel },
 						},

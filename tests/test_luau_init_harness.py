@@ -29,6 +29,7 @@ PLUGIN_MODULES = [
     "code_editor_save",
     "block_clipboard",
     "logs_panel",
+    "safe_action",
     "auto_save",
     "title_editor",
     "scope_layout",
@@ -439,6 +440,23 @@ def test_code_editor_save_scenarios() -> None:
     )
     assert result.returncode == 0 and "CODE_EDITOR_SAVE_OK" in result.stdout, (
         f"code editor save scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
+def test_safe_action_contains_and_reports_ui_failures() -> None:
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for UI action guard tests")
+    result = subprocess.run(
+        [luau, "tests/test_safe_action.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "SAFE_ACTION_OK" in result.stdout, (
+        f"safe action scenarios failed:\n{result.stdout}\n{result.stderr}"
     )
 
 
