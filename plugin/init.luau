@@ -406,6 +406,7 @@ local Page = ui.component(function()
 	local code_dirty = ui.use_state(false)
 	local code_conflict = ui.use_state(false)
 	local code_save_busy = ui.use_state(false)
+	local component_sync_pending = ui.use_state(false)
 	local code_load_busy = ui.use_state(false)
 	local notebook_generation = 0
 	local library_open = ui.use_state((ui_settings:get() or {}).library_open == true)
@@ -498,12 +499,12 @@ local Page = ui.component(function()
 			end, function(value)
 				local current = code_component_target:peek()
 				if generation ~= notebook_generation or type(current) ~= "table" or current.path ~= component_id or current.callable ~= callable then return end
-				if type(value) ~= "table" or type(value.source) ~= "string" or type(value.function_sha256) ~= "string" then
+				if type(value) ~= "table" or type(value.source) ~= "string" or type(value.function_sha256) ~= "string" or (value.source_mode == "block" and type(value.component_sha256) ~= "string") then
 					code_load_busy:set(false)
 					notice:set("Graphimo returned an invalid block source")
 					return
 				end
-				code_component_target:set({ path = component_id, callable = callable, function_sha256 = value.function_sha256, source_sha256 = value.source_sha256, source_mode = value.source_mode, generation = generation })
+				code_component_target:set({ path = component_id, callable = callable, function_sha256 = value.function_sha256, source_sha256 = value.source_sha256, component_sha256 = value.component_sha256, source_mode = value.source_mode, generation = generation })
 				code_buffer:set(value.source)
 				code_saved:set(value.source)
 				code_load_busy:set(false)
@@ -1736,6 +1737,7 @@ local Page = ui.component(function()
 		code_dirty:set(false)
 		code_conflict:set(false)
 		code_save_busy:set(false)
+		component_sync_pending:set(false)
 		code_load_busy:set(false)
 		local generation = notebook_generation -- captured BEFORE the request, not read when the answer arrives
 		-- The old notebook's cells must become non-interactive immediately:
@@ -2151,8 +2153,10 @@ local Page = ui.component(function()
 								Text {
 									function()
 										if not row.input then return "" end
-										local label = Canvas.input_label(value, row.input)
-										return (string.gsub(label, " %((%w+)%)", ""))
+									local label = string.gsub(Canvas.input_label(value, row.input), " %((%w+)%)", "")
+									local view = snapshot:get()
+									local preview = Canvas.input_value(value, row.input, view.cells or {}, view.edges or {})
+									return if preview ~= nil then label .. " (" .. preview .. ")" else label
 									end,
 									style = "mono",
 									tone = function() return if value and row.input and Canvas.input_bound(value, row.input) then "primary" else "tertiary" end,
@@ -2884,23 +2888,51 @@ local Page = ui.component(function()
 	end
 
 	run_selected = function(target_cell_id)
+		if code_save_busy:peek() then
+			notice:set("Wait for the block source save and marimo synchronization to finish before running")
+			return
+		end
 		if active_metablock:peek() ~= "" then
 			notice:set("Select a notebook cell to run; MetaBlock execution materializes through the application API")
 			return
 		end
 		local cell = if type(target_cell_id) == "string" and target_cell_id ~= "" then Canvas.node(snapshot:peek().cells or {}, target_cell_id) else selected_cell()
 		if not cell then notice:set("Select a cell first"); return end
-		notice:set("Sending run request to marimo…")
-		observe("Run cell " .. cell.id, function()
+		local function submit_run()
+			notice:set("Sending run request to marimo…")
+			observe("Run cell " .. cell.id, function()
 			local project_path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 			return Service.execute(zeron, project_path, "notebook.run", { cell_id = cell.id })
-		end, function()
-			notice:set("Marimo queued the cell and its reactive dependents")
-			ui.after(500, refresh_graph)
-		end, function(err)
+			end, function()
+			notice:set("Marimo ran the selected block and its reactive dependents")
+			-- The service response arrives after marimo has completed the run.
+			-- Inspect immediately so the canvas does not keep showing the previous
+			-- input/output previews for an arbitrary half-second.
+			refresh_graph()
+			end, function(err)
 			notice:set("Cell run failed: " .. tostring(err))
 			refresh_graph()
-		end)
+			end)
+		end
+		if component_sync_pending:peek() then
+			local project_path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
+			notice:set("Synchronizing the saved block with marimo before running…")
+			observe("Retry live component synchronization", function()
+				return Service.execute(zeron, project_path, "component.refresh_instances", {})
+			end, function(sync)
+				if type(sync) ~= "table" or sync.ok ~= true then
+					local detail = if type(sync) == "table" then tostring(sync.error or "marimo did not confirm the refresh") else "invalid synchronization response"
+					notice:set("Run blocked: the saved block is still not synchronized with marimo: " .. detail)
+					return
+				end
+				component_sync_pending:set(false)
+				submit_run()
+			end, function(err)
+				notice:set("Run blocked: could not synchronize the saved block with marimo: " .. tostring(err))
+			end)
+			return
+		end
+		submit_run()
 	end
 
 
@@ -3560,11 +3592,11 @@ local Page = ui.component(function()
 			local target = code_component_target:peek()
 			if type(target) == "table" then
 				if target.generation ~= notebook_generation then notice:set("The notebook changed; reopen this block before saving"); return end
-				if type(target.function_sha256) ~= "string" or type(target.source_sha256) ~= "string" or type(target.source_mode) ~= "string" then notice:set("Block source has not finished loading"); return end
+				if type(target.function_sha256) ~= "string" or type(target.source_sha256) ~= "string" or type(target.source_mode) ~= "string" or (target.source_mode == "block" and type(target.component_sha256) ~= "string") then notice:set("Block source has not finished loading"); return end
 				local edited_callable = string.match(source, "@node%s*\n%s*def%s+([%a_][%w_]*)%s*%(")
 				if not edited_callable then notice:set("Block source must contain one bare @node def function(...)"); return end
 				local rename = edited_callable ~= target.callable
-				local action = if rename then "component.function.rename" else "component.function.write"
+				local action = if rename then "component.function.rename" else "component.function.save"
 				code_save_busy:set(true)
 				observe(if rename then "Rename @node " .. tostring(target.callable) else "Save @node " .. tostring(target.callable), function()
 					return Service.execute(zeron, path, action, {
@@ -3573,12 +3605,13 @@ local Page = ui.component(function()
 						source = source,
 						expected_function_sha256 = target.function_sha256,
 						expected_source_sha256 = target.source_sha256,
+						expected_component_sha256 = target.component_sha256,
 						source_mode = target.source_mode,
 					})
 				end, function(value)
 					if target.generation ~= notebook_generation then return end
-					code_save_busy:set(false)
 					if type(value) ~= "table" or value.valid ~= true or type(value.function_sha256) ~= "string" then
+						code_save_busy:set(false)
 						local diagnostic = type(value) == "table" and value.diagnostics and value.diagnostics[1] or nil
 					local detail = type(diagnostic) == "table" and diagnostic.message or "the source does not satisfy the single @node contract"
 					code_saved:set(before)
@@ -3590,6 +3623,7 @@ local Page = ui.component(function()
 					local updated_target = table.clone(target)
 					updated_target.function_sha256 = value.function_sha256
 					updated_target.source_sha256 = value.source_sha256
+					updated_target.component_sha256 = value.component_sha256 or value.sha256 or target.component_sha256
 					updated_target.source_mode = value.source_mode or target.source_mode
 					updated_target.callable = value.callable or target.callable
 					code_component_target:set(updated_target)
@@ -3598,7 +3632,18 @@ local Page = ui.component(function()
 					if canonical_source ~= source then code_buffer:set(canonical_source) end
 					code_dirty:set(code_buffer:peek() ~= canonical_source)
 					code_conflict:set(false)
-					notice:set(if rename then "Block function renamed; refreshing its ports" else "Block source saved; refreshing its ports")
+					local sync = value.kernel_sync
+					if not rename and (type(sync) ~= "table" or sync.ok ~= true) then
+						component_sync_pending:set(true)
+						code_save_busy:set(false)
+						local detail = if type(sync) == "table" then tostring(sync.error or "marimo did not confirm the component refresh") else "the service did not return a marimo synchronization result"
+						notice:set("Code saved, but the live block is not synchronized: " .. detail .. ". Run will retry synchronization.")
+						refresh_graph()
+						return
+					end
+					component_sync_pending:set(false)
+					code_save_busy:set(false)
+					notice:set(if rename then "Block function renamed; refreshing its ports" else "Block source saved and synchronized; refreshing its ports")
 					refresh_graph()
 				end, function(err)
 					if target.generation ~= notebook_generation then return end
@@ -3662,7 +3707,12 @@ local Page = ui.component(function()
 							return Service.execute(zeron, path, "component.function.read", { path = target.path, callable = target.callable })
 						end, function(value)
 							if generation ~= notebook_generation or type(value) ~= "table" then return end
-							code_component_target:set({ path = target.path, callable = target.callable, function_sha256 = value.function_sha256, source_sha256 = value.source_sha256, source_mode = value.source_mode, generation = generation })
+							if value.source_mode == "block" and type(value.component_sha256) ~= "string" then
+								code_load_busy:set(false)
+								notice:set("Graphimo returned an incomplete block source snapshot")
+								return
+							end
+							code_component_target:set({ path = target.path, callable = target.callable, function_sha256 = value.function_sha256, source_sha256 = value.source_sha256, component_sha256 = value.component_sha256, source_mode = value.source_mode, generation = generation })
 							code_buffer:set(value.source or ""); code_saved:set(value.source or "")
 							code_dirty:set(false); code_conflict:set(false); code_load_busy:set(false); code_save_busy:set(false)
 						end, function(err)

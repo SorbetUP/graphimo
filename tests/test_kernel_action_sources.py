@@ -93,6 +93,12 @@ def test_run_action_guards_empty_graph_and_missing_cell() -> None:
     assert "cell_not_found" in source
 
 
+def test_inspect_uses_marimo_graph_staleness_for_output_freshness() -> None:
+    source = notebook_action_source("inspect", _payload())
+    assert "'stale': bool(getattr(impl, 'stale', False))" in source
+    assert "not item.get('stale', True)" in source
+
+
 def test_capture_output_resolves_multi_output_index_zero() -> None:
     source = notebook_action_source("capture_output", _payload())
     # output_index == 0 must still select element 0 of a multi-output node

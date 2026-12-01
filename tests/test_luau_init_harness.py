@@ -243,6 +243,22 @@ def test_code_panel_exposes_save_and_keeps_failed_edits_dirty() -> None:
     )
 
 
+def test_block_save_synchronizes_live_component_before_run() -> None:
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    save_start = init.index("local function save_code(source)")
+    save_end = init.index("active_code_editor_commands.persist = save_code", save_start)
+    save_body = init[save_start:save_end]
+    run_start = init.index("run_selected = function(target_cell_id)")
+    run_end = init.index("delete_selected = function(target_cell_id", run_start)
+    run_body = init[run_start:run_end]
+
+    assert 'else "component.function.save"' in save_body
+    assert "value.kernel_sync" in save_body and "component_sync_pending:set(true)" in save_body
+    assert "code_save_busy:peek()" in run_body
+    assert '"component.refresh_instances"' in run_body
+    assert 'component_sync_pending:set(false)\n\t\t\t\tsubmit_run()' in run_body
+
+
 def test_code_and_title_autosave_are_wired_to_the_core_layout() -> None:
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
     auto_save = (ROOT / "plugin" / "auto_save.luau").read_text(encoding="utf-8")

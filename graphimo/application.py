@@ -76,6 +76,7 @@ class GraphimoApplication:
             "component.list": self._list_components,
             "component.function.read": self._read_component_function,
             "component.function.write": self._write_component_function,
+            "component.function.save": self._save_component_function,
             "component.function.rename": self._rename_component_function,
             "component.write": self._write_component,
             "component.validate": self._validate_component,
@@ -283,8 +284,38 @@ class GraphimoApplication:
             self._required(args, "source"),
             expected_function_sha256=args.get("expected_function_sha256"),
             expected_source_sha256=args.get("expected_source_sha256"),
+            expected_component_sha256=args.get("expected_component_sha256"),
             source_mode=args.get("source_mode"),
         )
+
+    def _save_component_function(self, args: dict[str, Any]) -> Any:
+        """Persist an edited block and synchronize its live marimo library.
+
+        ``component.function.write`` intentionally remains an offline-capable
+        file operation. The editor uses this composed action so a successful
+        save cannot race a subsequent Run against the old imported callable.
+        The service serializes this complete action with other project actions.
+        """
+        saved = self._write_component_function(args)
+        if not saved.get("valid"):
+            return saved
+        try:
+            kernel_sync = self._refresh_component_instances({})
+        except Exception as exc:
+            # The source has already been durably saved. Report that fact
+            # separately so the editor can offer a safe retry without claiming
+            # the live marimo namespace was updated.
+            return {**saved, "kernel_sync": {"ok": False, "error": str(exc)[:1000]}}
+        if not isinstance(kernel_sync, dict) or kernel_sync.get("ok") is not True:
+            return {
+                **saved,
+                "kernel_sync": {
+                    "ok": False,
+                    "error": "marimo did not confirm component synchronization",
+                    "result": kernel_sync,
+                },
+            }
+        return {**saved, "kernel_sync": kernel_sync}
 
     def _rename_component_function(self, args: dict[str, Any]) -> Any:
         path = self._required(args, "path")
@@ -296,6 +327,7 @@ class GraphimoApplication:
             self._required(args, "source"),
             expected_source_sha256=self._required(args, "expected_source_sha256"),
             source_mode=self._required(args, "source_mode"),
+            expected_component_sha256=args.get("expected_component_sha256"),
         )
         if not renamed.get("valid"):
             return renamed

@@ -28,6 +28,7 @@ _NOTEBOOK_KERNEL_ACTIONS = frozenset(
         "block.add",
         "component.add",
         "component.function.rename",
+        "component.function.save",
         "component.refresh_instances",
         "control.add",
         "group.create_from_selection",

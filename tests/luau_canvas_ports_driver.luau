@@ -31,7 +31,7 @@ local instance_cell = {
 		},
 		outputs = {
 			{ index = 0, name = "left" },
-			{ index = 1, name = "right" },
+			{ index = 1, name = "right", expressions = { "value + 1" }, available = true, runtime_preview = { preview = "3" } },
 			{ index = 2, name = "output_3" },
 		},
 	},
@@ -48,9 +48,49 @@ assert(Canvas.port(instance_cell, "0", true) == first_anchor, "first output port
 assert(Canvas.input_label(instance_cell, "ratio") == "ratio (default)", "default binding label missing")
 assert(Canvas.input_label(instance_cell, "seed") == "seed (unbound)", "unbound binding label missing")
 assert(Canvas.input_label(instance_cell, "value") == "value", "variable binding must not add a marker")
-assert(Canvas.output_label(instance_cell, "1") == "right", "output label must come from the instance projection")
+assert(Canvas.input_hint(instance_cell, "value") == "", "marimo-generated binding identifiers must not be shown beside the input port")
+assert(Canvas.output_label(instance_cell, "1") == "value + 1 (3)", "fresh output preview should accompany the source expression")
+assert(Canvas.output_label(instance_cell, "2") == "output_3", "outputs without an expression should keep their projected label")
+assert(Canvas.input_label(instance_cell, "value") == "value", "function parameter must remain the input label")
 assert(Canvas.input_bound(instance_cell, "value") == true and Canvas.input_bound(instance_cell, "seed") == false, "bound vs unbound ports")
 assert(Canvas.height(instance_cell) >= Canvas.header_height + 3 * Canvas.port_row, "card height must count formal ports")
+
+local upstream = {
+	id = "upstream",
+	graphimo_instance = { outputs = {
+		{ index = 0, available = true, runtime_preview = { preview = "2" } },
+	} },
+}
+local connected = { source_cell_id = "upstream", target_cell_id = "inst", input_ref = "value", output_index = 0 }
+assert(Canvas.input_value(instance_cell, "value", { upstream, instance_cell }, { connected }) == "2", "connected input should show the upstream fresh value, never its backend variable")
+upstream.graphimo_instance.outputs[1].available = false
+assert(Canvas.input_value(instance_cell, "value", { upstream, instance_cell }, { connected }) == nil, "stale upstream values must not be presented as current")
+
+local value_seed = {
+	id = "value-seed",
+	graphimo_instance = { outputs = {
+		{ index = 0, name = "value", available = true, runtime_preview = { preview = "45" } },
+	} },
+}
+local value_increment = {
+	id = "value-increment",
+	graphimo_instance = {
+		inputs = { { name = "value", binding = { kind = "variable", expression = "g_seed_abcd1234" } } },
+		outputs = { { index = 0, expressions = { "value + 1" }, available = true, runtime_preview = { preview = "46" } } },
+	},
+}
+local value_edge = { source_cell_id = "value-seed", target_cell_id = "value-increment", input_ref = "value", output_index = 0 }
+local value_cells = { value_seed, value_increment }
+assert(Canvas.input_value(value_increment, "value", value_cells, { value_edge }) == "45", "input should display the current upstream value before a run")
+assert(Canvas.output_label(value_increment, "0") == "value + 1 (46)", "output should display the previous result before a run")
+value_seed.graphimo_instance.outputs[1].runtime_preview.preview = "36"
+value_increment.graphimo_instance.outputs[1].runtime_preview.preview = "37"
+assert(Canvas.input_value(value_increment, "value", value_cells, { value_edge }) == "36", "input should update to the new upstream value after a run")
+assert(Canvas.output_label(value_increment, "0") == "value + 1 (37)", "output should update to the new result after a run")
+value_seed.graphimo_instance.outputs[1].available = false
+assert(Canvas.input_value(value_increment, "value", value_cells, { value_edge }) == nil, "input must hide an old value after its source becomes unavailable")
+value_increment.graphimo_instance.outputs[1].available = false
+assert(Canvas.output_label(value_increment, "0") == "value + 1", "output must hide an old result after its block becomes stale")
 
 local plain = { id = "plain", y = 0, refs = { "data" }, defs = { "out" } }
 assert(#Canvas.input_ports(plain) == 1 and Canvas.input_ports(plain)[1] == "data", "plain cells keep refs as input ports")

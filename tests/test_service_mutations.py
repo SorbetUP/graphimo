@@ -11,6 +11,7 @@ import pytest
 
 from graphimo.application import GraphimoApplication
 from graphimo.client import GraphimoClient
+from graphimo.components import ComponentLibrary
 from graphimo.metablocks import GraphimoHostAPI
 from graphimo.service.server import GraphimoService
 from graphimo.service.sessions import ProjectSessionManager
@@ -73,6 +74,68 @@ def test_operation_id_makes_mutations_idempotent(tmp_path: Path) -> None:
         project.close()
         client.close()
         service.close()
+
+
+def test_component_save_requires_live_kernel_before_writing_source(tmp_path: Path) -> None:
+    project_path = tmp_path / "notebook.py"
+    project_path.write_text("# save fixture\n", encoding="utf-8")
+    ComponentLibrary(project_path).write("normalize.py", NODE_SOURCE)
+    source_path = tmp_path / "components" / "normalize.py"
+    before = source_path.read_bytes()
+    manager = ProjectSessionManager()
+    session, _ = manager.open_project(project_path)
+    try:
+        opened = session.execute(
+            "component.function.read", {"path": "normalize.py", "callable": "normalize"}
+        )
+        edited = NODE_SOURCE.replace("return value / 2", "return value / 3")
+        with pytest.raises(Exception, match="No active local marimo session"):
+            session.execute(
+                "component.function.save",
+                {
+                    "path": "normalize.py",
+                    "callable": "normalize",
+                    "source": edited,
+                    "expected_function_sha256": opened["function_sha256"],
+                    "expected_source_sha256": opened["source_sha256"],
+                    "expected_component_sha256": opened["component_sha256"],
+                    "source_mode": opened["source_mode"],
+                },
+            )
+        assert source_path.read_bytes() == before
+    finally:
+        manager.close()
+
+
+def test_live_component_save_requires_kernel_before_persisting(tmp_path: Path) -> None:
+    project_path = tmp_path / "notebook.py"
+    project_path.write_text("# save requires a live kernel\n", encoding="utf-8")
+    library = ComponentLibrary(project_path)
+    library.write("normalize.py", NODE_SOURCE)
+    before = (tmp_path / "components" / "normalize.py").read_bytes()
+    manager = ProjectSessionManager()
+    session, _ = manager.open_project(project_path)
+    try:
+        opened = session.execute(
+            "component.function.read", {"path": "normalize.py", "callable": "normalize"}
+        )
+        edited = NODE_SOURCE.replace("return value / 2", "return value / 3")
+        with pytest.raises(Exception, match="No active local marimo session"):
+            session.execute(
+                "component.function.save",
+                {
+                    "path": "normalize.py",
+                    "callable": "normalize",
+                    "source": edited,
+                    "expected_function_sha256": opened["function_sha256"],
+                    "expected_source_sha256": opened["source_sha256"],
+                    "expected_component_sha256": opened["component_sha256"],
+                    "source_mode": opened["source_mode"],
+                },
+            )
+        assert (tmp_path / "components" / "normalize.py").read_bytes() == before
+    finally:
+        manager.close()
 
 
 def test_batch_holds_the_action_lock_for_the_whole_sequence(tmp_path: Path) -> None:

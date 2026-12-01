@@ -25,26 +25,29 @@ MODULE_SOURCE = (
 )
 
 PABLO_UPDATED = (
-    "@node\n"
-    "def pablo(a: int, b: float) -> float:\n"
-    "    score = helper(a) - b\n"
-    "    return score\n"
+    "@node\ndef pablo(a: int, b: float) -> float:\n    score = helper(a) - b\n    return score\n"
 )
 
+SINGLE_NODE_SOURCE = (
+    "from graphimo import node\n\n"
+    "@node\n"
+    "def pablo(a: int, b: float) -> float:\n"
+    "    return a + b\n"
+)
+SINGLE_NODE_UPDATED = SINGLE_NODE_SOURCE.replace("return a + b", "return a - b")
 
-def test_component_function_read_and_write_only_edit_the_selected_node(tmp_path):
+
+def test_component_block_read_and_write_exposes_module_code_but_preserves_sibling_nodes(tmp_path):
     notebook = tmp_path / "research.py"
     notebook.write_text("# notebook\n", encoding="utf-8")
     library = ComponentLibrary(notebook)
     assert library.write("models.py", MODULE_SOURCE)["valid"] is True
 
     loaded = library.read_function("models.py", "pablo")
-    assert loaded["source"] == (
-        "@node\n"
-        "def pablo(a: int, b: float) -> float:\n"
-        "    result = helper(a) + b\n"
-        "    return result\n"
-    )
+    assert "from graphimo import node" in loaded["source"]
+    assert "SCALE = 2" in loaded["source"]
+    assert "def helper(value):\n    return value * SCALE" in loaded["source"]
+    assert "def pablo(a: int, b: float) -> float:" in loaded["source"]
     assert loaded["source"].count("@node") == 1
     assert "def marie" not in loaded["source"]
     assert loaded["contract"]["inputs"] == [
@@ -65,11 +68,18 @@ def test_component_function_read_and_write_only_edit_the_selected_node(tmp_path)
     ]
     assert loaded["contract"]["outputs"][0]["expressions"] == ["result"]
 
+    edited_block = loaded["source"].replace(
+        "result = helper(a) + b\n    return result",
+        "score = helper(a) - b\n    return score",
+    )
     result = library.write_function(
         "models.py",
         "pablo",
-        PABLO_UPDATED,
+        edited_block,
         expected_function_sha256=loaded["function_sha256"],
+        expected_source_sha256=loaded["source_sha256"],
+        expected_component_sha256=loaded["component_sha256"],
+        source_mode=loaded["source_mode"],
     )
 
     assert result["valid"] is True
@@ -79,8 +89,8 @@ def test_component_function_read_and_write_only_edit_the_selected_node(tmp_path)
     assert "SCALE = 2" in updated_module
     assert "def helper(value):\n    return value * SCALE" in updated_module
     assert "def marie(value: int) -> int:\n    return helper(value)" in updated_module
-    assert PABLO_UPDATED in updated_module
-    assert loaded["source_mode"] == "function"
+    assert "score = helper(a) - b" in updated_module
+    assert loaded["source_mode"] == "block"
 
 
 @pytest.mark.parametrize(
@@ -96,7 +106,7 @@ def test_invalid_function_edits_do_not_change_the_module(tmp_path, invalid_sourc
     notebook = tmp_path / "research.py"
     notebook.write_text("# notebook\n", encoding="utf-8")
     library = ComponentLibrary(notebook)
-    library.write("models.py", MODULE_SOURCE)
+    library.write("models.py", SINGLE_NODE_SOURCE)
     before = (tmp_path / "components" / "models.py").read_bytes()
     loaded = library.read_function("models.py", "pablo")
 
@@ -136,6 +146,30 @@ def test_function_write_uses_compare_and_swap_for_the_selected_callable(tmp_path
     assert (tmp_path / "components" / "models.py").read_bytes() == before_stale_write
 
 
+def test_block_edit_rejects_sibling_change_since_open_without_overwriting_it(tmp_path):
+    notebook = tmp_path / "research.py"
+    notebook.write_text("# notebook\n", encoding="utf-8")
+    library = ComponentLibrary(notebook)
+    library.write("models.py", MODULE_SOURCE)
+    opened = library.read_function("models.py", "pablo")
+    changed_sibling = MODULE_SOURCE.replace("return helper(value)\n", "return helper(value) + 1\n")
+    library.write("models.py", changed_sibling)
+    before_attempt = library.read_source("models.py")
+
+    with pytest.raises(ComponentError, match="component source changed since it was opened"):
+        library.write_function(
+            "models.py",
+            "pablo",
+            opened["source"],
+            expected_function_sha256=opened["function_sha256"],
+            expected_source_sha256=opened["source_sha256"],
+            expected_component_sha256=opened["component_sha256"],
+            source_mode=opened["source_mode"],
+        )
+
+    assert library.read_source("models.py") == before_attempt
+
+
 def test_invalid_node_contract_is_rejected_without_replacing_the_file(tmp_path):
     notebook = tmp_path / "research.py"
     notebook.write_text("# notebook\n", encoding="utf-8")
@@ -143,11 +177,7 @@ def test_invalid_node_contract_is_rejected_without_replacing_the_file(tmp_path):
     library.write("models.py", MODULE_SOURCE)
     loaded = library.read_function("models.py", "pablo")
     before = (tmp_path / "components" / "models.py").read_bytes()
-    invalid_contract = (
-        "@node\n"
-        "def pablo(a, b=make_default()):\n"
-        "    return a + b\n"
-    )
+    invalid_contract = "@node\ndef pablo(a, b=make_default()):\n    return a + b\n"
 
     result = library.write_function(
         "models.py",
@@ -172,9 +202,14 @@ def test_application_function_write_does_not_touch_marimo_instance_cells(tmp_pat
             invoke_notebook=lambda action, args: notebook_actions.append((action, args)),
         )
     )
-    read = application.execute("component.function.read", {"path": "models.py", "callable": "pablo"})
+    read = application.execute(
+        "component.function.read", {"path": "models.py", "callable": "pablo"}
+    )
     before_call, _ = build_instance_source(
-        "pablo", {"a": "input_value", "b": "0.25"}, instance_id="4f82b12a", component_path="models.py"
+        "pablo",
+        {"a": "input_value", "b": "0.25"},
+        instance_id="4f82b12a",
+        component_path="models.py",
     )
 
     written = application.execute(
@@ -190,13 +225,133 @@ def test_application_function_write_does_not_touch_marimo_instance_cells(tmp_pat
         "component.function.read", {"path": "models.py", "callable": "pablo"}
     )
     after_call, _ = build_instance_source(
-        "pablo", {"a": "input_value", "b": "0.25"}, instance_id="4f82b12a", component_path="models.py"
+        "pablo",
+        {"a": "input_value", "b": "0.25"},
+        instance_id="4f82b12a",
+        component_path="models.py",
     )
 
     assert written["valid"] is True
-    assert after_read["source"] == PABLO_UPDATED
+    assert "def helper(value):" in after_read["source"]
+    assert "def pablo(a: int, b: float) -> float:" in after_read["source"]
+    assert after_read["source"].count("@node") == 1
     assert after_call == before_call
     assert notebook_actions == []
+
+
+def test_component_function_save_waits_for_live_library_synchronization(tmp_path):
+    notebook = tmp_path / "research.py"
+    notebook.write_text("# notebook\n", encoding="utf-8")
+    library = ComponentLibrary(notebook)
+    library.write("models.py", SINGLE_NODE_SOURCE)
+    calls = []
+
+    def invoke_notebook(action, args):
+        calls.append((action, args))
+        assert action == "refresh_component_hashes"
+        assert args["hashes"]["models.py"]
+        assert len(args["libraries"]) == 1
+        assert any("Graphimo node library: models.py:pablo" in source for source in args["libraries"].values())
+        return {"ok": True, "changed_cells": ["library-models"]}
+
+    application = GraphimoApplication(
+        GraphimoHostAPI("project", notebook, invoke_notebook=invoke_notebook)
+    )
+    read = application.execute(
+        "component.function.read", {"path": "models.py", "callable": "pablo"}
+    )
+    saved = application.execute(
+        "component.function.save",
+        {
+            "path": "models.py",
+            "callable": "pablo",
+            "source": SINGLE_NODE_UPDATED,
+            "expected_function_sha256": read["function_sha256"],
+            "expected_source_sha256": read["source_sha256"],
+            "expected_component_sha256": read["component_sha256"],
+            "source_mode": read["source_mode"],
+        },
+    )
+
+    assert saved["valid"] is True
+    assert saved["kernel_sync"] == {"ok": True, "changed_cells": ["library-models"]}
+    assert len(calls) == 1
+    assert calls[0][0] == "refresh_component_hashes"
+    assert calls[0][1]["hashes"]["models.py"] == saved["component_sha256"]
+    assert "return a - b" in (tmp_path / "components" / "models.py").read_text()
+
+
+def test_component_function_save_reports_persisted_source_when_kernel_sync_fails(tmp_path):
+    notebook = tmp_path / "research.py"
+    notebook.write_text("# notebook\n", encoding="utf-8")
+    library = ComponentLibrary(notebook)
+    library.write("models.py", SINGLE_NODE_SOURCE)
+    application = GraphimoApplication(
+        GraphimoHostAPI(
+            "project",
+            notebook,
+            invoke_notebook=lambda _action, _args: (_ for _ in ()).throw(
+                RuntimeError("kernel disconnected")
+            ),
+        )
+    )
+    read = application.execute(
+        "component.function.read", {"path": "models.py", "callable": "pablo"}
+    )
+
+    saved = application.execute(
+        "component.function.save",
+        {
+            "path": "models.py",
+            "callable": "pablo",
+            "source": SINGLE_NODE_UPDATED,
+            "expected_function_sha256": read["function_sha256"],
+            "expected_source_sha256": read["source_sha256"],
+            "expected_component_sha256": read["component_sha256"],
+            "source_mode": read["source_mode"],
+        },
+    )
+
+    assert saved["valid"] is True
+    assert saved["kernel_sync"]["ok"] is False
+    assert "kernel disconnected" in saved["kernel_sync"]["error"]
+    assert "return a - b" in (tmp_path / "components" / "models.py").read_text()
+
+
+def test_invalid_component_function_save_never_contacts_marimo(tmp_path):
+    notebook = tmp_path / "research.py"
+    notebook.write_text("# notebook\n", encoding="utf-8")
+    library = ComponentLibrary(notebook)
+    library.write("models.py", SINGLE_NODE_SOURCE)
+    calls = []
+    application = GraphimoApplication(
+        GraphimoHostAPI(
+            "project",
+            notebook,
+            invoke_notebook=lambda action, args: calls.append((action, args))
+            or {"ok": True},
+        )
+    )
+    read = application.execute(
+        "component.function.read", {"path": "models.py", "callable": "pablo"}
+    )
+
+    with pytest.raises(ComponentError, match="not valid Python"):
+        application.execute(
+            "component.function.save",
+            {
+                "path": "models.py",
+                "callable": "pablo",
+                "source": "@node\ndef pablo(:\n    return 0\n",
+                "expected_function_sha256": read["function_sha256"],
+                "expected_source_sha256": read["source_sha256"],
+                "expected_component_sha256": read["component_sha256"],
+                "source_mode": read["source_mode"],
+            },
+        )
+
+    assert calls == []
+    assert "return a + b" in (tmp_path / "components" / "models.py").read_text()
 
 
 def test_single_node_file_uses_module_source_mode_and_allows_import_edits(tmp_path):
@@ -257,14 +412,15 @@ def test_multi_node_function_rename_preserves_sibling_nodes(tmp_path):
         "pablo",
         edited,
         expected_source_sha256=opened["source_sha256"],
-        source_mode="function",
+        source_mode="block",
+        expected_component_sha256=opened["component_sha256"],
     )
     assert renamed["valid"] is True
     updated = library.read_source("models.py")
     assert "def load_lfw(a: int, b: float)" in updated
     assert "def pablo(" not in updated
     assert "def marie(value: int)" in updated
-    assert library.read_function("models.py", "marie")["source_mode"] == "function"
+    assert library.read_function("models.py", "marie")["source_mode"] == "block"
 
 
 def test_function_rename_rejects_stale_display_hash_without_mutation(tmp_path):
@@ -281,6 +437,7 @@ def test_function_rename_rejects_stale_display_hash_without_mutation(tmp_path):
             opened["source"].replace("def pablo(", "def load_lfw("),
             expected_source_sha256="0" * 64,
             source_mode=opened["source_mode"],
+            expected_component_sha256=opened["component_sha256"],
         )
     assert library.read_source("models.py") == before
 
@@ -316,4 +473,3 @@ def test_application_rename_rolls_component_source_back_when_kernel_migration_fa
             },
         )
     assert library.read_source("single.py") == original
-

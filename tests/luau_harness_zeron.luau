@@ -81,7 +81,7 @@ local function service_result(request_text)
 	if string.find(request_text, '"action":"component.list"', 1, true) then return components_payload end
 	if string.find(request_text, '"action":"component.function.read"', 1, true) then
 		return {
-			source = "@node\ndef load_digits() -> tuple:\n    return 1, 2\n",
+			source = "import math\n\nfrom graphimo import node\n\n\ndef prepare_digits():\n    return math.sqrt(4)\n\n\n@node\ndef load_digits() -> tuple:\n    return 1, 2\n",
 			function_sha256 = "function-hash",
 			source_sha256 = "source-hash",
 			source_mode = "module",

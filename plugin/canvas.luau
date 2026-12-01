@@ -49,11 +49,60 @@ function Canvas.output_label(cell, key)
 		local index = tonumber(key)
 		for _, output in instance.outputs do
 			if type(output) == "table" and output.index == index then
-				return tostring(output.name or key)
+				-- A single source expression is the most useful label on the canvas
+				-- (for example `value + 1`). Keep the numeric key as the actual port
+				-- identity so existing edges and output_index bindings stay stable.
+				local expressions = output.expressions
+				local label = nil
+				if type(expressions) == "table" and #expressions == 1
+					and type(expressions[1]) == "string" and expressions[1] ~= "" then
+					label = expressions[1]
+				elseif type(output.expression) == "string" and output.expression ~= "" then
+					label = output.expression
+				else
+					label = tostring(output.name or key)
+				end
+				local preview = output.runtime_preview
+				if output.available == true and type(preview) == "table"
+					and type(preview.preview) == "string" and preview.preview ~= ""
+					and preview.preview ~= label then
+					return label .. " (" .. preview.preview .. ")"
+				end
+				return label
 			end
 		end
 	end
 	return tostring(key)
+end
+
+local function available_output_preview(cell, output_index)
+	local instance = instance_of(cell)
+	if not instance or type(instance.outputs) ~= "table" then return nil end
+	for _, output in instance.outputs do
+		if type(output) == "table" and output.index == output_index
+			and output.available == true and type(output.runtime_preview) == "table"
+			and type(output.runtime_preview.preview) == "string"
+			and output.runtime_preview.preview ~= "" then
+			return output.runtime_preview.preview
+		end
+	end
+	return nil
+end
+
+-- Show the upstream block's fresh value beside the formal input name. Edges
+-- retain backend variable IDs for execution, but those IDs never enter labels.
+function Canvas.input_value(cell, name, cells, edges)
+	if type(cell) ~= "table" or type(cell.id) ~= "string" then return nil end
+	for _, edge in edges or {} do
+		local target_port = edge.input_ref or edge.target_variable
+		if edge.target_cell_id == cell.id and target_port == name then
+			local source = Canvas.node(cells or {}, edge.source_cell_id)
+			local index = if type(edge.output_index) == "number" then edge.output_index else 0
+			local preview = available_output_preview(source, index)
+			if preview ~= nil then return preview end
+		end
+	end
+	return nil
 end
 
 function Canvas.input_label(cell, name)
@@ -104,6 +153,11 @@ function Canvas.input_hint(cell, name)
 					local expression = binding.expression
 					if kind == "unbound" then return "unbound" end
 					if kind == "default" then return "default" end
+					-- A variable binding expression is a marimo-generated backend
+					-- identifier (for example `g_seed_db12764d`), not a useful port
+					-- label. The canvas already shows the wire and the formal input
+					-- name, so keep that implementation detail out of the UI.
+					if kind == "variable" then return "" end
 					if type(expression) == "string" and expression ~= "" then
 						return string.sub(expression, 1, 18)
 					end

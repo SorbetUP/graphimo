@@ -457,8 +457,8 @@ if c1 and point then
 			if type(props.readonly) ~= "boolean" then fail("@node code editor readonly prop must be boolean") end
 			if type(props.value) ~= "table" or type(props.value.peek) ~= "function" then
 				fail("@node code editor value is not a readable state")
-			elseif props.value:peek() ~= "@node\ndef load_digits() -> tuple:\n    return 1, 2\n" then
-				fail("@node source was not loaded into the code editor")
+			elseif props.value:peek() ~= "import math\n\nfrom graphimo import node\n\n\ndef prepare_digits():\n    return math.sqrt(4)\n\n\n@node\ndef load_digits() -> tuple:\n    return 1, 2\n" then
+				fail("complete block source was not loaded into the code editor")
 			end
 		end
 	end) end

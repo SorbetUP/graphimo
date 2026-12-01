@@ -94,11 +94,13 @@ class ComponentLibrary:
         return self._validate_file(target, path)
 
     def read_function(self, path: str, callable_name: str) -> dict[str, Any]:
-        """Read the editing surface for one node function.
+        """Read the complete source surface for one block.
 
-        Single-node modules are exposed whole so imports and module helpers can
-        be edited naturally. Multi-node modules expose only the selected
-        decorated function, avoiding accidental edits to sibling blocks.
+        Imports, helpers, constants, and other ordinary module code belong to
+        the block's editable source. When a component file exports several
+        blocks, sibling ``@node`` definitions are omitted from this surface so
+        opening one block never exposes or accidentally edits another block.
+        They are preserved transactionally when the selected block is saved.
         """
         target = self._target(path)
         if not target.is_file():
@@ -106,8 +108,12 @@ class ComponentLibrary:
         source = target.read_text(encoding="utf-8")
         function, function_source = _component_function_source(source, callable_name, path)
         node_functions = _component_node_functions(source, path)
-        source_mode = "module" if len(node_functions) == 1 else "function"
-        displayed_source = source if source_mode == "module" else function_source
+        source_mode = "module" if len(node_functions) == 1 else "block"
+        displayed_source = (
+            source
+            if source_mode == "module"
+            else _component_block_source(source, callable_name, path)
+        )
         displayed_digest = hashlib.sha256(displayed_source.encode("utf-8")).hexdigest()
         return {
             "path": path,
@@ -135,6 +141,7 @@ class ComponentLibrary:
         *,
         expected_function_sha256: str | None = None,
         expected_source_sha256: str | None = None,
+        expected_component_sha256: str | None = None,
         source_mode: str | None = None,
     ) -> dict[str, Any]:
         """Replace only one ``@node`` function and preserve the rest of its module."""
@@ -149,9 +156,7 @@ class ComponentLibrary:
             )
         original = target.read_text(encoding="utf-8")
         old_function, old_source = _component_function_source(original, callable_name, path)
-        current_mode = (
-            "module" if len(_component_node_functions(original, path)) == 1 else "function"
-        )
+        current_mode = "module" if len(_component_node_functions(original, path)) == 1 else "block"
         legacy_function_edit = (
             source_mode is None
             and expected_source_sha256 is None
@@ -166,7 +171,11 @@ class ComponentLibrary:
         current_display = (
             old_source
             if legacy_function_edit
-            else (original if current_mode == "module" else old_source)
+            else (
+                original
+                if current_mode == "module"
+                else _component_block_source(original, callable_name, path)
+            )
         )
         expected_digest = expected_source_sha256 or expected_function_sha256
         if (
@@ -176,11 +185,26 @@ class ComponentLibrary:
         ):
             raise ComponentError("component source changed since it was opened")
 
+        if current_mode == "block" and not legacy_function_edit:
+            if (
+                not isinstance(expected_component_sha256, str)
+                or re.fullmatch(r"[0-9a-f]{64}", expected_component_sha256) is None
+                or hashlib.sha256(original.encode("utf-8")).hexdigest() != expected_component_sha256
+            ):
+                raise ComponentError("component source changed since it was opened")
+
         if write_mode == "module":
             _parse_module_replacement(
                 function_source, callable_name=callable_name, component_path=path
             )
             updated_source = function_source
+        elif write_mode == "block":
+            _parse_module_replacement(
+                function_source, callable_name=callable_name, component_path=path
+            )
+            updated_source = _merge_block_source(
+                function_source, original, callable_name, path, allow_rename=False
+            )
         else:
             _parse_replacement_function(
                 function_source,
@@ -211,6 +235,7 @@ class ComponentLibrary:
             "source_mode": written["source_mode"],
             "source_sha256": written["source_sha256"],
             "function_sha256": written["function_sha256"],
+            "component_sha256": written["component_sha256"],
             "contract": written["contract"],
         }
 
@@ -222,6 +247,7 @@ class ComponentLibrary:
         *,
         expected_source_sha256: str,
         source_mode: str,
+        expected_component_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Validate and persist an edited source that renames its target node."""
         target = self._target(path)
@@ -231,13 +257,22 @@ class ComponentLibrary:
         old_function, old_function_source = _component_function_source(
             original, callable_name, path
         )
-        actual_mode = (
-            "module" if len(_component_node_functions(original, path)) == 1 else "function"
-        )
+        actual_mode = "module" if len(_component_node_functions(original, path)) == 1 else "block"
         if source_mode != actual_mode:
             raise ComponentError("component source mode changed since it was opened")
-        displayed = original if actual_mode == "module" else old_function_source
+        displayed = (
+            original
+            if actual_mode == "module"
+            else _component_block_source(original, callable_name, path)
+        )
         if hashlib.sha256(displayed.encode("utf-8")).hexdigest() != expected_source_sha256:
+            raise ComponentError("component source changed since it was opened")
+
+        if actual_mode == "block" and (
+            not isinstance(expected_component_sha256, str)
+            or re.fullmatch(r"[0-9a-f]{64}", expected_component_sha256) is None
+            or hashlib.sha256(original.encode("utf-8")).hexdigest() != expected_component_sha256
+        ):
             raise ComponentError("component source changed since it was opened")
 
         if actual_mode == "module":
@@ -245,6 +280,13 @@ class ComponentLibrary:
                 edited_source, callable_name=None, component_path=path
             )
             updated_source = edited_source
+        elif actual_mode == "block":
+            new_function = _parse_module_replacement(
+                edited_source, callable_name=None, component_path=path
+            )
+            updated_source = _merge_block_source(
+                edited_source, original, callable_name, path, allow_rename=True
+            )
         else:
             new_function = _parse_replacement_function(
                 edited_source,
@@ -278,6 +320,7 @@ class ComponentLibrary:
             "source": written["source"],
             "source_sha256": written["source_sha256"],
             "function_sha256": written["function_sha256"],
+            "component_sha256": written["component_sha256"],
             "contract": written["contract"],
         }
 
@@ -827,6 +870,65 @@ def _component_function_source(
     lines = source.splitlines(keepends=True)
     function_source = "".join(lines[start_line - 1 : end_line])
     return function, function_source
+
+
+def _node_function_span(function: ast.FunctionDef) -> tuple[int, int]:
+    start = min([decorator.lineno for decorator in function.decorator_list] or [function.lineno])
+    end = function.end_lineno
+    if end is None:
+        raise ComponentError(f"component function '{function.name}' has no complete source span")
+    return start, end
+
+
+def _component_block_source(source: str, callable_name: str, component_path: str) -> str:
+    """Return the whole module except sibling ``@node`` definitions."""
+    _component_function_source(source, callable_name, component_path)
+    functions = _component_node_functions(source, component_path)
+    lines = source.splitlines(keepends=True)
+    sibling_spans = [
+        _node_function_span(function) for function in functions if function.name != callable_name
+    ]
+    for start, end in sorted(sibling_spans, reverse=True):
+        del lines[start - 1 : end]
+    return "".join(lines)
+
+
+def _merge_block_source(
+    edited_source: str,
+    original_source: str,
+    old_callable: str,
+    component_path: str,
+    *,
+    allow_rename: bool,
+) -> str:
+    """Merge one edited block module with untouched sibling ``@node`` functions."""
+    edited_function = _parse_module_replacement(
+        edited_source, callable_name=None, component_path=component_path
+    )
+    siblings = [
+        function
+        for function in _component_node_functions(original_source, component_path)
+        if function.name != old_callable
+    ]
+    if not allow_rename and edited_function.name != old_callable:
+        raise ComponentError(
+            "block source cannot rename the callable; use component.function.rename"
+        )
+    if any(function.name == edited_function.name for function in siblings):
+        raise ComponentError(f"component already exports Graphimo node {edited_function.name!r}")
+    if not siblings:
+        return edited_source
+
+    original_lines = original_source.splitlines(keepends=True)
+    sibling_sources = []
+    for function in siblings:
+        start, end = _node_function_span(function)
+        sibling_sources.append("".join(original_lines[start - 1 : end]).strip("\r\n"))
+
+    merged = edited_source.rstrip("\r\n")
+    for sibling_source in sibling_sources:
+        merged += "\n\n\n" + sibling_source
+    return merged + "\n"
 
 
 def _component_node_functions(source: str, component_path: str) -> list[ast.FunctionDef]:

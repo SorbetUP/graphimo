@@ -39,6 +39,18 @@ NORMALIZE_SOURCE = (
 NORMALIZE_SOURCE_V2 = NORMALIZE_SOURCE.replace(
     "return value * scale", "return value * (scale + 10)"
 )
+TABLES_SOURCE = (
+    "from graphimo import node\n\n"
+    "SCALE = 2\n\n"
+    "def helper(value):\n"
+    "    return value * SCALE\n\n\n"
+    "@node\n"
+    "def normalize(value: int, scale: int = 2) -> int:\n"
+    "    return value * scale\n\n\n"
+    "@node\n"
+    "def auxiliary(value: int) -> int:\n"
+    "    return helper(value)\n"
+)
 SPLIT_SOURCE = (
     "from graphimo import node\n\n"
     "@node\n"
@@ -61,7 +73,9 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _wait_for_output(project, cell_id: str, name: str, timeout: float = 8.0):
+def _wait_for_output(
+    project, cell_id: str, name: str, timeout: float = 8.0, expected_preview: str | None = None
+):
     deadline = time.monotonic() + timeout
     snapshot = None
     while time.monotonic() < deadline:
@@ -69,7 +83,9 @@ def _wait_for_output(project, cell_id: str, name: str, timeout: float = 8.0):
         cell = next((item for item in snapshot["cells"] if item["id"] == cell_id), None)
         if cell is not None:
             output = next((item for item in cell.get("outputs", []) if item["name"] == name), None)
-            if output is not None:
+            if output is not None and (
+                expected_preview is None or output.get("preview") == expected_preview
+            ):
                 return output, snapshot
         time.sleep(0.1)
     raise AssertionError(
@@ -216,7 +232,13 @@ def test_live_kernel_projects_formal_ports_collisions_and_refresh(live_kernel) -
     # marimo globals: each library cell binds a path-derived symbol.
     for path in ("images.py", "tables.py"):
         assert (
-            project.execute("component.write", {"path": path, "source": NORMALIZE_SOURCE})["valid"]
+            project.execute(
+                "component.write",
+                {
+                    "path": path,
+                    "source": NORMALIZE_SOURCE if path == "images.py" else TABLES_SOURCE,
+                },
+            )["valid"]
             is True
         )
     from_images = project.add_component(
@@ -334,10 +356,9 @@ def test_live_kernel_projects_formal_ports_collisions_and_refresh(live_kernel) -
     # New implementation: value * (scale + 10) with value=42, scale=21 -> 1302
     assert sink_output["preview"] == "1302"
 
-    # Function-level editing exposes one @node in a multi-node module. It
-    # writes only that definition, then explicitly refreshes the library;
-    # the generated marimo instance call remains byte-for-byte stable while
-    # the output port projection updates from the changed return expression.
+    # Block editing exposes imports, helpers, and the selected @node from a
+    # multi-node module. Saving preserves its sibling @node and the generated
+    # marimo instance while refreshing the selected block's port projection.
     table_instance_before = next(
         cell for cell in project.inspect_notebook()["cells"] if cell["id"] == from_tables["cell_id"]
     )
@@ -346,11 +367,17 @@ def test_live_kernel_projects_formal_ports_collisions_and_refresh(live_kernel) -
     )
     assert function["source"].count("@node") == 1
     assert "def normalize" in function["source"]
-    assert "def marie" not in function["source"]
-    edited_function = (
+    assert "def helper" in function["source"]
+    assert "SCALE = 2" in function["source"]
+    assert "def auxiliary" not in function["source"]
+    edited_block = (
+        "from graphimo import node\n\n"
+        "SCALE = 3\n\n"
+        "def helper(value):\n"
+        "    return value * SCALE\n\n\n"
         "@node\n"
         "def normalize(value: int, scale: int = 2) -> int:\n"
-        "    scaled = value * scale\n"
+        "    scaled = helper(value) * scale\n"
         "    return scaled\n"
     )
     function_write = project.execute(
@@ -358,20 +385,34 @@ def test_live_kernel_projects_formal_ports_collisions_and_refresh(live_kernel) -
         {
             "path": "tables.py",
             "callable": "normalize",
-            "source": edited_function,
+            "source": edited_block,
             "expected_function_sha256": function["function_sha256"],
+            "expected_source_sha256": function["source_sha256"],
+            "expected_component_sha256": function["component_sha256"],
+            "source_mode": function["source_mode"],
         },
     )
     assert function_write["valid"] is True
     refresh_functions = project.execute("component.refresh_instances", {})
     assert refresh_functions["ok"] is True
     assert project.run(from_tables["cell_id"])["status"] == "queued"
-    _wait_for_output(project, from_tables["cell_id"], from_tables["result_var"])
+    edited_output, _ = _wait_for_output(project, from_tables["cell_id"], from_tables["result_var"])
+    assert edited_output["preview"] == "6"
     table_instance_after = next(
         cell for cell in project.inspect_notebook()["cells"] if cell["id"] == from_tables["cell_id"]
     )
     assert table_instance_after["source"] == table_instance_before["source"]
     assert table_instance_after["graphimo_instance"]["outputs"][0]["name"] == "scaled"
+    saved_module = project.execute(
+        "component.function.read", {"path": "tables.py", "callable": "normalize"}
+    )
+    assert saved_module["source"].count("@node") == 1
+    assert "def helper(value):" in saved_module["source"]
+    assert "def auxiliary(value: int) -> int:" not in saved_module["source"]
+    saved_sibling = project.execute(
+        "component.function.read", {"path": "tables.py", "callable": "auxiliary"}
+    )
+    assert "def auxiliary(value: int) -> int:" in saved_sibling["source"]
 
     # The whole notebook stays healthy: no marimo multiple-definition or
     # execution errors anywhere after all of the above.
@@ -592,6 +633,201 @@ def test_live_kernel_edge_projection_mutation_guards_and_migration(live_kernel) 
     with pytest.raises(GraphimoServiceError, match="no longer exists") as unavailable:
         project.run(doomed["cell_id"])
     assert getattr(unavailable.value, "code", None) == "component_unavailable"
+
+
+def test_rerunning_upstream_refreshes_downstream_value_and_freshness(live_kernel) -> None:
+    """A marimo cell may be idle while its cached result is stale.
+
+    Graphimo must not advertise that cached value as current, and running the
+    upstream cell must let marimo recompute the dependent @node instance.
+    """
+    project = live_kernel
+    source = project.execute("notebook.add_cell", {"source": "value = 1\n"})
+    assert project.run(source["cell_id"])["status"] == "queued"
+    _wait_for_output(project, source["cell_id"], "value")
+
+    assert project.execute("component.write", {"path": "consumer.py", "source": CONSUMER_SOURCE})[
+        "valid"
+    ]
+    sink = project.add_component(
+        "consumer.py", "consume", output_name="result", bindings={"value": {"variable": "value"}}
+    )
+    assert project.run(sink["cell_id"])["status"] == "queued"
+    first_output, _ = _wait_for_output(project, sink["cell_id"], sink["result_var"])
+    assert first_output["preview"] == "2"
+
+    # Change the upstream code without running it, then explicitly run that
+    # source cell. marimo owns and recomputes the dependent cell.
+    before = next(
+        cell for cell in project.inspect_notebook()["cells"] if cell["id"] == source["cell_id"]
+    )
+    edited = project.execute(
+        "notebook.edit_guarded",
+        {
+            "cell_id": source["cell_id"],
+            "expected_source": before["source"],
+            "source": "value = 2\n",
+        },
+    )
+    assert edited["ok"] is True
+    # Running the upstream cell follows marimo's normal reactive graph and
+    # updates the descendant result, which Graphimo then projects as fresh.
+    run_result = project.run(source["cell_id"])
+    assert run_result["status"] == "queued"
+    final_snapshot = project.inspect_notebook()
+    final_sink = next(cell for cell in final_snapshot["cells"] if cell["id"] == sink["cell_id"])
+    final_output = next(
+        item for item in final_sink["outputs"] if item["name"] == sink["result_var"]
+    )
+    assert final_output["preview"] == "3"
+    projected = final_sink["graphimo_instance"]["outputs"][0]
+    assert projected["available"] is True
+    assert projected["stale"] is False
+
+
+@pytest.mark.parametrize("run_target", ["upstream", "downstream"])
+def test_saved_node_code_recomputes_connected_values_immediately(
+    live_kernel, run_target: str
+) -> None:
+    """Saving an @node and running either end of its edge must refresh values.
+
+    This exercises the actual Graphimo block editor path: component function
+    write, live library refresh, notebook run, and final canvas projection.
+    """
+    project = live_kernel
+    seed_source = (
+        "from graphimo import node\n\n"
+        "@node\n"
+        "def seed() -> int:\n"
+        "    return 45\n"
+    )
+    increment_source = (
+        "from graphimo import node\n\n"
+        "@node\n"
+        "def increment(value: int) -> int:\n"
+        "    return value + 1\n"
+    )
+    assert project.execute("component.write", {"path": "seed.py", "source": seed_source})[
+        "valid"
+    ]
+    assert project.execute(
+        "component.write", {"path": "increment.py", "source": increment_source}
+    )["valid"]
+    seed = project.add_component("seed.py", "seed", output_name="seed_value", bindings={})
+    increment = project.add_component(
+        "increment.py",
+        "increment",
+        output_name="incremented",
+        bindings={"value": {"variable": seed["result_var"]}},
+    )
+
+    assert project.run(increment["cell_id"])["status"] == "queued"
+    initial = project.inspect_notebook()
+    initial_seed = next(cell for cell in initial["cells"] if cell["id"] == seed["cell_id"])
+    initial_increment = next(
+        cell for cell in initial["cells"] if cell["id"] == increment["cell_id"]
+    )
+    assert next(item for item in initial_seed["outputs"] if item["name"] == seed["result_var"])[
+        "preview"
+    ] == "45"
+    assert next(
+        item for item in initial_increment["outputs"] if item["name"] == increment["result_var"]
+    )["preview"] == "46"
+
+    opened = project.execute("component.function.read", {"path": "seed.py", "callable": "seed"})
+    edited_source = seed_source.replace("return 45", "return 36")
+    saved = project.execute(
+        "component.function.save",
+        {
+            "path": "seed.py",
+            "callable": "seed",
+            "source": edited_source,
+            "expected_function_sha256": opened["function_sha256"],
+            "expected_source_sha256": opened["source_sha256"],
+            "expected_component_sha256": opened["component_sha256"],
+            "source_mode": opened["source_mode"],
+        },
+    )
+    assert saved["valid"] is True, saved
+    assert saved["kernel_sync"]["ok"] is True, saved
+    assert seed["library_cell_id"] in saved["kernel_sync"]["changed_cells"]
+
+    target_id = seed["cell_id"] if run_target == "upstream" else increment["cell_id"]
+    run_result = project.run(target_id)
+    assert run_result["status"] == "queued", run_result
+    _wait_for_output(project, seed["cell_id"], seed["result_var"], expected_preview="36")
+    _wait_for_output(project, increment["cell_id"], increment["result_var"], expected_preview="37")
+    final = project.inspect_notebook()
+    final_seed = next(cell for cell in final["cells"] if cell["id"] == seed["cell_id"])
+    final_increment = next(
+        cell for cell in final["cells"] if cell["id"] == increment["cell_id"]
+    )
+    seed_output = next(
+        item for item in final_seed["outputs"] if item["name"] == seed["result_var"]
+    )
+    increment_output = next(
+        item for item in final_increment["outputs"] if item["name"] == increment["result_var"]
+    )
+    assert seed_output["preview"] == "36", {"run": run_result, "cell": final_seed}
+    assert increment_output["preview"] == "37", {"run": run_result, "cell": final_increment}
+    assert final_increment["graphimo_instance"]["outputs"][0]["available"] is True
+    assert final_increment["graphimo_instance"]["outputs"][0]["stale"] is False
+    assert final_increment["graphimo_instance"]["inputs"][0]["name"] == "value"
+    assert final_increment["graphimo_instance"]["inputs"][0]["binding"] == {
+        "kind": "variable",
+        "expression": seed["result_var"],
+    }
+    assert final_increment["graphimo_instance"]["outputs"][0]["runtime_preview"]["preview"] == "37"
+    assert final_seed["graphimo_instance"]["outputs"][0]["runtime_preview"]["preview"] == "36"
+
+
+def test_repeated_block_saves_never_reuse_the_previous_live_callable(live_kernel) -> None:
+    project = live_kernel
+    source_v1 = (
+        "from graphimo import node\n\n"
+        "@node\n"
+        "def seed() -> int:\n"
+        "    return 10\n"
+    )
+    assert project.execute("component.write", {"path": "repeated.py", "source": source_v1})[
+        "valid"
+    ]
+    seed = project.add_component("repeated.py", "seed", output_name="seed_value", bindings={})
+    assert project.run(seed["cell_id"])["status"] == "queued"
+    assert _wait_for_output(project, seed["cell_id"], seed["result_var"], expected_preview="10")
+
+    for next_value in (20, 30, 40):
+        opened = project.execute(
+            "component.function.read", {"path": "repeated.py", "callable": "seed"}
+        )
+        # Use the current canonical source instead of assuming editor formatting
+        # or a stable number of source lines across saves.
+        current_source = opened["source"]
+        old_value = int(current_source.split("return ")[-1].strip())
+        edited = current_source.replace(f"return {old_value}", f"return {next_value}")
+        saved = project.execute(
+            "component.function.save",
+            {
+                "path": "repeated.py",
+                "callable": "seed",
+                "source": edited,
+                "expected_function_sha256": opened["function_sha256"],
+                "expected_source_sha256": opened["source_sha256"],
+                "expected_component_sha256": opened["component_sha256"],
+                "source_mode": opened["source_mode"],
+            },
+        )
+        assert saved["valid"] is True and saved["kernel_sync"]["ok"] is True, saved
+        assert project.run(seed["cell_id"])["status"] == "queued"
+        output, snapshot = _wait_for_output(
+            project, seed["cell_id"], seed["result_var"], expected_preview=str(next_value)
+        )
+        assert output["preview"] == str(next_value)
+        cell = next(cell for cell in snapshot["cells"] if cell["id"] == seed["cell_id"])
+        assert cell["graphimo_instance"]["outputs"][0]["runtime_preview"]["preview"] == str(
+            next_value
+        )
+        assert cell["graphimo_instance"]["outputs"][0]["stale"] is False
 
 
 def test_live_edit_guarded_returns_structured_error_when_marimo_rejects_duplicate_definitions(
