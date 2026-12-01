@@ -87,6 +87,31 @@ value_seed.graphimo_instance.outputs[1].runtime_preview.preview = "36"
 value_increment.graphimo_instance.outputs[1].runtime_preview.preview = "37"
 assert(Canvas.input_value(value_increment, "value", value_cells, { value_edge }) == "36", "input should update to the new upstream value after a run")
 assert(Canvas.output_label(value_increment, "0") == "value + 1 (37)", "output should update to the new result after a run")
+-- UI rows retain their keys across inspect snapshots, so their render
+-- callbacks must read the latest cell objects instead of a captured old row.
+local live_source = value_seed
+local live_target = value_increment
+local live_cells = { live_source, live_target }
+local function live_snapshot() return { cells = live_cells, edges = { value_edge } } end
+local function live_target_cell() return live_target end
+assert(Canvas.live_input_label(live_target_cell, "value", live_snapshot) == "value (36)", "live input label should read the current snapshot value")
+assert(Canvas.live_output_label(live_target_cell, "0") == "value + 1 (37)", "live output label should read the current cell preview")
+live_source = {
+	id = "value-seed",
+	graphimo_instance = { outputs = {
+		{ index = 0, name = "value", available = true, runtime_preview = { preview = "50" } },
+	} },
+}
+live_target = {
+	id = "value-increment",
+	graphimo_instance = {
+		inputs = { { name = "value", binding = { kind = "variable", expression = "g_seed_abcd1234" } } },
+		outputs = { { index = 0, expressions = { "value + 1" }, available = true, runtime_preview = { preview = "51" } } },
+	},
+}
+live_cells = { live_source, live_target }
+assert(Canvas.live_input_label(live_target_cell, "value", live_snapshot) == "value (50)", "same-key input row must refresh after replacement snapshot")
+assert(Canvas.live_output_label(live_target_cell, "0") == "value + 1 (51)", "same-key output row must refresh after replacement snapshot")
 value_seed.graphimo_instance.outputs[1].available = false
 assert(Canvas.input_value(value_increment, "value", value_cells, { value_edge }) == nil, "input must hide an old value after its source becomes unavailable")
 value_increment.graphimo_instance.outputs[1].available = false

@@ -2153,30 +2153,29 @@ local Page = ui.component(function()
 				-- Port rows: one 22-unit row per port, dots are drawn on the
 				-- canvas layer exactly at these rows' edges and centres.
 				ui.each(port_rows_state, function(row)
-					local value = cell()
 					return ui.row { w_full = true, h = function() return Canvas.port_row * zoom:get() end, shrink = 0, px = "$space.3", items = "center", justify = "between", gap = "$space.2",
 							ui.row { items = "center", gap = "$space.1", shrink = 1, min_w = 0,
 								Text {
 									function()
 										if not row.input then return "" end
-									local label = string.gsub(Canvas.input_label(value, row.input), " %((%w+)%)", "")
-									local view = snapshot:get()
-									local preview = Canvas.input_value(value, row.input, view.cells or {}, view.edges or {})
-									return if preview ~= nil then label .. " (" .. preview .. ")" else label
+									return Canvas.live_input_label(cell, row.input, function() return snapshot:get() end)
 									end,
 									style = "mono",
-									tone = function() return if value and row.input and Canvas.input_bound(value, row.input) then "primary" else "tertiary" end,
+									tone = function()
+										local value = cell()
+										return if value and row.input and Canvas.input_bound(value, row.input) then "primary" else "tertiary"
+									end,
 									truncate = true, grow = 1,
 								},
 								Text { function()
 									if not row.input then return "" end
-									local hint = Canvas.input_hint(value, row.input)
+									local hint = Canvas.live_input_hint(cell, row.input)
 									-- Hollow-dot states are already visible as ports; keep the row clean.
 									if hint == "unbound" or hint == "default" then return "" end
 									return hint
 								end, style = "caption", tone = "tertiary", truncate = true },
 							},
-							Text { function() return if row.output then Canvas.output_label(value, row.output) else "" end, style = "mono", tone = "secondary", truncate = true },
+							Text { function() return if row.output then Canvas.live_output_label(cell, row.output) else "" end, style = "mono", tone = "secondary", truncate = true },
 						}
 					end, { key = function(row, index) return tostring(row.input or "") .. "|" .. tostring(row.output or "") .. "|" .. tostring(index) end }),
 				-- Output preview / errors at the bottom of the card.

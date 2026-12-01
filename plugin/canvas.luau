@@ -105,6 +105,30 @@ function Canvas.input_value(cell, name, cells, edges)
 	return nil
 end
 
+-- Port row render callbacks can outlive the row's first render when the port
+-- key is unchanged. Read the cell and snapshot through providers at render
+-- time so a replacement notebook.inspect snapshot cannot leave captured
+-- output previews stuck at their previous values.
+function Canvas.live_input_label(get_cell, name, get_snapshot)
+	if type(get_cell) ~= "function" or type(get_snapshot) ~= "function" then return "" end
+	local cell = get_cell()
+	if type(cell) ~= "table" then return "" end
+	local label = Canvas.input_label(cell, name)
+	local snapshot = get_snapshot()
+	local preview = Canvas.input_value(cell, name, snapshot and snapshot.cells or {}, snapshot and snapshot.edges or {})
+	return if preview ~= nil then label .. " (" .. preview .. ")" else label
+end
+
+function Canvas.live_input_hint(get_cell, name)
+	if type(get_cell) ~= "function" then return "" end
+	return Canvas.input_hint(get_cell(), name)
+end
+
+function Canvas.live_output_label(get_cell, key)
+	if type(get_cell) ~= "function" then return tostring(key) end
+	return Canvas.output_label(get_cell(), key)
+end
+
 function Canvas.input_label(cell, name)
 	local instance = instance_of(cell)
 	if instance and type(instance.inputs) == "table" then
