@@ -234,13 +234,13 @@ def test_code_panel_autosaves_and_exposes_run_without_save_button() -> None:
     assert '"Save" end' not in panel, "autosave replaces the manual Save button"
     assert "local editor_commands = {}" in panel and "commands = editor_commands" in panel
     assert "local function run_open_code()" in panel
-    assert "code_run_after_save:set(true)" in panel
+    assert "run_state.run_after_save:set(true)" in panel
     assert "run_selected(cell_id)" in panel
     assert (
         "code_saved:set(before)" in panel
         and "code_dirty:set(code_buffer:peek() ~= before)" in panel
     )
-    assert "ui.show(code_conflict, Button { \"Reload latest\"" in panel, (
+    assert 'ui.show(code_conflict, Button { "Reload latest"' in panel, (
         "a conflict must expose Reload latest and block a stale retry"
     )
 
@@ -254,12 +254,18 @@ def test_block_save_synchronizes_live_component_before_run() -> None:
     run_end = init.index("delete_selected = function(target_cell_id", run_start)
     run_body = init[run_start:run_end]
 
-    assert 'Service.save_component_function(zeron, path, args)' in save_body
-    assert 'action = if rename then "component.function.rename" else "component.function.save"' in save_body
-    assert "value.kernel_sync" in save_body and "component_sync_pending:set(true)" in save_body
+    assert "Service.save_component_function(zeron, path, args)" in save_body
+    assert (
+        'action = if rename then "component.function.rename" else "component.function.save"'
+        in save_body
+    )
+    assert (
+        "value.kernel_sync" in save_body
+        and "run_state.component_sync_pending:set(true)" in save_body
+    )
     assert "code_save_busy:peek()" in run_body
     assert '"component.refresh_instances"' in run_body
-    assert 'component_sync_pending:set(false)\n\t\t\t\tsubmit_run()' in run_body
+    assert "run_state.component_sync_pending:set(false)\n\t\t\t\tsubmit_run()" in run_body
 
 
 def test_code_and_title_autosave_are_wired_to_the_core_layout() -> None:
@@ -274,6 +280,24 @@ def test_code_and_title_autosave_are_wired_to_the_core_layout() -> None:
         and "on_commit = function(value) persist(value) end" in title_editor
     )
     assert "title" in (ROOT / "graphimo" / "metablocks.py").read_text(encoding="utf-8")
+
+
+def test_run_panel_state_is_grouped_in_the_register_limited_page_scope() -> None:
+    init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
+    assert "local run_state = {" in init
+    assert "entries = ui.use_state({}), focus = ui.use_state(true)" in init
+    assert (
+        "run_after_save = ui.use_state(false), component_sync_pending = ui.use_state(false)" in init
+    )
+    for local_name in (
+        "run_log_entries",
+        "run_log_focus",
+        "code_run_after_save",
+        "component_sync_pending",
+    ):
+        assert f"local {local_name} =" not in init, (
+            f"keep {local_name} grouped: the Zeron page scope is near its 200-register limit"
+        )
 
 
 def test_text_monospace_uses_the_supported_style_variant() -> None:

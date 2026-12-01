@@ -393,11 +393,13 @@ local Page = ui.component(function()
 	local service_polling = ui.use_state(false)
 	local visible_cell_ids = ui.use_state({})
 	local log_entries = ui.use_state({})
-	local run_log_entries = ui.use_state({})
-	local run_log_focus = ui.use_state(true)
-	local problem_entries = ui.use_state(saved_problems:peek() or {})
+		local problem_entries = ui.use_state(saved_problems:peek() or {})
 	local server_log_text = ui.use_state("")
 	local problem_log_text = ui.use_state("")
+	local run_state = {
+		entries = ui.use_state({}), focus = ui.use_state(true),
+		run_after_save = ui.use_state(false), component_sync_pending = ui.use_state(false),
+	}
 	-- The right drawer shows a selected cell's code or Logs. MetaBlock editing
 	-- uses the same drawer while a MetaBlock is active.
 	local panel_mode = ui.use_state("")
@@ -410,9 +412,7 @@ local Page = ui.component(function()
 	local code_dirty = ui.use_state(false)
 	local code_conflict = ui.use_state(false)
 	local code_save_busy = ui.use_state(false)
-	local code_run_after_save = ui.use_state(false)
-	local component_sync_pending = ui.use_state(false)
-	local code_load_busy = ui.use_state(false)
+		local code_load_busy = ui.use_state(false)
 	local notebook_generation = 0
 	local library_open = ui.use_state((ui_settings:get() or {}).library_open == true)
 	local function apply_drawer_state(next_state)
@@ -1742,8 +1742,8 @@ local Page = ui.component(function()
 		code_dirty:set(false)
 		code_conflict:set(false)
 		code_save_busy:set(false)
-		code_run_after_save:set(false)
-		component_sync_pending:set(false)
+		run_state.run_after_save:set(false)
+		run_state.component_sync_pending:set(false)
 		code_load_busy:set(false)
 		local generation = notebook_generation -- captured BEFORE the request, not read when the answer arrives
 		-- The old notebook's cells must become non-interactive immediately:
@@ -2908,9 +2908,9 @@ local Page = ui.component(function()
 			local run_cell_id = cell.id
 			local run_generation = notebook_generation
 			local run_project_path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
-			run_log_focus:set(true)
-			run_log_entries:set(RunLog.begin(run_log_entries:peek(), "Run " .. cell_title(cell, run_cell_id)))
-			run_log_entries:set(RunLog.append(run_log_entries:peek(), "Submitted to marimo"))
+			run_state.focus:set(true)
+			run_state.entries:set(RunLog.begin(run_state.entries:peek(), "Run " .. cell_title(cell, run_cell_id)))
+			run_state.entries:set(RunLog.append(run_state.entries:peek(), "Submitted to marimo"))
 			notice:set("Sending run request to marimo…")
 			observe("Run cell " .. run_cell_id, function()
 				return Service.execute(zeron, run_project_path, "notebook.run", { cell_id = run_cell_id })
@@ -2927,31 +2927,31 @@ local Page = ui.component(function()
 					refresh_graph()
 					if err then
 						notice:set("Run was submitted, but Graphimo could not read its result: " .. tostring(err))
-						run_log_entries:set(RunLog.append(run_log_entries:peek(), "Could not read run result: " .. tostring(err), "error"))
+						run_state.entries:set(RunLog.append(run_state.entries:peek(), "Could not read run result: " .. tostring(err), "error"))
 					elseif not settled then
 						notice:set("Run is still in progress; the canvas will refresh again when marimo settles")
 						log("Run " .. run_cell_id .. " still active after " .. tostring(attempts) .. " result checks", "warn")
-						run_log_entries:set(RunLog.append(run_log_entries:peek(), "Still running after " .. tostring(attempts) .. " checks", "warn"))
+						run_state.entries:set(RunLog.append(run_state.entries:peek(), "Still running after " .. tostring(attempts) .. " checks", "warn"))
 					elseif failed_cell_id then
 						local detail = RunRefresh.error_message(run_snapshot, failed_cell_id) or "cell execution failed"
 						notice:set("Run failed in " .. failed_cell_id .. ": " .. detail)
 						log("Run " .. run_cell_id .. " failed in " .. failed_cell_id .. ": " .. detail, "error")
-						run_log_entries:set(RunLog.append(run_log_entries:peek(), "Failed in " .. failed_cell_id .. ": " .. detail, "error"))
+						run_state.entries:set(RunLog.append(run_state.entries:peek(), "Failed in " .. failed_cell_id .. ": " .. detail, "error"))
 					else
 						notice:set("Run finished; block values refreshed")
 						log("Run " .. run_cell_id .. " finished; reactive outputs are fresh")
-						run_log_entries:set(RunLog.append(run_log_entries:peek(), "Finished; reactive outputs are fresh"))
+						run_state.entries:set(RunLog.append(run_state.entries:peek(), "Finished; reactive outputs are fresh"))
 					end
 				end)
 			end, function(err)
 				if run_generation ~= notebook_generation then return end
 				notice:set("Cell run failed: " .. tostring(err))
 				log("Run " .. run_cell_id .. " could not be submitted: " .. tostring(err), "error")
-				run_log_entries:set(RunLog.append(run_log_entries:peek(), "Could not submit: " .. tostring(err), "error"))
+				run_state.entries:set(RunLog.append(run_state.entries:peek(), "Could not submit: " .. tostring(err), "error"))
 				refresh_graph()
 			end)
 		end
-		if component_sync_pending:peek() then
+		if run_state.component_sync_pending:peek() then
 			local project_path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 			notice:set("Synchronizing the saved block with marimo before running…")
 			observe("Retry live component synchronization", function()
@@ -2962,7 +2962,7 @@ local Page = ui.component(function()
 					notice:set("Run blocked: the saved block is still not synchronized with marimo: " .. detail)
 					return
 				end
-				component_sync_pending:set(false)
+				run_state.component_sync_pending:set(false)
 				submit_run()
 			end, function(err)
 				notice:set("Run blocked: could not synchronize the saved block with marimo: " .. tostring(err))
@@ -3619,8 +3619,8 @@ local Page = ui.component(function()
 	active_code_editor_commands.panel = function()
 		local editor_commands = {}
 		local function run_after_save_if_requested(cell_id)
-			if not code_run_after_save:peek() then return end
-			code_run_after_save:set(false)
+			if not run_state.run_after_save:peek() then return end
+			run_state.run_after_save:set(false)
 			local generation = notebook_generation
 			ui.after(0, function()
 				if generation ~= notebook_generation then return end
@@ -3634,17 +3634,17 @@ local Page = ui.component(function()
 		local function save_code(source)
 			local cell_id = code_cell_id:peek()
 			local cell = Canvas.node(snapshot:peek().cells or {}, cell_id)
-			if not cell then code_run_after_save:set(false); notice:set("Cannot save: this cell is no longer in the notebook"); return end
+			if not cell then run_state.run_after_save:set(false); notice:set("Cannot save: this cell is no longer in the notebook"); return end
 			if code_save_busy:peek() or code_load_busy:peek() then return end
 			local before = code_saved:peek()
 			if source == before then code_dirty:set(false); return end
 			local path = project_root_path:peek() ~= "" and project_root_path:peek() or (snapshot:peek().notebook.path or "")
 			local target = code_component_target:peek()
 			if type(target) == "table" then
-				if target.generation ~= notebook_generation then code_run_after_save:set(false); notice:set("The notebook changed; reopen this block before saving"); return end
-				if type(target.function_sha256) ~= "string" or type(target.source_sha256) ~= "string" or type(target.source_mode) ~= "string" or (target.source_mode == "block" and type(target.component_sha256) ~= "string") then code_run_after_save:set(false); notice:set("Block source has not finished loading"); return end
+				if target.generation ~= notebook_generation then run_state.run_after_save:set(false); notice:set("The notebook changed; reopen this block before saving"); return end
+				if type(target.function_sha256) ~= "string" or type(target.source_sha256) ~= "string" or type(target.source_mode) ~= "string" or (target.source_mode == "block" and type(target.component_sha256) ~= "string") then run_state.run_after_save:set(false); notice:set("Block source has not finished loading"); return end
 				local edited_callable = string.match(source, "@node%s*\n%s*def%s+([%a_][%w_]*)%s*%(")
-				if not edited_callable then code_run_after_save:set(false); notice:set("Block source must contain one bare @node def function(...)"); return end
+				if not edited_callable then run_state.run_after_save:set(false); notice:set("Block source must contain one bare @node def function(...)"); return end
 				local rename = edited_callable ~= target.callable
 				local action = if rename then "component.function.rename" else "component.function.save"
 				code_save_busy:set(true)
@@ -3664,7 +3664,7 @@ local Page = ui.component(function()
 					if target.generation ~= notebook_generation then return end
 					if type(value) ~= "table" or value.valid ~= true or type(value.function_sha256) ~= "string" then
 						code_save_busy:set(false)
-						code_run_after_save:set(false)
+						run_state.run_after_save:set(false)
 						local diagnostic = type(value) == "table" and value.diagnostics and value.diagnostics[1] or nil
 					local service_error = type(value) == "table" and type(value.error) == "table" and value.error.message or nil
 					local detail = if type(diagnostic) == "table" then diagnostic.message elseif service_error then service_error else "the source does not satisfy the single @node contract"
@@ -3691,7 +3691,7 @@ local Page = ui.component(function()
 						log("Saved block source through the compatibility path; Graphimo service should be restarted to load the latest action set", "warn")
 					end
 					if not rename and (type(sync) ~= "table" or sync.ok ~= true) then
-						component_sync_pending:set(true)
+						run_state.component_sync_pending:set(true)
 						code_save_busy:set(false)
 						local detail = if type(sync) == "table" then tostring(sync.error or "marimo did not confirm the component refresh") else "the service did not return a marimo synchronization result"
 						notice:set("Code saved, but the live block is not synchronized: " .. detail .. ". Run will retry synchronization.")
@@ -3699,7 +3699,7 @@ local Page = ui.component(function()
 						run_after_save_if_requested(cell_id)
 						return
 					end
-					component_sync_pending:set(false)
+					run_state.component_sync_pending:set(false)
 					code_save_busy:set(false)
 					notice:set(if rename then "Block function renamed; refreshing its ports" else "Block source saved and synchronized; refreshing its ports")
 					refresh_graph()
@@ -3707,7 +3707,7 @@ local Page = ui.component(function()
 				end, function(err)
 					if target.generation ~= notebook_generation then return end
 					code_save_busy:set(false)
-					code_run_after_save:set(false)
+					run_state.run_after_save:set(false)
 					code_saved:set(before)
 					code_dirty:set(code_buffer:peek() ~= before)
 					if string.find(string.lower(tostring(err)), "source changed", 1, true) then code_conflict:set(true) end
@@ -3729,7 +3729,7 @@ local Page = ui.component(function()
 				end,
 				on_conflict = function()
 					code_save_busy:set(false)
-					code_run_after_save:set(false)
+					run_state.run_after_save:set(false)
 					code_saved:set(before)
 					code_dirty:set(code_buffer:peek() ~= before)
 					code_conflict:set(true)
@@ -3741,7 +3741,7 @@ local Page = ui.component(function()
 				end,
 				on_failure = function(err)
 					code_save_busy:set(false)
-					code_run_after_save:set(false)
+					run_state.run_after_save:set(false)
 					code_saved:set(before)
 					code_dirty:set(code_buffer:peek() ~= before)
 					ui.after(0, function()
@@ -3761,13 +3761,13 @@ local Page = ui.component(function()
 			if code_load_busy:peek() then notice:set("Wait for the block source to finish loading"); return end
 			if code_conflict:peek() then notice:set("Reload the latest source before running this block"); return end
 			if code_save_busy:peek() then
-				code_run_after_save:set(true)
+				run_state.run_after_save:set(true)
 				notice:set("Run queued after the current autosave")
 				return
 			end
 			local source = code_buffer:peek()
 			if code_dirty:peek() or source ~= code_saved:peek() then
-				code_run_after_save:set(true)
+				run_state.run_after_save:set(true)
 				save_code(source)
 				return
 			end
@@ -3994,8 +3994,8 @@ local Page = ui.component(function()
 						ui.show(function() return active_metablock:get() == "" and panel_mode:get() == "logs" end, LogsPanel.build(ui, Text, Button, {
 							problem_entries = problem_entries,
 							log_entries = log_entries,
-							run_entries = run_log_entries,
-							run_focus = run_log_focus,
+							run_entries = run_state.entries,
+							run_focus = run_state.focus,
 							show_technical = show_technical,
 							session_id = session_id,
 							problem_log_text = problem_log_text,
