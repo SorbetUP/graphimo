@@ -53,6 +53,15 @@ def test_every_notebook_action_source_compiles() -> None:
         assert _compiles(notebook_action_source(action, _payload())), action
 
 
+def test_inspect_captures_rich_outputs_with_legacy_fallback() -> None:
+    source = notebook_action_source("inspect", _payload())
+    assert _compiles(source)
+    assert "rich_cell_output" in source
+    # The legacy inline fallback must remain for kernels where the import fails.
+    assert "image_data_url" in source
+    assert "except Exception: output = None" in source
+
+
 def test_notebook_action_catches_context_exit_compile_errors_as_structured_results() -> None:
     source = notebook_action_source("edit_guarded", _payload())
     assert _compiles(source)

@@ -532,6 +532,24 @@ def test_cell_title_handles_deleted_editor_target() -> None:
     )
 
 
+def test_output_view_rich_output_helpers() -> None:
+    """Output kind priority, aligned table text and bounded JSON previews."""
+    luau = shutil.which("luau")
+    if luau is None:
+        pytest.skip("the Luau CLI is required for output view scenarios")
+    result = subprocess.run(
+        [luau, "tests/test_output_view.luau"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0 and "OUTPUT_VIEW_OK" in result.stdout, (
+        f"output view scenarios failed:\n{result.stdout}\n{result.stderr}"
+    )
+
+
 def test_safe_action_contains_and_reports_ui_failures() -> None:
     luau = shutil.which("luau")
     if luau is None:

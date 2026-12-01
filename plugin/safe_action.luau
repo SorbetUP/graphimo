@@ -3,7 +3,9 @@
 -- protected too; error reporting must never become a second crash.
 local SafeAction = {}
 
-function SafeAction.wrap(label: string, action: (...any) -> ...any, report: (string, any) -> ())
+-- NOTE: the variadic type pack `(...any) -> ...any` is valid Luau but not
+-- parseable by the pinned axiom linter, so the parameter is annotated `any`.
+function SafeAction.wrap(label: string, action: any, report: (string, any) -> ())
 	return function(...)
 		local args = table.pack(...)
 		local result = table.pack(pcall(action, table.unpack(args, 1, args.n)))
