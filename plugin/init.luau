@@ -2029,8 +2029,7 @@ local Page = ui.component(function()
 	local function cell_subtitle(value)
 		local role = cell_role(value)
 		if role == "node_instance" and type(value.graphimo_instance) == "table" then
-			local instance = value.graphimo_instance
-			return Theme.truncate(Theme.basename(instance.component_path or "node"), 34)
+			return ""
 		end
 		if role == "library" then
 			local marker = string.match(type(value.source) == "string" and value.source or "", "# Graphimo node library: ([^\n]*)")
@@ -2131,7 +2130,8 @@ local Page = ui.component(function()
 									end)
 								end,
 							},
-							Text { function() return cell_subtitle(cell()) end, style = "caption", tone = "secondary", truncate = true, selectable = true, pointer_events = "auto" },
+							ui.show(function() return cell_subtitle(cell()) ~= "" end,
+								Text { function() return cell_subtitle(cell()) end, style = "caption", tone = "secondary", truncate = true, selectable = true, pointer_events = "auto" }),
 						},
 						ui.show(function()
 							return not (selected_many:get()[id] == true and (ui_settings:get() or {}).quick_actions ~= "never" and zoom:get() >= 0.85)

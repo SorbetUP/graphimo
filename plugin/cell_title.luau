@@ -11,7 +11,7 @@ function CellTitle.format(value, role, max_chars)
 	max_chars = max_chars or 30
 	if type(value) ~= "table" then return "Deleted block" end
 	if role == "node_instance" and type(value.graphimo_instance) == "table" then
-		return tostring(value.graphimo_instance.node_name or "node")
+		return tostring(value.graphimo_instance.node_name or value.name or "Unnamed block")
 	end
 	if role == "library" then return "Library" end
 	if role == "control" then return "Control" end
