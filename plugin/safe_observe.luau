@@ -10,7 +10,8 @@ local function error_detail(err)
 	return err
 end
 
-function SafeObserve.run(label: string, start: () -> any, on_success, on_failure, log)
+function SafeObserve.run(label: string, start: () -> any, on_success, on_failure, log, options)
+	options = options or {}
 	local function safe_log(message, level)
 		local ok, err = pcall(log, message, level)
 		if not ok then pcall(print, "[Graphimo] log handler failed: " .. tostring(err)) end
@@ -37,13 +38,13 @@ function SafeObserve.run(label: string, start: () -> any, on_success, on_failure
 		return false
 	end
 
-	safe_log(label .. " started", "info")
+	if options.quiet ~= true then safe_log(label .. " started", "info") end
 	local function complete(value)
 		if type(value) == "table" and value.ok == false then
 			report_failure(value)
 			return
 		end
-		safe_log(label .. " completed", "info")
+		if options.quiet ~= true then safe_log(label .. " completed", "info") end
 		if on_success then
 			local success, err = pcall(on_success, value)
 			if not success then report_failure(err) end

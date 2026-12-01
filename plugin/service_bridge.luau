@@ -2,6 +2,7 @@
 -- All project actions are handled by GraphimoClient and GraphimoApplication.
 local Service = {}
 local Bridge = require("./marimo_bridge")
+local ComponentFunctionSave = require("./component_function_save")
 
 local function failure(message, code)
 	return { ok = false, error = { code = code or "service_error", message = tostring(message) } }
@@ -102,6 +103,12 @@ end
 
 function Service.execute(zeron, project_path, action, args)
 	return call(zeron, { path = project_path, operation = "execute", action = action, args = args or {} }, 30)
+end
+
+function Service.save_component_function(zeron, project_path, args)
+	return ComponentFunctionSave.run(function(action, action_args)
+		return Service.execute(zeron, project_path, action, action_args)
+	end, args)
 end
 
 function Service.batch(zeron, project_path, operations, continue_on_error)

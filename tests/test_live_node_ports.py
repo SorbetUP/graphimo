@@ -695,24 +695,17 @@ def test_saved_node_code_recomputes_connected_values_immediately(
     write, live library refresh, notebook run, and final canvas projection.
     """
     project = live_kernel
-    seed_source = (
-        "from graphimo import node\n\n"
-        "@node\n"
-        "def seed() -> int:\n"
-        "    return 45\n"
-    )
+    seed_source = "from graphimo import node\n\n@node\ndef seed() -> int:\n    return 45\n"
     increment_source = (
         "from graphimo import node\n\n"
         "@node\n"
         "def increment(value: int) -> int:\n"
         "    return value + 1\n"
     )
-    assert project.execute("component.write", {"path": "seed.py", "source": seed_source})[
+    assert project.execute("component.write", {"path": "seed.py", "source": seed_source})["valid"]
+    assert project.execute("component.write", {"path": "increment.py", "source": increment_source})[
         "valid"
     ]
-    assert project.execute(
-        "component.write", {"path": "increment.py", "source": increment_source}
-    )["valid"]
     seed = project.add_component("seed.py", "seed", output_name="seed_value", bindings={})
     increment = project.add_component(
         "increment.py",
@@ -727,12 +720,18 @@ def test_saved_node_code_recomputes_connected_values_immediately(
     initial_increment = next(
         cell for cell in initial["cells"] if cell["id"] == increment["cell_id"]
     )
-    assert next(item for item in initial_seed["outputs"] if item["name"] == seed["result_var"])[
-        "preview"
-    ] == "45"
-    assert next(
-        item for item in initial_increment["outputs"] if item["name"] == increment["result_var"]
-    )["preview"] == "46"
+    assert (
+        next(item for item in initial_seed["outputs"] if item["name"] == seed["result_var"])[
+            "preview"
+        ]
+        == "45"
+    )
+    assert (
+        next(
+            item for item in initial_increment["outputs"] if item["name"] == increment["result_var"]
+        )["preview"]
+        == "46"
+    )
 
     opened = project.execute("component.function.read", {"path": "seed.py", "callable": "seed"})
     edited_source = seed_source.replace("return 45", "return 36")
@@ -759,12 +758,8 @@ def test_saved_node_code_recomputes_connected_values_immediately(
     _wait_for_output(project, increment["cell_id"], increment["result_var"], expected_preview="37")
     final = project.inspect_notebook()
     final_seed = next(cell for cell in final["cells"] if cell["id"] == seed["cell_id"])
-    final_increment = next(
-        cell for cell in final["cells"] if cell["id"] == increment["cell_id"]
-    )
-    seed_output = next(
-        item for item in final_seed["outputs"] if item["name"] == seed["result_var"]
-    )
+    final_increment = next(cell for cell in final["cells"] if cell["id"] == increment["cell_id"])
+    seed_output = next(item for item in final_seed["outputs"] if item["name"] == seed["result_var"])
     increment_output = next(
         item for item in final_increment["outputs"] if item["name"] == increment["result_var"]
     )
@@ -783,15 +778,8 @@ def test_saved_node_code_recomputes_connected_values_immediately(
 
 def test_repeated_block_saves_never_reuse_the_previous_live_callable(live_kernel) -> None:
     project = live_kernel
-    source_v1 = (
-        "from graphimo import node\n\n"
-        "@node\n"
-        "def seed() -> int:\n"
-        "    return 10\n"
-    )
-    assert project.execute("component.write", {"path": "repeated.py", "source": source_v1})[
-        "valid"
-    ]
+    source_v1 = "from graphimo import node\n\n@node\ndef seed() -> int:\n    return 10\n"
+    assert project.execute("component.write", {"path": "repeated.py", "source": source_v1})["valid"]
     seed = project.add_component("repeated.py", "seed", output_name="seed_value", bindings={})
     assert project.run(seed["cell_id"])["status"] == "queued"
     assert _wait_for_output(project, seed["cell_id"], seed["result_var"], expected_preview="10")

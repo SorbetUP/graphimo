@@ -14,6 +14,16 @@ local function harness()
 	return h
 end
 
+-- Run-progress inspections are quiet on success but still report failures.
+do
+	local h = harness()
+	local promise = { after = function(self, success) success({ cells = {} }) end }
+	SafeObserve.run("run progress", function() return promise end, h.success, h.failure, h.log, { quiet = true })
+	check("quiet success delivered", #h.values == 1)
+	check("quiet lifecycle suppressed", #h.logs == 0)
+	check("quiet success no failure", #h.failures == 0)
+end
+
 -- A healthy request preserves the value and reports start/completion.
 do
 	local h = harness()

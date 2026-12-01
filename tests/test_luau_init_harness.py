@@ -222,23 +222,25 @@ def test_card_quick_actions_stay_compact_and_delete_remains_available() -> None:
     ), "Delete must stay available from the block context menu at smaller zooms"
 
 
-def test_code_panel_exposes_save_and_keeps_failed_edits_dirty() -> None:
+def test_code_panel_autosaves_and_exposes_run_without_save_button() -> None:
     init = (ROOT / "plugin" / "init.luau").read_text(encoding="utf-8")
     start = init.index("active_code_editor_commands.panel = function()")
     end = init.index(
         "\n\treturn ui.column { w_full = true, h_full = true, min_h = 0, gap = 0,", start
     )
     panel = init[start:end]
-    assert (
-        'Button { function() return if code_save_busy:get() then "Saving…" else "Save" end' in panel
-    )
+    assert 'return if code_dirty:get() then "Auto-saving…" else "Saved"' in panel
+    assert 'icon = "action-play", label = "Run block"' in panel
+    assert '"Save" end' not in panel, "autosave replaces the manual Save button"
     assert "local editor_commands = {}" in panel and "commands = editor_commands" in panel
-    assert "if save then save() else save_code(code_buffer:peek()) end" in panel
+    assert "local function run_open_code()" in panel
+    assert "code_run_after_save:set(true)" in panel
+    assert "run_selected(cell_id)" in panel
     assert (
         "code_saved:set(before)" in panel
         and "code_dirty:set(code_buffer:peek() ~= before)" in panel
     )
-    assert "code_conflict:get() end, on_click = function()" in panel, (
+    assert "ui.show(code_conflict, Button { \"Reload latest\"" in panel, (
         "a conflict must expose Reload latest and block a stale retry"
     )
 
@@ -252,7 +254,8 @@ def test_block_save_synchronizes_live_component_before_run() -> None:
     run_end = init.index("delete_selected = function(target_cell_id", run_start)
     run_body = init[run_start:run_end]
 
-    assert 'else "component.function.save"' in save_body
+    assert 'Service.save_component_function(zeron, path, args)' in save_body
+    assert 'action = if rename then "component.function.rename" else "component.function.save"' in save_body
     assert "value.kernel_sync" in save_body and "component_sync_pending:set(true)" in save_body
     assert "code_save_busy:peek()" in run_body
     assert '"component.refresh_instances"' in run_body
