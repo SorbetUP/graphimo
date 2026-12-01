@@ -18,7 +18,7 @@ local SafeObserve = require("./safe_observe")
 local ScopeLayout = require("./scope_layout")
 local PanelDrawers = require("./panel_drawers")
 local InteractionHost = require("./interaction_host")
-local OutputView = require("./output_view")
+local OutputView = require("./output_preview")
 local BaseBlock = require("./base_block")
 local LibraryPanel = require("./library_panel")
 local MetaBlockProjection = require("./metablock_projection")
@@ -2067,13 +2067,15 @@ local Page = ui.component(function()
 	local run_selected
 	local add_selected_component
 
-	-- Expand dialog for rich cell outputs (image / table / JSON / text).
-	local output_preview_id = ui.use_state("")
-	local output_dialog_open = ui.use_state(false)
-	local function open_output_preview(id)
-		output_preview_id:set(id)
-		output_dialog_open:set(true)
-	end
+	-- Rich output preview (card box + expand dialog) lives in output_preview.luau
+	-- to keep this builder under the 200-local-register limit.
+	local output_preview = OutputView.attach({
+		zoom = zoom,
+		url = url,
+		open_url = function(target) zeron.open_url(target) end,
+		cell_title = displayed_cell_title,
+		node_of = function(id) return Canvas.node(snapshot:get().cells or {}, id) end,
+	})
 
 	local function card(id)
 		local function cell() return Canvas.node(snapshot:get().cells or {}, id) end
@@ -2188,37 +2190,7 @@ local Page = ui.component(function()
 						}
 					end, { key = function(row, index) return tostring(row.input or "") .. "|" .. tostring(row.output or "") .. "|" .. tostring(index) end }),
 				-- Output preview / errors at the bottom of the card.
-				ui.show(function() local v = cell(); return v and OutputView.kind(v.output) ~= "none" end,
-					ui.div { mx = "$space.3", mt = "$space.1", mb = "$space.2", w_full = true, rounded = "$radius.md", bg = "$background", p = "$space.2", shrink = 0, pointer_events = "auto",
-						ui.column { w_full = true, gap = "$space.1",
-							ui.row { w_full = true, items = "center", justify = "between", gap = "$space.2",
-								Text { function()
-									local v = cell()
-									local out = v and v.output
-									if not out then return "" end
-									local stale = v.graphimo_dependency_state and v.graphimo_dependency_state.state == "blocked"
-									return (if stale then "stale · " else "") .. OutputView.summary(out)
-								end, style = "caption", tone = "secondary", truncate = true, grow = 1, min_w = 0 },
-								ui.row { items = "center", gap = "$space.1", shrink = 0,
-									IconButton { icon = "expand-arrows", label = "Expand output", tone = "quiet", size = "sm", on_click = function() open_output_preview(id) end },
-									ui.show(function() return url:peek() ~= "" end,
-										IconButton { icon = "arrow-up-right", label = "Open in marimo", tone = "quiet", size = "sm", on_click = function() zeron.open_url(url:peek()) end }),
-								},
-							},
-							ui.presence(function() return OutputView.kind((cell() or {}).output) end, function(kind)
-								if kind == "image" then
-									return ui.image { src = function() local v = cell(); return v and v.output and v.output.image_data_url or "" end, w_full = true, h = function() return 64 * zoom:get() end, fit = "contain" }
-								elseif kind == "markdown" then
-									return Markdown { text = function() local v = cell(); return v and v.output and v.output.preview or "" end }
-								elseif kind == "table" then
-									return Text { function() local v = cell(); return v and v.output and OutputView.table_text(v.output.table) or "" end, style = "mono", tone = "secondary", wrap = true, selectable = true }
-								elseif kind == "json" then
-									return Text { function() local v = cell(); return v and v.output and OutputView.json_preview(v.output) or "" end, style = "mono", tone = "secondary", wrap = true, selectable = true }
-								end
-								return Text { function() local v = cell(); return v and v.output and tostring(v.output.preview or "") or "" end, style = "caption", tone = "secondary", wrap = true, selectable = true }
-							end),
-						},
-					}),
+				output_preview.card_section(id, cell),
 				ui.show(function() local v = cell(); return v and v.errors and #v.errors > 0 end,
 					ui.div { mx = "$space.3", mt = "$space.1", mb = "$space.2", w_full = true, rounded = "$radius.md", bg = "$background", p = "$space.2", shrink = 0,
 						Text { function() local v = cell(); return v and v.errors and v.errors[1] and v.errors[1].message or "" end, style = "caption", tone = "danger", wrap = true },
@@ -4150,35 +4122,7 @@ local Page = ui.component(function()
 				Surface.settings_toggle(ui_settings, update_setting, "Library palette open by default", "library_open", function(v) host.toggle_library(v) end),
 			},
 		},
-		Dialog {
-			open = output_dialog_open,
-			title = "Block output",
-			size = "lg",
-			confirm = { label = "Close", on_click = function() output_dialog_open:set(false) end },
-			ui.column { w_full = true, gap = "$space.2",
-				Text { function()
-					local v = Canvas.node(snapshot:get().cells or {}, output_preview_id:get())
-					return v and displayed_cell_title(v, output_preview_id:get()) or ""
-				end, style = "label" },
-				ui.presence(function()
-					local v = Canvas.node(snapshot:get().cells or {}, output_preview_id:get())
-					return OutputView.kind(v and v.output)
-				end, function(kind)
-					local v = Canvas.node(snapshot:get().cells or {}, output_preview_id:get())
-					local out = v and v.output or {}
-					if kind == "image" then
-						return ui.image { src = tostring(out.image_data_url or ""), w_full = true, h = 320, fit = "contain" }
-					elseif kind == "markdown" then
-						return Markdown { text = tostring(out.preview or "") }
-					elseif kind == "table" then
-						return Text { OutputView.table_text(out.table), style = "mono", tone = "secondary", wrap = true, selectable = true }
-					elseif kind == "json" then
-						return Text { tostring(out.json_text or ""), style = "mono", tone = "secondary", wrap = true, selectable = true }
-					end
-					return Text { tostring(out.preview or ""), wrap = true, selectable = true }
-				end),
-			},
-		},
+		output_preview.dialog(),
 	}
 end)
 
