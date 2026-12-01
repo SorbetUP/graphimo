@@ -23,8 +23,29 @@ _OPERATION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _MAX_OPERATION_JOURNAL = 256
 _NOTEBOOK_KERNEL_ACTIONS = frozenset(
     {
-        "notebook.edit_guarded",
+        # Direct notebook actions all cross the MarimoKernelPort boundary.
+        # Keep this list complete: omitting even one action leaves that UI
+        # path vulnerable after the service session has lost/restarted its
+        # ephemeral kernel attachment (for example, deleting a selected cell).
+        "notebook.capture_output",
+        "notebook.inspect",
+        "notebook.add_cell",
+        "notebook.restore_cells",
         "notebook.duplicate_cells",
+        "notebook.connect",
+        "notebook.run",
+        "notebook.delete",
+        "notebook.edit_guarded",
+        "notebook.replace_group_selection",
+        "notebook.refresh_component_hashes",
+        "notebook.disable_instance",
+        "notebook.enable_instance",
+        "notebook.set_literal",
+        "notebook.disconnect",
+        # Materialization reports a current result only after its cell runs in
+        # the live notebook kernel.
+        "metablock.materialize",
+        # Composite Graphimo operations that create/update/delete Marimo cells.
         "block.add",
         "component.add",
         "component.function.rename",

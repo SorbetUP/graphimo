@@ -273,6 +273,9 @@ def test_headless_kernel_ownership_follows_the_selected_session(
 
     monkeypatch.setattr(service_sessions, "MarimoSessionAttachment", Attachment)
     monkeypatch.setattr(MarimoKernelPort, "stop_publisher", lambda self: None)
+    # This fixture owns a fake SSE attachment rather than registering a real
+    # marimo server/session, so all explicitly selected test ports are live.
+    monkeypatch.setattr(MarimoKernelPort, "is_live_for_project", lambda self, _path: True)
     monkeypatch.setattr(
         MarimoKernelPort,
         "invoke_notebook",

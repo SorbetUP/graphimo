@@ -28,9 +28,26 @@ class _SessionsResponse:
 @pytest.mark.parametrize(
     "action",
     [
+        "notebook.capture_output",
+        "notebook.inspect",
+        "notebook.add_cell",
+        "notebook.restore_cells",
+        "notebook.duplicate_cells",
+        "notebook.connect",
+        "notebook.run",
+        "notebook.delete",
         "notebook.edit_guarded",
+        "notebook.replace_group_selection",
+        "notebook.refresh_component_hashes",
+        "notebook.disable_instance",
+        "notebook.enable_instance",
+        "notebook.set_literal",
+        "notebook.disconnect",
+        "metablock.materialize",
         "block.add",
         "component.add",
+        "component.function.rename",
+        "component.function.save",
         "component.refresh_instances",
         "control.add",
         "group.create_from_selection",
@@ -110,12 +127,72 @@ def test_attached_port_validation_checks_session_and_canonical_notebook_path(
     assert not port.is_live_for_project(notebook)
 
 
+def test_delete_reconnects_project_kernel_before_deleting_a_cell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reproduce the canvas failure after the service lost its ephemeral port."""
+    notebook = tmp_path / "notebook.py"
+    notebook.write_text("# active notebook\n", encoding="utf-8")
+    registry = tmp_path / "servers"
+    registry.mkdir()
+    (registry / "server.json").write_text(
+        json.dumps({"pid": os.getpid(), "base_url": "http://127.0.0.1:2718"}),
+        encoding="utf-8",
+    )
+    response = _SessionsResponse(
+        json.dumps(
+            {"sessions": {"matching-session": {"path": str(notebook)}}}
+        ).encode("utf-8")
+    )
+    monkeypatch.setattr(marimo_kernel, "_MARIMO_SERVER_REGISTRY", registry)
+    monkeypatch.setattr(marimo_kernel.urllib.request, "urlopen", lambda *_a, **_k: response)
+    monkeypatch.setattr(marimo_kernel.MarimoKernelPort, "stop_publisher", lambda _self: None)
+
+    calls: list[tuple[str, str, dict[str, object]]] = []
+
+    def invoke_notebook(self, action: str, args: dict[str, object]) -> dict[str, object]:
+        calls.append((self.session_id, action, args))
+        return {"ok": True, "status": "deleted", "cell_id": args["cell_id"]}
+
+    monkeypatch.setattr(marimo_kernel.MarimoKernelPort, "invoke_notebook", invoke_notebook)
+
+    session, _ = ProjectSessionManager().open_project(notebook)
+    # This is the state behind “no live marimo kernel is attached”: Graphimo
+    # still knows the project path, but its process-local kernel port is gone.
+    assert session._kernel_port is None
+    result = session.execute("notebook.delete", {"cell_id": "cell-1"})
+
+    assert result == {"ok": True, "status": "deleted", "cell_id": "cell-1"}
+    assert session._kernel_port is not None
+    assert session._kernel_port.session_id == "matching-session"
+    assert calls == [("matching-session", "delete", {"cell_id": "cell-1"})]
+    session._stop_kernel_runtime = lambda _port: None
+    session.close()
+
+
 @pytest.mark.parametrize(
     "action",
     [
+        "notebook.capture_output",
+        "notebook.inspect",
+        "notebook.add_cell",
+        "notebook.restore_cells",
+        "notebook.duplicate_cells",
+        "notebook.connect",
+        "notebook.run",
+        "notebook.delete",
         "notebook.edit_guarded",
+        "notebook.replace_group_selection",
+        "notebook.refresh_component_hashes",
+        "notebook.disable_instance",
+        "notebook.enable_instance",
+        "notebook.set_literal",
+        "notebook.disconnect",
+        "metablock.materialize",
         "block.add",
         "component.add",
+        "component.function.rename",
+        "component.function.save",
         "component.refresh_instances",
         "control.add",
         "group.create_from_selection",
