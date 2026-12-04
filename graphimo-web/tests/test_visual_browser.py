@@ -329,16 +329,14 @@ def test_visual_browser(tmp_path):
             expect(page.locator('#meta-right')).to_contain_text('shape batch × 48 · float32')
             expect(page.locator('#meta-right')).to_be_visible()
             panel_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
-            assert panel_zoom < fitted_zoom, (fitted_zoom, panel_zoom)
+            assert abs(panel_zoom - fitted_zoom) <= 1, (fitted_zoom, panel_zoom)
             panel_layer_bounds = page.evaluate("""() => {
                 const work = document.querySelector('.meta-work').getBoundingClientRect();
-                return [...document.querySelectorAll('.meta-layer')].map(el => {
-                    const r = el.getBoundingClientRect();
-                    return r.left >= work.left - 1 && r.right <= work.right + 1
-                        && r.top >= work.top - 1 && r.bottom <= work.bottom + 1;
-                });
+                const r = document.querySelector('.meta-layer.active').getBoundingClientRect();
+                return r.left >= work.left - 1 && r.right <= work.right + 1
+                    && r.top >= work.top - 1 && r.bottom <= work.bottom + 1;
             }""")
-            assert all(panel_layer_bounds), panel_layer_bounds
+            assert panel_layer_bounds, panel_layer_bounds
             reserved = page.evaluate("""() => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
                 const inspector = document.querySelector('#meta-right').getBoundingClientRect();
@@ -382,8 +380,11 @@ def test_visual_browser(tmp_path):
             glyph = page.locator('.meta-layer .role-mark .icon').first
             assert glyph.evaluate('(el) => getComputedStyle(el).position') != 'absolute'
             assert glyph.evaluate('(el) => getComputedStyle(el).width') == '16px'
+            zoom_before_library = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             page.locator('#meta-library').click()
             expect(page.locator('#meta-left')).to_be_visible()
+            zoom_with_library = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
+            assert abs(zoom_with_library - zoom_before_library) <= 1, (zoom_before_library, zoom_with_library)
             library_bounds = page.evaluate("""() => ({
                 libraryRight: document.querySelector('#meta-left').getBoundingClientRect().right,
                 workLeft: document.querySelector('#meta-work').getBoundingClientRect().left,

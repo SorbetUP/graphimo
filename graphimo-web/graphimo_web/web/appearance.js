@@ -52,7 +52,8 @@ export function routeWireAroundBoxes(ax, ay, bx, by, boxes = [], arrowSize = 6.5
     const blockers = boxes.filter(box => box.right > minX + 12 && box.left < maxX - 12 && box.bottom > minY - 40 && box.top < maxY + 40);
     if (!blockers.length) return { ...wireGeometry(ax, ay, bx, by, arrowSize), lane: null };
 
-    const startX = ax + 22, endX = bx - 22;
+    const direction = bx < ax ? -1 : 1;
+    const startX = ax + direction * 22, endX = bx - direction * 22;
     const bounds = blockers;
     const top = Math.min(...bounds.map(box => box.top)), bottom = Math.max(...bounds.map(box => box.bottom));
     const candidates = new Set([top - 18, bottom + 18, (ay + by) / 2]);
@@ -84,7 +85,13 @@ export function routeWireAroundBoxes(ax, ay, bx, by, boxes = [], arrowSize = 6.5
             length += Math.abs(points[i][0] - points[i - 1][0]) + Math.abs(points[i][1] - points[i - 1][1]);
             for (const box of boxes) if (intersects(points[i - 1], points[i], box)) collisions++;
         }
-        const overlap = usedLanes.some(value => Math.abs(value - lane) < 14) ? 250 : 0;
+        const overlap = usedLanes.reduce((penalty, entry) => {
+            const priorLane = typeof entry === 'number' ? entry : entry.lane;
+            const priorLeft = typeof entry === 'number' ? -Infinity : entry.left;
+            const priorRight = typeof entry === 'number' ? Infinity : entry.right;
+            const sharedWidth = Math.max(0, Math.min(maxX, priorRight) - Math.max(minX, priorLeft));
+            return penalty + (Math.abs(priorLane - lane) < 14 && sharedWidth > 20 ? 250 + sharedWidth * 2 : 0);
+        }, 0);
         const score = collisions * 100000 + length + overlap;
         if (!best || score < best.score) best = { lane, points, score };
     }

@@ -54,7 +54,6 @@ function showMetaDrawer(name, preserveCamera = true) {
     const currentName = work.classList.contains('has-left-drawer')
         ? 'library'
         : work.classList.contains('has-right-drawer') ? 'inspector' : null;
-    const openingDrawer = !currentName && !!name;
     const centerX = (work.clientWidth / 2 - cameraX) / cameraScale;
     const centerY = (work.clientHeight / 2 - META_TOP_INSET - cameraY) / cameraScale;
     $('meta-work').classList.toggle('has-left-drawer', name === 'library');
@@ -64,7 +63,7 @@ function showMetaDrawer(name, preserveCamera = true) {
         $(button).setAttribute('aria-expanded', String(name === kind));
     }
     requestAnimationFrame(() => {
-        if (!preserveCamera || openingDrawer) {
+        if (!preserveCamera) {
             fitLayers();
             return;
         }
@@ -236,8 +235,15 @@ function redrawEdges() {
         const ax = (ar.x + ar.width / 2 - wr.x) / cameraScale, ay = (ar.y + ar.height / 2 - wr.y) / cameraScale;
         const bx = (br.x + br.width / 2 - wr.x) / cameraScale, by = (br.y + br.height / 2 - wr.y) / cameraScale;
         const obstacles = cards.filter(card => card.id !== e.source.element_id && card.id !== e.target.element_id);
-        const {curve: d, arrow, lane} = routeWireAroundBoxes(ax, ay, bx, by, obstacles, 8 / cameraScale, usedLanes);
-        if (lane !== null) usedLanes.push(lane);
+        const route = routeWireAroundBoxes(ax, ay, bx, by, obstacles, 8 / cameraScale, usedLanes);
+        const {curve: d, arrow, lane} = route;
+        if (lane !== null && route.points?.length >= 4) {
+            usedLanes.push({
+                lane,
+                left: Math.min(route.points[2][0], route.points[3][0]),
+                right: Math.max(route.points[2][0], route.points[3][0]),
+            });
+        }
         const halo = edgePath(svg, d, 'edge-halo');
         halo.style.strokeWidth = `${6 / cameraScale}px`;
         const wire = edgePath(svg, d, 'meta-wire');

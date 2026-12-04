@@ -96,10 +96,17 @@ function crossesBox(a, b, box) {
 }
 for (let i = 1; i < routed.points.length; i++) assert.equal(crossesBox(routed.points[i-1], routed.points[i], obstacle), false, 'routed skip edge avoids the intermediate layer');
 assert.equal(routeWireAroundBoxes(0, 0, 40, 0, []).lane, null, 'adjacent edges retain the smooth shared wire');
+const reverseSkip = routeWireAroundBoxes(300, 0, 0, 0, [obstacle]);
+assert.notEqual(reverseSkip.lane, null, 'a reverse-direction residual uses the obstacle-aware route');
+assert.ok(reverseSkip.points[1][0] < reverseSkip.points[0][0], 'the source lead follows the reverse edge direction');
+assert.ok(reverseSkip.points[3][0] < reverseSkip.points[2][0], 'the routed horizontal segment never loops back');
+for (let i = 1; i < reverseSkip.points.length; i++) assert.ok(reverseSkip.points[i][0] <= reverseSkip.points[i-1][0], 'reverse route is x-monotone');
 const rowGapRoute = routeWireAroundBoxes(0, 0, 300, 175, [
     {left: 100, right: 200, top: -20, bottom: 40},
     {left: 100, right: 200, top: 120, bottom: 180},
 ]);
 assert.ok(rowGapRoute.lane >= 40 && rowGapRoute.lane <= 120, 'a long edge prefers a nearby row gap over a distant perimeter detour');
+const separateLane = routeWireAroundBoxes(0, 8, 300, 8, [obstacle], 6.5, [{lane: routed.lane, left: 80, right: 220}]);
+assert.notEqual(separateLane.lane, routed.lane, 'overlapping edges prefer a different nearby lane');
 '''
     subprocess.run([node, '--input-type=module'], input=script, text=True, check=True)
