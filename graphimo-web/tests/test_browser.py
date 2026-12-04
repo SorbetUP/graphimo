@@ -52,7 +52,8 @@ def test_browser_workflow(tmp_path):
             table_sizes = page.evaluate("""async () => {
                 const { renderTable } = await import('/assets/renderers.js');
                 const table = { columns: ['value'], rows: Array.from({length: 80}, (_, i) => [i]), total_rows: 80 };
-                return [renderTable(table, false), renderTable(table, true)].map(view => ({
+                const compact = { columns: ['model', 'score'], rows: [['MLP', .91], ['MAE', .16], ['Llama', .28], ['GAN', 1.58]], total_rows: 4 };
+                return [...[renderTable(table, false), renderTable(table, true)], renderTable(compact, false)].map(view => ({
                     rows: view.querySelectorAll('tbody tr').length,
                     pager: view.querySelector('.table-count').textContent,
                 }));
@@ -60,6 +61,8 @@ def test_browser_workflow(tmp_path):
             assert table_sizes[0]['rows'] == 2, table_sizes
             assert table_sizes[0]['pager'] == '80 / 80 rows · 1/40', table_sizes
             assert table_sizes[1]['rows'] == 30, table_sizes
+            assert table_sizes[2]['rows'] == 4, table_sizes
+            assert table_sizes[2]['pager'] == '4 / 4 rows · 1/1', table_sizes
             page.locator('#add-tool').click()
             page.locator('[data-category="artifacts"]').click()
             expect(page.locator('#components')).to_contain_text('python-checkpoint')

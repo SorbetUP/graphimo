@@ -66,7 +66,10 @@ export function renderTable(table, expanded = false) {
     // Keep card previews compact enough that result-heavy blocks do not
     // collide with the next canvas row. The expanded result dialog still
     // exposes a larger page and CSV export retains the complete table.
-    const columns = table.columns || [], rows = table.rows || [], pageSize = expanded ? 30 : 2;
+    const columns = table.columns || [], rows = table.rows || [];
+    // Keep larger results compact in a canvas card, but show a small result
+    // (such as the four model comparison rows) in one glance without paging.
+    const pageSize = expanded ? 30 : rows.length <= 4 ? Math.max(1, rows.length) : 2;
     let page = 0, sort = -1, desc = false;
     const values = () => {
         let data = rows.filter(row => row.some(v => String(v ?? '').toLowerCase().includes(filter.value.toLowerCase())));

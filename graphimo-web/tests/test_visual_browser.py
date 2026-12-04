@@ -153,6 +153,7 @@ def test_visual_browser(tmp_path):
             expect(node.locator('.port.input .port-name').first).to_have_text('data')
             assert node.locator('.port.input .port-name').first.evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
             expect(page.locator('#node-' + source['id'] + ' .port.output .port-value')).to_have_text('list')
+            assert page.locator('#node-' + source['id'] + ' .port.output .port-value').first.get_attribute('title') == 'builtins.list'
             result_preview = page.locator('#node-' + source['id'] + ' .node-result')
             expect(result_preview).to_be_visible()
             assert result_preview.evaluate("el => getComputedStyle(el).maxHeight") == '200px'

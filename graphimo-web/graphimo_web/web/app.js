@@ -658,7 +658,10 @@ function renderNodes() {
                 // Prefer the live value in the canvas. Port names and backend
                 // expressions remain available on hover for diagnostics.
                 const label = value?.summary || summary || (preview && preview !== type && !qualifiedType ? preview : shortType || output.name);
-                right.append(el('span', 'port-value', label), makeHandle(n, 'out', output.name, index));
+                const valueLabel = el('span', 'port-value', label);
+                valueLabel.title = value?.summary || preview || label;
+                valueLabel.setAttribute('aria-label', String(valueLabel.title));
+                right.append(valueLabel, makeHandle(n, 'out', output.name, index));
                 right.title = `${type} · ${output.name}${preview ? ` = ${preview}` : ''}`;
             }
             row.append(left, right);
