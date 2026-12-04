@@ -8,13 +8,15 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from graphimo_web.groups import local_imports, new_group_source
+from graphimo_web.groups import local_imports, new_group_source, public_output_names
 
 
 ROOT = Path(__file__).parents[1]
 
 
 def test_imported_group_uses_public_value_output_name(tmp_path):
+    assert public_output_names(1, 'VisionResearch') == ['vision_bundle']
+    assert public_output_names(2, 'DigitPreparation') == ['digit_preparation_1', 'digit_preparation_2']
     (tmp_path / 'blocks.py').write_text('''# graphimo:node
 def identity(value):
     return value
@@ -32,7 +34,7 @@ def preprocessing(value):
 from blocks import preprocessing
 ''', tmp_path)
     assert definitions['preprocessing'].kind == 'group'
-    assert [port.name for port in definitions['preprocessing'].outputs] == ['value']
+    assert [port.name for port in definitions['preprocessing'].outputs] == ['preprocessing']
 
 
 def test_imported_group_open_code_displays_source(tmp_path):

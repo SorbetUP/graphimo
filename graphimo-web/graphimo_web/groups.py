@@ -1,6 +1,6 @@
 """Editable reusable Python subgraphs. The module itself is ordinary Python."""
 from __future__ import annotations
-import ast, uuid
+import ast, re, uuid
 from pathlib import Path
 from dataclasses import asdict
 from .source import ProjectSource, GraphError, contract, NODE_MARK, MARK, END, expression, Definition, Port
@@ -9,9 +9,15 @@ GROUP_MARK = '# graphimo:group'
 GROUP_IN='group_inputs'
 GROUP_OUT='group_outputs'
 
-def public_output_names(count):
-    """Use readable port labels; implementation variable names stay private."""
-    return ['value'] if count == 1 else [f'value_{i + 1}' for i in range(count)]
+def public_output_names(count, group_name):
+    """Name the Group boundary from its public name, never its Python temp."""
+    base = re.sub(r'(?<!^)(?=[A-Z])', '_', group_name).lower().strip('_') or 'group'
+    if count == 1:
+        if base.endswith('_research'):
+            base = base.removesuffix('_research') or 'research'
+            return [f'{base}_bundle']
+        return [base]
+    return [f'{base}_{i + 1}' for i in range(count)]
 
 def group_function(source, name=None):
     lines=source.splitlines()
@@ -48,7 +54,7 @@ def local_imports(source, root):
                 d.kind='group'
                 d.scope=str(file.relative_to(root))
                 d.entry=alias.name
-                names = public_output_names(len(d.outputs))
+                names = public_output_names(len(d.outputs), d.name)
                 d.outputs = [Port(name, port.annotation) for name, port in zip(names, d.outputs)]
             if fn.lineno > 1 and s.splitlines()[fn.lineno-2].strip().startswith('# graphimo:meta '):
                 d.kind='meta'
@@ -65,7 +71,7 @@ class GroupSource:
         if not self.fn:
             raise GraphError('No marked group entry function')
         self.definition=contract(source, self.fn)
-        names = public_output_names(len(self.definition.outputs))
+        names = public_output_names(len(self.definition.outputs), self.fn.name)
         self.definition.outputs = [Port(name, port.annotation) for name, port in zip(names, self.definition.outputs)]
         self.start=next((i for i, l in enumerate(self.lines) if l.strip() == MARK), -1)
         self.end=next((i for i, l in enumerate(self.lines) if l.strip() == END), -1)
@@ -118,7 +124,7 @@ class GroupSource:
             if target == GROUP_OUT:
                 values = self.output_expressions()
                 # Accept old result_N callers while exposing value/value_N in the UI.
-                names = public_output_names(len(values))
+                names = public_output_names(len(values), self.fn.name)
                 ix = names.index(port) if port in names else int(port.removeprefix('result_'))
                 if not 0 <= ix < len(values):
                     raise GraphError('Invalid group output')
@@ -153,7 +159,7 @@ class GroupSource:
         def boundary(ident, label, ins, outs, bindings, position):
             return {'id': ident, 'function': label, 'variable': ident, 'bindings': bindings, 'disabled': False, 'definition': asdict(Definition(label, ins, outs, 'Group interface', kind='boundary')), 'runtime': {'status': 'idle', 'ports': [], 'outputs': []}, 'history': [], 'position': layout.get(ident, position)}
         instances.append(boundary(GROUP_IN, 'Group inputs', [], self.definition.inputs, {}, {'x': -320, 'y': 0}))
-        output_names = public_output_names(len(values))
+        output_names = public_output_names(len(values), self.fn.name)
         instances.append(boundary(GROUP_OUT, 'Group outputs', [Port(name) for name in output_names], [], {name: v for name, v in zip(output_names, values)}, {'x': max(340, len(m.instances)*325), 'y': 0}))
         edges=m.edges()
         result_names={n.variable: (i, len(m.definitions[n.function].outputs)) for i, n in m.instances.items()}
