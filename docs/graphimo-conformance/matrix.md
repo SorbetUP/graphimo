@@ -46,7 +46,7 @@ Statuses are exact-revision statuses. A requirement stays `NOT_RUN` until every 
 
 ## Iteration 0002 progress (not a conformance pass)
 
-The table above records the RC5 baseline. Current branch work is recorded in [`iterations/0002.md`](iterations/0002.md); no acceptance ID has completed every sub-criterion, so no `PASS` is added. Partial evidence now exists for these criteria:
+The table above records the RC5 baseline. Current branch work at `fbe478f` is recorded in [`iterations/0002.md`](iterations/0002.md); no acceptance ID has completed every sub-criterion, so no `PASS` is added. Partial evidence now exists for these criteria:
 
 - **G03:** native mouse resize and persisted dimensions after full reload; source/run immutability and tab behavior remain unverified.
 - **D02:** implicit return rendering was removed for scalar values; a live Matplotlib case yields one explicit display while retaining the returned Figure as a port. A real-kernel test covers a rich return whose HTML MIME is already displayed while its distinct Markdown MIME is still surfaced. The full pinned output corpus and combined model/metrics/log event sequence remain uncovered.
