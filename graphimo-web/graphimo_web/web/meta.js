@@ -300,11 +300,11 @@ function redrawEdges() {
         const residual = distance > 420 || (route.points?.length > 5);
         const edgeLayer = residual ? residualEdges : mainEdges;
         const halo = edgePath(edgeLayer, d, residual ? 'edge-halo residual' : 'edge-halo');
-        halo.style.strokeWidth = `${(residual ? 4.5 : 6) / cameraScale}px`;
+        halo.style.strokeWidth = `${(residual ? 3.4 : 6) / cameraScale}px`;
         const wire = edgePath(edgeLayer, d, residual ? 'meta-wire residual' : 'meta-wire');
-        wire.style.strokeWidth = `${(residual ? 1.3 : 1.8) / cameraScale}px`;
+        wire.style.strokeWidth = `${(residual ? 0.9 : 1.8) / cameraScale}px`;
         const head = edgePath(edgeLayer, arrow, residual ? 'meta-arrow residual' : 'meta-arrow');
-        head.style.strokeWidth = `${2.5 / cameraScale}px`;
+        head.style.strokeWidth = `${(residual ? 1.8 : 2.5) / cameraScale}px`;
         for (const hit of [false, true]) {
             const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             p.setAttribute('d', d);

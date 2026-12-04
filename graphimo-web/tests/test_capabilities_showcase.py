@@ -49,7 +49,9 @@ def test_gallery_rows_keep_measured_metrics_and_compact_labels():
     assert rows[1]["display_result"] == "MSE 0.170 / 8 imgs"
     assert rows[2]["display_result"] == "Acc 0.72 / PPL 4.2"
     assert rows[3]["display_result"] == "G 0.31 / real 0.84"
-    assert '"Model": row["display_model"], "Metrics": row["display_result"]' in NODE_SOURCE
+    assert rows[0]["comparison_metrics"] == "accuracy 0.910000 · FGSM @ ε=0.12 0.680000"
+    assert rows[1]["comparison_metrics"] == "masked MSE 0.170000 · images 8"
+    assert '"Model": row["display_model"], "Metrics": row["comparison_metrics"]' in NODE_SOURCE
 
 
 def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path):
@@ -72,19 +74,16 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
         }
         assert len(root["edges"]) == 4
         root_positions = {item["function"]: item["position"] for item in root["instances"]}
-        assert root_positions["VisionResearch"]["x"] == root_positions["LanguageResearch"]["x"]
-        assert root_positions["LanguageResearch"]["x"] == root_positions["AdversarialResearch"]["x"]
-        assert (
-            root_positions["VisionResearch"]["y"]
-            < root_positions["NotebookGallery"]["y"]
-            < root_positions["AdversarialResearch"]["y"]
-        )
+        assert root_positions["VisionResearch"]["y"] == root_positions["LanguageResearch"]["y"]
+        assert root_positions["LanguageResearch"]["y"] == root_positions["AdversarialResearch"]["y"]
+        assert root_positions["VisionResearch"]["y"] < root_positions["NotebookGallery"]["y"]
+        assert root_positions["NotebookGallery"]["x"] < root_positions["compare_labs"]["x"]
         rectangles = [
             (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
             for p in root_positions.values()
         ]
-        assert max(rect[2] for rect in rectangles) <= 920
-        assert max(rect[3] for rect in rectangles) <= 780
+        assert max(rect[2] for rect in rectangles) <= 1060
+        assert max(rect[3] for rect in rectangles) <= 750
         for i, a in enumerate(rectangles):
             for b in rectangles[i + 1 :]:
                 assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
@@ -206,5 +205,9 @@ def test_capabilities_showcase_ordinary_python_runs_are_deterministic(tmp_path):
     assert "0.675000" in plain_python
     assert "0.168687" in plain_python
     assert "0.281250" in plain_python
+    assert "accuracy 0.913889" in plain_python
+    assert "masked MSE 0.168687" in plain_python
+    assert "token accuracy 0.281250" in plain_python
+    assert "generator loss 1.583096" in plain_python
     assert "GAN · digits" in plain_python
     assert "<IPython.core.display" not in plain_python

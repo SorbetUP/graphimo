@@ -297,10 +297,10 @@ def prepare_gallery(vision, language, adversarial):
     language = language["report"]
     gan = adversarial["report"]
     rows = [
-        {"architecture": "Multi-head MLP", "task": "digits + FGSM", "score": vision_report["accuracy"], "secondary": vision_report["fgsm_accuracy"], "display_model": "MLP · FGSM", "display_result": f'Acc {vision_report["accuracy"]:.2f} / FGSM {vision_report["fgsm_accuracy"]:.2f} @ {vision_report["fgsm_epsilon"]:.2f}', "status": "trained"},
-        {"architecture": "Self-attention", "task": "masked reconstruction", "score": mae["final_masked_mse"], "secondary": mae["examples"], "display_model": "Attention · MAE", "display_result": f'MSE {mae["final_masked_mse"]:.3f} / {mae["examples"]} imgs', "status": "trained"},
-        {"architecture": "Tiny Llama", "task": "next token", "score": language["token_accuracy"], "secondary": language["perplexity"], "display_model": "Tiny Llama", "display_result": f'Acc {language["token_accuracy"]:.2f} / PPL {language["perplexity"]:.1f}', "status": "trained"},
-        {"architecture": "Generator / discriminator", "task": "digits · adversarial", "score": gan["generator_loss"], "secondary": gan["real_detection_accuracy"], "display_model": "GAN · digits", "display_result": f'G {gan["generator_loss"]:.2f} / real {gan["real_detection_accuracy"]:.2f}', "status": "trained"},
+        {"architecture": "Multi-head MLP", "task": "digits + FGSM", "score": vision_report["accuracy"], "secondary": vision_report["fgsm_accuracy"], "display_model": "MLP · FGSM", "display_result": f'Acc {vision_report["accuracy"]:.2f} / FGSM {vision_report["fgsm_accuracy"]:.2f} @ {vision_report["fgsm_epsilon"]:.2f}', "comparison_metrics": f'accuracy {vision_report["accuracy"]:.6f} · FGSM @ ε={vision_report["fgsm_epsilon"]:.2f} {vision_report["fgsm_accuracy"]:.6f}', "status": "trained"},
+        {"architecture": "Self-attention", "task": "masked reconstruction", "score": mae["final_masked_mse"], "secondary": mae["examples"], "display_model": "Attention · MAE", "display_result": f'MSE {mae["final_masked_mse"]:.3f} / {mae["examples"]} imgs', "comparison_metrics": f'masked MSE {mae["final_masked_mse"]:.6f} · images {mae["examples"]}', "status": "trained"},
+        {"architecture": "Tiny Llama", "task": "next token", "score": language["token_accuracy"], "secondary": language["perplexity"], "display_model": "Tiny Llama", "display_result": f'Acc {language["token_accuracy"]:.2f} / PPL {language["perplexity"]:.1f}', "comparison_metrics": f'token accuracy {language["token_accuracy"]:.6f} · perplexity {language["perplexity"]:.6f}', "status": "trained"},
+        {"architecture": "Generator / discriminator", "task": "digits · adversarial", "score": gan["generator_loss"], "secondary": gan["real_detection_accuracy"], "display_model": "GAN · digits", "display_result": f'G {gan["generator_loss"]:.2f} / real {gan["real_detection_accuracy"]:.2f}', "comparison_metrics": f'generator loss {gan["generator_loss"]:.6f} · real detection {gan["real_detection_accuracy"]:.6f}', "status": "trained"},
     ]
     return {
         "rows": rows,
@@ -364,11 +364,11 @@ def gallery_table(gallery_data: dict):
 
 
 def compare_labs(gallery: dict):
-    """Show a compact at-a-glance comparison; detailed rows remain in the Gallery."""
+    """Show each model beside its named, full-precision measured metrics."""
     import pandas as pd
     return pd.DataFrame([
-        {"Model": model, "Results": f'{row["score"]:.6f} · {row["secondary"]:.6f}'}
-        for row, model in zip(gallery["comparisons"], ["MLP · FGSM", "Masked AE", "Tiny Llama", "GAN · digits"])
+        {"Model": row["display_model"], "Metrics": row["comparison_metrics"]}
+        for row in gallery["comparisons"]
     ])
 
 '''
@@ -655,11 +655,11 @@ def create(folder: str | Path) -> Path:
             {"source": gallery["instance"], "target": compare, "input": "gallery", "output": 0},
         )
         for item, x, y, w, h in [
-            (vision["instance"], 40, 30, 260, 230),
-            (language["instance"], 40, 290, 260, 230),
-            (adversarial["instance"], 40, 550, 260, 230),
-            (gallery["instance"], 340, 280, 280, 440),
-            (compare, 660, 280, 260, 360),
+            (vision["instance"], 40, 50, 260, 230),
+            (language["instance"], 330, 50, 260, 230),
+            (adversarial["instance"], 620, 50, 260, 230),
+            (gallery["instance"], 340, 310, 320, 440),
+            (compare, 700, 330, 360, 400),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:

@@ -228,7 +228,7 @@ small, .hint { color: var(--muted); font-size: 11px; line-height: 1.5; }
 #edges path.highlight { stroke: var(--primary); opacity: 1; }
 .node { position: absolute; width: var(--card-width); border: 1px solid var(--line); border-radius: 11px; background: var(--glass); box-shadow: var(--shadow); cursor: default; user-select: none; --role-color: var(--primary); }
 .node::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--role-color); border-radius: 10px 0 0 10px; pointer-events: none; }
-.node[data-kind=group] { --role-color: var(--green); }
+.node[data-kind=group] { --role-color: var(--green); --port-row: 28px; }
 .node[data-kind=control], .node[data-kind=boundary] { --role-color: var(--orange); }
 .node[data-kind=boundary] { border-style: dashed; }
 .node.resized { display: flex; flex-direction: column; }
