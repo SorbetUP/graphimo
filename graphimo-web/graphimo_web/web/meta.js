@@ -277,6 +277,8 @@ function redrawEdges() {
         };
     });
     const usedLanes = [];
+    const residualEdges = document.createElementNS(svg.namespaceURI, 'g');
+    const mainEdges = document.createElementNS(svg.namespaceURI, 'g');
     for (const e of model.edges || []) {
         const a = $(portId(e.source.element_id, 'out', e.source.port)), b = $(portId(e.target.element_id, 'in', e.target.port));
         if (!a || !b)
@@ -296,11 +298,12 @@ function redrawEdges() {
         }
         const distance = Math.hypot(bx - ax, by - ay);
         const residual = distance > 420 || (route.points?.length > 5);
-        const halo = edgePath(svg, d, residual ? 'edge-halo residual' : 'edge-halo');
+        const edgeLayer = residual ? residualEdges : mainEdges;
+        const halo = edgePath(edgeLayer, d, residual ? 'edge-halo residual' : 'edge-halo');
         halo.style.strokeWidth = `${(residual ? 4.5 : 6) / cameraScale}px`;
-        const wire = edgePath(svg, d, residual ? 'meta-wire residual' : 'meta-wire');
+        const wire = edgePath(edgeLayer, d, residual ? 'meta-wire residual' : 'meta-wire');
         wire.style.strokeWidth = `${(residual ? 1.3 : 1.8) / cameraScale}px`;
-        const head = edgePath(svg, arrow, residual ? 'meta-arrow residual' : 'meta-arrow');
+        const head = edgePath(edgeLayer, arrow, residual ? 'meta-arrow residual' : 'meta-arrow');
         head.style.strokeWidth = `${2.5 / cameraScale}px`;
         for (const hit of [false, true]) {
             const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -312,9 +315,11 @@ function redrawEdges() {
                         intent('disconnect', { edge_id: e.id });
                 };
             }
-            svg.append(p);
+            edgeLayer.append(p);
         }
     }
+    // Keep the forward path visually continuous above long skip/residual routes.
+    svg.append(residualEdges, mainEdges);
 }
 function render(fit = false) {
     const left = $('meta-left'), right = $('meta-right'), world = $('meta-world'), nodes = $('meta-nodes');

@@ -297,10 +297,10 @@ def prepare_gallery(vision, language, adversarial):
     language = language["report"]
     gan = adversarial["report"]
     rows = [
-        {"architecture": "Multi-head MLP", "task": "digits + FGSM", "score": vision_report["accuracy"], "secondary": vision_report["fgsm_accuracy"], "display_result": f'clean {vision_report["accuracy"]:.3f} · FGSM ε={vision_report["fgsm_epsilon"]:.2f} {vision_report["fgsm_accuracy"]:.3f}', "status": "trained"},
-        {"architecture": "Self-attention", "task": "masked reconstruction", "score": mae["final_masked_mse"], "secondary": mae["examples"], "display_result": f'masked MSE {mae["final_masked_mse"]:.4f} · {mae["examples"]} images', "status": "trained"},
-        {"architecture": "Tiny Llama", "task": "next token", "score": language["token_accuracy"], "secondary": language["perplexity"], "display_result": f'token acc {language["token_accuracy"]:.3f} · PPL {language["perplexity"]:.2f}', "status": "trained"},
-        {"architecture": "Generator / discriminator", "task": "digits · adversarial", "score": gan["generator_loss"], "secondary": gan["real_detection_accuracy"], "display_result": f'G loss {gan["generator_loss"]:.3f} · real detect {gan["real_detection_accuracy"]:.3f}', "status": "trained"},
+        {"architecture": "Multi-head MLP", "task": "digits + FGSM", "score": vision_report["accuracy"], "secondary": vision_report["fgsm_accuracy"], "display_model": "MLP · FGSM", "display_result": f'Acc {vision_report["accuracy"]:.2f} / FGSM {vision_report["fgsm_accuracy"]:.2f} @ {vision_report["fgsm_epsilon"]:.2f}', "status": "trained"},
+        {"architecture": "Self-attention", "task": "masked reconstruction", "score": mae["final_masked_mse"], "secondary": mae["examples"], "display_model": "Attention · MAE", "display_result": f'MSE {mae["final_masked_mse"]:.3f} / {mae["examples"]} imgs', "status": "trained"},
+        {"architecture": "Tiny Llama", "task": "next token", "score": language["token_accuracy"], "secondary": language["perplexity"], "display_model": "Tiny Llama", "display_result": f'Acc {language["token_accuracy"]:.2f} / PPL {language["perplexity"]:.1f}', "status": "trained"},
+        {"architecture": "Generator / discriminator", "task": "digits · adversarial", "score": gan["generator_loss"], "secondary": gan["real_detection_accuracy"], "display_model": "GAN · digits", "display_result": f'G {gan["generator_loss"]:.2f} / real {gan["real_detection_accuracy"]:.2f}', "status": "trained"},
     ]
     return {
         "rows": rows,
@@ -313,25 +313,13 @@ def prepare_gallery(vision, language, adversarial):
 # graphimo:node
 def interactive_gallery(gallery_data: dict):
     """Present real upstream experiments through rich MIME and a live control."""
-    import pandas as pd
     from IPython.display import display, Markdown, HTML, Latex
     from ipywidgets import FloatSlider, VBox, HTML as WidgetHTML
     rows = gallery_data["rows"]
     curve = gallery_data["robustness_curve"]
-    # Keep the visible table legible inside the Gallery Group's compact card.
-    # The full source rows remain in the returned Python value for downstream
-    # comparison and inspection.
-    display_rows = [
-        {
-            "Experiment": f'{row["architecture"]} · {row["task"]}',
-            "Measured results": row["display_result"],
-        }
-        for row in rows
-    ]
     display(Markdown("## Live output gallery\n**Graphimo keeps notebook outputs attached to their real block.**"))
     display(HTML('<div style="padding:8px;border-left:3px solid #67d3b3">HTML MIME · local and sanitized by the renderer</div>'))
     display(Latex(r"\mathcal{L}=\mathcal{L}_{task}+\lambda\mathcal{L}_{reconstruction}"))
-    display(pd.DataFrame(display_rows))
     display(Markdown("### Adversarial experiment\nGenerator and discriminator are independently editable PyTorch MetaBlocks; samples and loss curves come from the connected training Group."))
     display(gallery_data["gan_figure"])
     try:
@@ -363,6 +351,16 @@ def interactive_gallery(gallery_data: dict):
         "plot": "measured Plotly FGSM robustness curve",
         "comparisons": rows,
     }
+
+
+# graphimo:node
+def gallery_table(gallery_data: dict):
+    """Render the four measured models in a compact, separately resizable block."""
+    import pandas as pd
+    return pd.DataFrame([
+        {"Model": row["display_model"], "Metrics": row["display_result"]}
+        for row in gallery_data["rows"]
+    ])
 
 
 def compare_labs(gallery: dict):
@@ -451,7 +449,7 @@ def create(folder: str | Path) -> Path:
             (
                 gallery,
                 "NotebookGallery",
-            ["prepare_gallery", "interactive_gallery"],
+                ["prepare_gallery", "gallery_table", "interactive_gallery"],
                 "vision: dict, language: dict, adversarial: dict",
             ),
         ]:
@@ -611,10 +609,12 @@ def create(folder: str | Path) -> Path:
         )
 
         gallery_prepare = _add(sm, gallery["scope"], "prepare_gallery", 70, 110)
-        gallery_node = _add(sm, gallery["scope"], "interactive_gallery", 410, 110)
+        gallery_table_node = _add(sm, gallery["scope"], "gallery_table", 420, 20)
+        gallery_node = _add(sm, gallery["scope"], "interactive_gallery", 420, 360)
         for index, input_name in enumerate(["vision", "language", "adversarial"]):
             _connect(sm, gallery["scope"], "group_inputs", gallery_prepare, input_name, index)
         _connect(sm, gallery["scope"], gallery_prepare, gallery_node, "gallery_data")
+        _connect(sm, gallery["scope"], gallery_prepare, gallery_table_node, "gallery_data")
         gvar = next(
             n["variable"] for n in sm.view(gallery["scope"])["instances"] if n["id"] == gallery_node
         )
@@ -626,10 +626,12 @@ def create(folder: str | Path) -> Path:
             {
                 "group_inputs": (-250, 130),
                 gallery_prepare: (70, 100),
-                gallery_node: (410, 100),
-                "group_outputs": (760, 130),
+                gallery_table_node: (410, 20),
+                gallery_node: (410, 360),
+                "group_outputs": (800, 200),
             },
         )
+        sm.layout(gallery["scope"], gallery_table_node, 410, 20, width=360, height=310)
 
         # Root comparison receives all group outputs through visible connections.
         compare = p.edit("add", {"function": "compare_labs", "x": 720, "y": 580})["id"]

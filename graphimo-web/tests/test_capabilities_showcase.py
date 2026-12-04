@@ -44,11 +44,12 @@ def test_gallery_rows_keep_measured_metrics_and_compact_labels():
         "Tiny Llama",
         "Generator / discriminator",
     ]
-    assert rows[0]["display_result"] == "clean 0.910 · FGSM ε=0.12 0.680"
-    assert rows[1]["display_result"] == "masked MSE 0.1700 · 8 images"
-    assert rows[2]["display_result"] == "token acc 0.720 · PPL 4.20"
-    assert rows[3]["display_result"] == "G loss 0.310 · real detect 0.840"
-    assert "display(pd.DataFrame(display_rows))" in NODE_SOURCE
+    assert rows[0]["display_model"] == "MLP · FGSM"
+    assert rows[0]["display_result"] == "Acc 0.91 / FGSM 0.68 @ 0.12"
+    assert rows[1]["display_result"] == "MSE 0.170 / 8 imgs"
+    assert rows[2]["display_result"] == "Acc 0.72 / PPL 4.2"
+    assert rows[3]["display_result"] == "G 0.31 / real 0.84"
+    assert '"Model": row["display_model"], "Metrics": row["display_result"]' in NODE_SOURCE
 
 
 def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path):
@@ -132,10 +133,11 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             for item in gallery["instances"]
             if item["definition"]["kind"] == "node"
         }
-        assert set(gallery_nodes) == {"prepare_gallery", "interactive_gallery"}
+        assert set(gallery_nodes) == {"prepare_gallery", "gallery_table", "interactive_gallery"}
         assert set(gallery_nodes["prepare_gallery"]["bindings"]) == {"vision", "language", "adversarial"}
+        assert set(gallery_nodes["gallery_table"]["bindings"]) == {"gallery_data"}
         assert set(gallery_nodes["interactive_gallery"]["bindings"]) == {"gallery_data"}
-        assert len(gallery["edges"]) == 5
+        assert len(gallery["edges"]) == 6
 
         records = [extensions.load(path.stem) for path in extensions.dir.glob("*.json")]
         assert {item["name"] for item in records} == {

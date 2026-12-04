@@ -108,6 +108,11 @@ const rowGapRoute = routeWireAroundBoxes(0, 0, 300, 175, [
     {left: 100, right: 200, top: 120, bottom: 180},
 ]);
 assert.ok(rowGapRoute.lane >= 40 && rowGapRoute.lane <= 120, 'a long edge prefers a nearby row gap over a distant perimeter detour');
+const longDetour = routeWireAroundBoxes(0, 0, 400, 100, [
+    {left: 150, right: 250, top: -500, bottom: 500},
+]);
+assert.notEqual(longDetour.lane, null, 'a collision-free perimeter route remains routed even when much longer than the direct cable');
+for (let i = 1; i < longDetour.points.length; i++) assert.equal(crossesBox(longDetour.points[i-1], longDetour.points[i], {left: 150, right: 250, top: -500, bottom: 500}), false, 'long route stays outside every intervening layer');
 const separateLane = routeWireAroundBoxes(0, 8, 300, 8, [obstacle], 6.5, [{lane: routed.lane, left: 80, right: 220}]);
 assert.notEqual(separateLane.lane, routed.lane, 'overlapping edges prefer a different nearby lane');
 '''

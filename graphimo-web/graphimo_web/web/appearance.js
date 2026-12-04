@@ -96,9 +96,10 @@ export function routeWireAroundBoxes(ax, ay, bx, by, boxes = [], arrowSize = 6.5
         if (!best || score < best.score) best = { lane, points, score };
     }
     const points = best.points;
-    const routeLength = points.slice(1).reduce((total, point, index) => total + Math.abs(point[0] - points[index][0]) + Math.abs(point[1] - points[index][1]), 0);
-    const straightLength = Math.hypot(bx - ax, by - ay);
-    if (best.score >= 100000 || routeLength > straightLength * 1.65) {
+    // A long clean detour is preferable to a short cable crossing model
+    // layers. Fall back to the direct curve only when every candidate hits an
+    // obstacle; the direct curve remains the safe fallback for dense graphs.
+    if (best.score >= 100000) {
         return { ...wireGeometry(ax, ay, bx, by, arrowSize), lane: null, points: null };
     }
     const curve = 'M ' + points.map(point => point.join(' ')).join(' L ');

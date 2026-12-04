@@ -292,12 +292,12 @@
     stroke: var(--muted);
     stroke-width: 1.35;
     stroke-dasharray: 5 5;
-    opacity: .26;
+    opacity: .38;
 }
 
 #meta-edges path.meta-arrow.residual {
     stroke: var(--muted);
-    opacity: .35;
+    opacity: .48;
 }
 
 #meta-edges path.edge-halo.residual {

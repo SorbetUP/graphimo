@@ -426,6 +426,8 @@ def test_visual_browser(tmp_path):
                        for card in library_bounds['cards']), library_bounds
             assert zoom_with_library <= zoom_before_library + 1, (zoom_before_library, zoom_with_library)
             assert page.locator('#meta-edges path.meta-wire.residual').count() >= 1
+            edge_layers = page.locator('#meta-edges').evaluate("el => [...el.children].map(group => ({residual: !!group.querySelector('.meta-wire.residual'), primary: !!group.querySelector('.meta-wire:not(.residual)')}))")
+            assert edge_layers == [{'residual': True, 'primary': False}, {'residual': False, 'primary': True}], edge_layers
             palette_layout = page.locator('#meta-left .meta-palette').evaluate("""async el => {
                     el.scrollTop = Math.min(155, el.scrollHeight - el.clientHeight - 80);
                     await new Promise(resolve => setTimeout(resolve, 400));
