@@ -42,6 +42,24 @@ def describe(value):
             info['dtype']=str(value.dtype)
         except Exception:
             pass
+    # Give generic container outputs a useful, bounded preview without calling
+    # repr() on arbitrary user objects. This is especially helpful for Group
+    # ports, whose values are often dictionaries containing named results.
+    if type(value) is dict:
+        keys=[]
+        for key in value:
+            if type(key) in (str, int, float, bool):
+                keys.append(str(key)[:48])
+            if len(keys) == 4:
+                break
+        summary=f"dict · {len(value)} keys"
+        if keys:
+            summary += " · " + ", ".join(keys)
+            if len(value) > len(keys):
+                summary += ", …"
+        info['summary']=summary[:180]
+    elif type(value) in (list, tuple, set, frozenset):
+        info['summary']=f"{type(value).__name__} · {len(value)} items"
     try:
         import pandas as pd
         if isinstance(value, (pd.DataFrame, pd.Series)):

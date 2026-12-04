@@ -121,6 +121,7 @@ export function upstreamPreview(instances, edge) {
     if (!runtime || runtime.status !== 'valid') return '';
     const port = runtime.ports?.[edge.output];
     if (!port) return '';
+    if (port.summary) return String(port.summary).slice(0, 120);
     if (port.shape) {
         const type = String(port.type || 'array').split('.').pop();
         const label = type === 'DataFrame' ? 'DF' : type;

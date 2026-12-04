@@ -17,6 +17,17 @@ def test_contract_and_edges():
     assert p.deps()['3a2b3c4d'] == {'2a2b3c4d'}
     assert len(p.edges()) == 3
 
+def test_viewport_identity_distinguishes_projects_with_same_name(tmp_path):
+    first = tmp_path / 'first' / 'capabilities_showcase.py'
+    second = tmp_path / 'second' / 'capabilities_showcase.py'
+    first.parent.mkdir()
+    second.parent.mkdir()
+    first.write_text(DEMO.read_text())
+    second.write_text(DEMO.read_text())
+    a, b = Project(first), Project(second)
+    assert a.view()['name'] == b.view()['name']
+    assert a.view()['viewport_id'] != b.view()['viewport_id']
+
 def test_add_instances_independent():
     p=graph()
     i=p.add('normalize')
@@ -392,8 +403,12 @@ def test_restore_after_reset_reuses_selected_snapshot(project):
 
 
 def test_checkpoint_artifact_kinds_are_semantic():
-    from graphimo_web.kernel_support import checkpoint_kind
+    from graphimo_web.kernel_support import checkpoint_kind, describe
 
     assert checkpoint_kind({"answer": 42}) == "python-checkpoint"
+    assert describe({"vision": 1, "mae": 2, "language": 3})["summary"] == (
+        "dict · 3 keys · vision, mae, language"
+    )
+    assert describe([object(), object()])["summary"] == "list · 2 items"
     torch = pytest.importorskip("torch")
     assert checkpoint_kind(torch.nn.Linear(2, 1)) == "pytorch-checkpoint"

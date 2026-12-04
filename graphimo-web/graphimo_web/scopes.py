@@ -260,6 +260,7 @@ class ScopeManager:
             **g.view(layouts.get(scope, {}), runtime),
             "scope": scope,
             "owner": owner,
+            "viewport_id": root.get("viewport_id"),
             "busy": root["busy"],
             "notice": root["notice"],
             "logs": root["logs"],

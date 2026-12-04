@@ -657,7 +657,7 @@ function renderNodes() {
                     && /^(?:builtins|torch|numpy|pandas|graphimo_models)(?:\.[A-Za-z_]\w*)+$/.test(preview);
                 // Prefer the live value in the canvas. Port names and backend
                 // expressions remain available on hover for diagnostics.
-                const label = summary || (preview && preview !== type && !qualifiedType ? preview : shortType || output.name);
+                const label = value?.summary || summary || (preview && preview !== type && !qualifiedType ? preview : shortType || output.name);
                 right.append(el('span', 'port-value', label), makeHandle(n, 'out', output.name, index));
                 right.title = `${type} · ${output.name}${preview ? ` = ${preview}` : ''}`;
             }
@@ -1116,7 +1116,7 @@ async function refresh(force = false) {
     try {
         const prev = state, scope = currentScope();
         state = scope ? await request('group/view', { scope: scope.path, owner: scope.owner }) : await request('state');
-        const nextViewportKey = 'graphimo-viewport:' + JSON.stringify([state.name, scope?.path || 'root']);
+        const nextViewportKey = 'graphimo-viewport:' + JSON.stringify([state.viewport_id || state.name, scope?.path || 'root']);
         if (viewportKey !== nextViewportKey) {
             viewportKey = nextViewportKey;
             initialFitPending = !restoreViewport(viewportKey);

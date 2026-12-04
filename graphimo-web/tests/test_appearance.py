@@ -77,6 +77,8 @@ instances[0].runtime.outputs = [{'application/json': [1, 2, 3]}];
 assert.equal(upstreamPreview(instances, {...edge, output: 0}), 'list');
 instances[0].runtime.ports[0] = {type: 'Tensor', text: 'torch.Tensor', shape: [2, 4]};
 assert.equal(upstreamPreview(instances, {...edge, output: 0}), 'Tensor·2×4');
+instances[0].runtime.ports[0] = {type: 'dict', text: 'builtins.dict', summary: 'dict · 3 keys · vision, mae, language'};
+assert.equal(upstreamPreview(instances, {...edge, output: 0}), 'dict · 3 keys · vision, mae, language');
 assert.equal(displayFunctionName('build_DemoMLP_db35f5'), 'build_DemoMLP');
 assert.equal(displayFunctionName('model_prediction'), 'model_prediction');
 assert.equal(wireGeometry(0, 0, 100, 30).curve, 'M 0 0 C 52 0, 48 30, 100 30');

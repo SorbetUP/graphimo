@@ -68,6 +68,9 @@ def dimension(value, name, minimum, maximum):
 class Project:
     def __init__(self, path, snapshot_limit=64*1024*1024):
         self.path=Path(path).resolve()
+        # A stable opaque identity lets browser-local camera state distinguish
+        # two projects with the same filename/name without exposing the path.
+        self.viewport_id=hashlib.sha256(str(self.path).encode()).hexdigest()[:20]
         self.root=self.path.parent
         self.meta=self.root/'.graphimo'/self.path.stem
         self.meta.mkdir(parents=True, exist_ok=True)
@@ -447,7 +450,7 @@ class Project:
                     s['status']='disabled' if n.disabled else 'blocked'
                     s['reason']=blocked[i]
                 instances.append({**asdict(n), 'definition': asdict(d), 'runtime': s, 'position': self.layout.get(i), 'history': [{k: v for k, v in h.items() if k not in ('artifact', 'output_artifact')} for h in self.history.get(i, [])[-20:]]})
-            return {'name': self.path.name, 'source': self.model.source, 'definitions': [asdict(d) for d in self.model.definitions.values()], 'instances': instances, 'edges': self.model.edges(), 'busy': self.busy, 'notice': self.notice, 'logs': self.logs[-300:], 'revision': self.revision, 'widgets': self.widgets.snapshot(), 'can_undo': bool(self.edit_undo), 'can_redo': bool(self.edit_redo)}
+            return {'name': self.path.name, 'viewport_id': self.viewport_id, 'source': self.model.source, 'definitions': [asdict(d) for d in self.model.definitions.values()], 'instances': instances, 'edges': self.model.edges(), 'busy': self.busy, 'notice': self.notice, 'logs': self.logs[-300:], 'revision': self.revision, 'widgets': self.widgets.snapshot(), 'can_undo': bool(self.edit_undo), 'can_redo': bool(self.edit_redo)}
     def log(self, ident, text, *, run_id=None, kind='output'):
         with self.lock:
             self.logs.append({'node': ident, 'text': str(text)[-8000:], 'at': time.time(), 'run_id': run_id, 'kind': kind})
