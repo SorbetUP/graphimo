@@ -82,8 +82,8 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
             for p in root_positions.values()
         ]
-        assert max(rect[2] for rect in rectangles) <= 1060
-        assert max(rect[3] for rect in rectangles) <= 750
+        assert max(rect[2] for rect in rectangles) <= 980
+        assert max(rect[3] for rect in rectangles) <= 720
         for i, a in enumerate(rectangles):
             for b in rectangles[i + 1 :]:
                 assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
