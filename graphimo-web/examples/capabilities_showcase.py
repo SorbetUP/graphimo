@@ -291,16 +291,20 @@ def train_digit_gan(generator, discriminator, x_train, steps: int = 48, seed: in
 
 
 # graphimo:node
-def interactive_gallery(vision, mae, language, gan, gan_figure):
+def interactive_gallery(vision, language, adversarial):
     """Present real upstream experiments through rich MIME and a live control."""
     import pandas as pd
     from IPython.display import display, Markdown, HTML, Latex
     from ipywidgets import FloatSlider, VBox, HTML as WidgetHTML
+    vision_report, mae = vision["vision"], vision["mae"]
+    language = language["report"]
+    gan = adversarial["report"]
+    gan_figure = adversarial["figure"]
     display(Markdown("## Live output gallery\n**Graphimo keeps notebook outputs attached to their real block.**"))
     display(HTML('<div style="padding:8px;border-left:3px solid #67d3b3">HTML MIME · local and sanitized by the renderer</div>'))
     display(Latex(r"\mathcal{L}=\mathcal{L}_{task}+\lambda\mathcal{L}_{reconstruction}"))
     rows = [
-        {"architecture": "Multi-head MLP", "task": "digits + FGSM", "score": vision["accuracy"], "secondary": vision["fgsm_accuracy"], "status": "trained"},
+        {"architecture": "Multi-head MLP", "task": "digits + FGSM", "score": vision_report["accuracy"], "secondary": vision_report["fgsm_accuracy"], "status": "trained"},
         {"architecture": "Self-attention", "task": "masked reconstruction", "score": mae["final_masked_mse"], "secondary": mae["examples"], "status": "trained"},
         {"architecture": "Tiny Llama", "task": "next token", "score": language["token_accuracy"], "secondary": language["perplexity"], "status": "trained"},
         {"architecture": "Generator / discriminator", "task": "digits · adversarial", "score": gan["generator_loss"], "secondary": gan["real_detection_accuracy"], "status": "trained"},
@@ -310,7 +314,7 @@ def interactive_gallery(vision, mae, language, gan, gan_figure):
     display(gan_figure)
     try:
         import plotly.graph_objects as go
-        curve = vision["robustness_curve"]
+        curve = vision_report["robustness_curve"]
         fig = go.Figure(go.Scatter(
             x=[point["epsilon"] for point in curve],
             y=[point["accuracy"] for point in curve],
@@ -321,11 +325,11 @@ def interactive_gallery(vision, mae, language, gan, gan_figure):
         display(fig)
     except ImportError:
         display({"plotly": "optional package unavailable; matplotlib outputs are present in the training groups"})
-    epsilons = [point["epsilon"] for point in vision["robustness_curve"]]
+    epsilons = [point["epsilon"] for point in vision_report["robustness_curve"]]
     slider = FloatSlider(value=0.12, min=min(epsilons), max=max(epsilons), step=0.04, description="FGSM ε")
     label = WidgetHTML()
     def update_measurement(change):
-        nearest = min(vision["robustness_curve"], key=lambda point: abs(point["epsilon"] - change["new"]))
+        nearest = min(vision_report["robustness_curve"], key=lambda point: abs(point["epsilon"] - change["new"]))
         label.value = f"Measured test accuracy at ε={nearest['epsilon']:.2f}: <b>{nearest['accuracy']:.1%}</b>"
     slider.observe(update_measurement, names="value")
     update_measurement({"new": slider.value})
@@ -334,7 +338,7 @@ def interactive_gallery(vision, mae, language, gan, gan_figure):
     return {
         "gallery": "ready",
         "control": "measured FGSM robustness slider",
-        "source_experiments": [vision["experiment"], mae["experiment"], language["experiment"], gan["experiment"]],
+        "source_experiments": [vision_report["experiment"], mae["experiment"], language["experiment"], gan["experiment"]],
         "plot": "measured Plotly FGSM robustness curve",
         "comparisons": rows,
     }
@@ -427,7 +431,7 @@ def create(folder: str | Path) -> Path:
                 gallery,
                 "NotebookGallery",
                 ["interactive_gallery"],
-                "vision, mae, language, gan, gan_figure",
+                "vision, language, adversarial",
             ),
         ]:
             _replace_group(sm, result["scope"], name, sig, imports)
@@ -489,7 +493,10 @@ def create(folder: str | Path) -> Path:
             vision["scope"],
             "return",
             {
-                "expression": f"({vvars[train_mlp]}[0], {vvars[train_mlp]}[1], {vvars[train_mae]}[0], {vvars[train_mae]}[1])"
+                "expression": (
+                    f"{{'vision': {vvars[train_mlp]}[0], 'vision_figure': {vvars[train_mlp]}[1], "
+                    f"'mae': {vvars[train_mae]}[0], 'mae_figure': {vvars[train_mae]}[1]}}"
+                )
             },
         )
         _layout(
@@ -521,7 +528,7 @@ def create(folder: str | Path) -> Path:
         sm.edit(
             language["scope"],
             "return",
-            {"expression": f"({lvars[train_lm]}[0], {lvars[train_lm]}[1])"},
+            {"expression": f"{{'report': {lvars[train_lm]}[0], 'figure': {lvars[train_lm]}[1]}}"},
         )
         _layout(
             sm,
@@ -566,7 +573,7 @@ def create(folder: str | Path) -> Path:
         sm.edit(
             adversarial["scope"],
             "return",
-            {"expression": f"({avars[gan_train]}[0], {avars[gan_train]}[1])"},
+            {"expression": f"{{'report': {avars[gan_train]}[0], 'figure': {avars[gan_train]}[1]}}"},
         )
         _layout(
             sm,
@@ -583,7 +590,7 @@ def create(folder: str | Path) -> Path:
         )
 
         gallery_node = _add(sm, gallery["scope"], "interactive_gallery", 90, 110)
-        for index, input_name in enumerate(["vision", "mae", "language", "gan", "gan_figure"]):
+        for index, input_name in enumerate(["vision", "language", "adversarial"]):
             _connect(sm, gallery["scope"], "group_inputs", gallery_node, input_name, index)
         gvar = next(
             n["variable"] for n in sm.view(gallery["scope"])["instances"] if n["id"] == gallery_node
@@ -603,12 +610,10 @@ def create(folder: str | Path) -> Path:
         # Root comparison receives all group outputs through visible connections.
         compare = p.edit("add", {"function": "compare_labs", "x": 720, "y": 580})["id"]
         _connect_root = p.edit
-        for group_id, input_name, output in [
-            (vision["instance"], "vision", 0),
-            (vision["instance"], "mae", 2),
-            (language["instance"], "language", 0),
-            (adversarial["instance"], "gan", 0),
-            (adversarial["instance"], "gan_figure", 1),
+        for group_id, input_name in [
+            (vision["instance"], "vision"),
+            (language["instance"], "language"),
+            (adversarial["instance"], "adversarial"),
         ]:
             _connect_root(
                 "connect",
@@ -616,7 +621,7 @@ def create(folder: str | Path) -> Path:
                     "source": group_id,
                     "target": gallery["instance"],
                     "input": input_name,
-                    "output": output,
+                    "output": 0,
                 },
             )
         _connect_root(
@@ -627,8 +632,8 @@ def create(folder: str | Path) -> Path:
             (vision["instance"], 70, 60, 420, 300),
             (language["instance"], 550, 60, 420, 300),
             (adversarial["instance"], 1030, 60, 430, 300),
-            (gallery["instance"], 270, 500, 500, 340),
-            (compare, 920, 540, 470, 300),
+            (gallery["instance"], 270, 390, 500, 340),
+            (compare, 920, 420, 470, 300),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:
@@ -643,16 +648,22 @@ def create(folder: str | Path) -> Path:
         for name in ("VisionResearch", "LanguageResearch", "AdversarialResearch", "NotebookGallery")
     }
     (folder / "run_showcase_python.py").write_text(
-        f"""from capabilities_nodes import compare_labs
+        f"""import IPython.display
+
+from capabilities_nodes import compare_labs
 from groups.{group_modules["VisionResearch"]} import VisionResearch
 from groups.{group_modules["LanguageResearch"]} import LanguageResearch
 from groups.{group_modules["AdversarialResearch"]} import AdversarialResearch
 from groups.{group_modules["NotebookGallery"]} import NotebookGallery
 
+# Rich objects remain real Python values returned by each Group. In a terminal
+# run, skip notebook-only display side effects and print the numeric summary.
+IPython.display.display = lambda *args, **kwargs: None
+
 vision = VisionResearch()
 language = LanguageResearch()
 gan = AdversarialResearch()
-gallery = NotebookGallery(vision=vision[0], mae=vision[2], language=language[0], gan=gan[0], gan_figure=gan[1])
+gallery = NotebookGallery(vision=vision, language=language, adversarial=gan)
 print(compare_labs(gallery=gallery).to_string(index=False))
 """,
         encoding="utf-8",

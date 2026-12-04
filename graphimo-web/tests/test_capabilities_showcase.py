@@ -27,7 +27,7 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             "AdversarialResearch",
             "NotebookGallery",
         }
-        assert len(root["edges"]) == 6
+        assert len(root["edges"]) == 4
 
         vision = scopes.view(groups["VisionResearch"]["definition"]["scope"])
         nested_groups = [
@@ -64,16 +64,14 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
         gallery = scopes.view(groups["NotebookGallery"]["definition"]["scope"])
         assert [port["name"] for port in gallery["group"]["inputs"]] == [
             "vision",
-            "mae",
             "language",
-            "gan",
-            "gan_figure",
+            "adversarial",
         ]
         gallery_node = next(
             item for item in gallery["instances"] if item["definition"]["kind"] == "node"
         )
-        assert set(gallery_node["bindings"]) == {"vision", "mae", "language", "gan", "gan_figure"}
-        assert len(gallery["edges"]) == 6
+        assert set(gallery_node["bindings"]) == {"vision", "language", "adversarial"}
+        assert len(gallery["edges"]) == 4
 
         records = [extensions.load(path.stem) for path in extensions.dir.glob("*.json")]
         assert {item["name"] for item in records} == {
@@ -142,3 +140,4 @@ def test_capabilities_showcase_ordinary_python_runs_are_deterministic(tmp_path):
     assert "0.168687" in plain_python
     assert "0.281250" in plain_python
     assert "Generator / discriminator" in plain_python
+    assert "<IPython.core.display" not in plain_python
