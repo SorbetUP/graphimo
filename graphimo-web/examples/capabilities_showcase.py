@@ -629,11 +629,11 @@ def create(folder: str | Path) -> Path:
             {"source": gallery["instance"], "target": compare, "input": "gallery", "output": 0},
         )
         for item, x, y, w, h in [
-            (vision["instance"], 60, 60, 390, 280),
-            (language["instance"], 60, 380, 390, 260),
-            (adversarial["instance"], 60, 680, 390, 280),
-            (gallery["instance"], 570, 360, 450, 330),
-            (compare, 1090, 380, 410, 280),
+            (vision["instance"], 50, 60, 340, 260),
+            (language["instance"], 50, 350, 340, 240),
+            (adversarial["instance"], 50, 620, 340, 260),
+            (gallery["instance"], 450, 330, 400, 320),
+            (compare, 910, 350, 370, 260),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:

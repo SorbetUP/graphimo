@@ -327,6 +327,8 @@ dialog::backdrop { background: #10101555; }
 .meta-work.panning { cursor: grabbing; }
 .meta-left, .meta-right { position: absolute; z-index: 3; right: 8px; top: 68px; bottom: 56px; width: var(--drawer-width); border: 1px solid var(--line); border-radius: 11px; box-shadow: var(--shadow); }
 .meta-left { left: 8px; right: auto; }
+.meta-left .meta-palette { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; max-height: min(34vh, 300px); overflow: auto; align-content: start; }
+.meta-left .meta-palette button { width: 100%; min-width: 0; min-height: 34px; padding: 6px 8px; line-height: 1.2; text-align: left; justify-content: flex-start; }
 .meta-dock { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); z-index: 4; padding: 4px; display: flex; align-items: center; gap: 3px; }
 .meta-layer { width: var(--card-width); padding-bottom: 10px; }
 .meta-layer .layer-head { height: var(--header-height); padding: 10px 12px; }

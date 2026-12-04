@@ -279,7 +279,7 @@ function render(fit = false) {
     const search = el('input');
     search.placeholder = 'Filter layers';
     left.append(search);
-    const palette = el('div');
+    const palette = el('div', 'meta-palette');
     function renderPalette() {
         palette.replaceChildren();
         for (const item of model.palette || []) {

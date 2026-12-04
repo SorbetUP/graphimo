@@ -389,6 +389,16 @@ def test_visual_browser(tmp_path):
                 workLeft: document.querySelector('#meta-work').getBoundingClientRect().left,
             })""")
             assert library_bounds['libraryRight'] <= library_bounds['workLeft'], library_bounds
+            palette_layout = page.locator('#meta-left .meta-palette').evaluate("""el => ({
+                display: getComputedStyle(el).display,
+                columns: getComputedStyle(el).gridTemplateColumns.split(' ').length,
+                buttonHeight: el.querySelector('button')?.getBoundingClientRect().height ?? 0,
+                maxHeight: el.getBoundingClientRect().height,
+            })""")
+            assert palette_layout['display'] == 'grid', palette_layout
+            assert palette_layout['columns'] >= 2, palette_layout
+            assert palette_layout['buttonHeight'] <= 40, palette_layout
+            assert palette_layout['maxHeight'] <= 300, palette_layout
             page.locator('#meta-library').click()
             if screenshot_dir:
                 page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-metablock.png'))
