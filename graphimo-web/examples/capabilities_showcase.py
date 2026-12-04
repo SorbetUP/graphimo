@@ -207,7 +207,91 @@ def train_tiny_language_model(model, epochs: int = 14, seed: int = 29):
 
 
 # graphimo:node
-def interactive_gallery(vision, mae, language):
+def train_digit_gan(generator, discriminator, x_train, steps: int = 48, seed: int = 31):
+    """Train a tiny generator/discriminator pair on real 8x8 digit images."""
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+    import matplotlib.pyplot as plt
+
+    torch.set_num_threads(1)
+    torch.manual_seed(seed)
+    rng = torch.Generator().manual_seed(seed)
+    for model in (generator, discriminator):
+        for module in model.modules():
+            reset_parameters = getattr(module, "reset_parameters", None)
+            if callable(reset_parameters):
+                reset_parameters()
+
+    real_images = torch.as_tensor(np.asarray(x_train), dtype=torch.float32)
+    batch_size, latent_size = 32, 16
+    generator_optimizer = torch.optim.Adam(generator.parameters(), lr=0.002, betas=(0.5, 0.99))
+    discriminator_optimizer = torch.optim.Adam(discriminator.parameters(), lr=0.002, betas=(0.5, 0.99))
+    generator_losses, discriminator_losses = [], []
+    generator.train()
+    discriminator.train()
+    for _ in range(steps):
+        indices = torch.randint(len(real_images), (batch_size,), generator=rng)
+        real = real_images[indices]
+        noise = torch.randn(batch_size, latent_size, generator=rng)
+        fake = torch.sigmoid(generator(noise)["pixels"])
+
+        discriminator_optimizer.zero_grad(set_to_none=True)
+        real_logits = discriminator(real)["realness"]
+        fake_logits = discriminator(fake.detach())["realness"]
+        real_targets = torch.full_like(real_logits, 0.9)
+        fake_targets = torch.zeros_like(fake_logits)
+        discriminator_loss = (
+            F.binary_cross_entropy_with_logits(real_logits, real_targets)
+            + F.binary_cross_entropy_with_logits(fake_logits, fake_targets)
+        ) * 0.5
+        discriminator_loss.backward()
+        discriminator_optimizer.step()
+
+        generator_optimizer.zero_grad(set_to_none=True)
+        generated = torch.sigmoid(generator(noise)["pixels"])
+        fooled_logits = discriminator(generated)["realness"]
+        generator_loss = F.binary_cross_entropy_with_logits(fooled_logits, torch.ones_like(fooled_logits))
+        generator_loss.backward()
+        generator_optimizer.step()
+        generator_losses.append(float(generator_loss.detach()))
+        discriminator_losses.append(float(discriminator_loss.detach()))
+
+    generator.eval()
+    discriminator.eval()
+    with torch.no_grad():
+        noise = torch.randn(10, latent_size, generator=rng)
+        samples = torch.sigmoid(generator(noise)["pixels"]).reshape(-1, 8, 8)
+        real_eval = real_images[:128]
+        fake_eval = samples.reshape(-1, 64)
+        real_accuracy = float((discriminator(real_eval)["realness"] > 0).float().mean())
+        fake_accuracy = float((discriminator(fake_eval)["realness"] < 0).float().mean())
+    report = {
+        "experiment": "Digits · generator versus discriminator",
+        "architecture": "16→32→64 generator / 64→32→1 discriminator",
+        "training_images": len(real_images),
+        "steps": steps,
+        "generator_loss": generator_losses[-1],
+        "discriminator_loss": discriminator_losses[-1],
+        "real_detection_accuracy": real_accuracy,
+        "fake_detection_accuracy": fake_accuracy,
+        "samples": samples.cpu().numpy().tolist(),
+        "generator_loss_curve": generator_losses,
+        "discriminator_loss_curve": discriminator_losses,
+    }
+    fig, axes = plt.subplots(2, 1, figsize=(7.5, 5.2), constrained_layout=True)
+    axes[0].plot(generator_losses, label="generator", color="#e4a654")
+    axes[0].plot(discriminator_losses, label="discriminator", color="#79b8ff")
+    axes[0].set_title("Adversarial training losses"); axes[0].set_xlabel("step")
+    axes[0].legend(); axes[0].grid(alpha=.2)
+    sample_grid = samples.reshape(2, 5, 8, 8).permute(0, 2, 1, 3).reshape(16, 40)
+    axes[1].imshow(sample_grid.cpu().numpy(), cmap="gray_r", vmin=0, vmax=1)
+    axes[1].set_title("Generated 8×8 digit samples"); axes[1].axis("off")
+    return report, fig
+
+
+# graphimo:node
+def interactive_gallery(vision, mae, language, gan, gan_figure):
     """Present real upstream experiments through rich MIME and a live control."""
     import pandas as pd
     from IPython.display import display, Markdown, HTML, Latex
@@ -219,8 +303,11 @@ def interactive_gallery(vision, mae, language):
         {"architecture": "Multi-head MLP", "task": "digits + FGSM", "score": vision["accuracy"], "secondary": vision["fgsm_accuracy"], "status": "trained"},
         {"architecture": "Self-attention", "task": "masked reconstruction", "score": mae["final_masked_mse"], "secondary": mae["examples"], "status": "trained"},
         {"architecture": "Tiny Llama", "task": "next token", "score": language["token_accuracy"], "secondary": language["perplexity"], "status": "trained"},
+        {"architecture": "Generator / discriminator", "task": "digits · adversarial", "score": gan["generator_loss"], "secondary": gan["real_detection_accuracy"], "status": "trained"},
     ]
     display(pd.DataFrame(rows))
+    display(Markdown("### Adversarial experiment\nGenerator and discriminator are independently editable PyTorch MetaBlocks; samples and loss curves come from the connected training Group."))
+    display(gan_figure)
     try:
         import plotly.graph_objects as go
         curve = vision["robustness_curve"]
@@ -247,7 +334,7 @@ def interactive_gallery(vision, mae, language):
     return {
         "gallery": "ready",
         "control": "measured FGSM robustness slider",
-        "source_experiments": [vision["experiment"], mae["experiment"], language["experiment"]],
+        "source_experiments": [vision["experiment"], mae["experiment"], language["experiment"], gan["experiment"]],
         "plot": "measured Plotly FGSM robustness curve",
         "comparisons": rows,
     }
@@ -320,6 +407,7 @@ def create(folder: str | Path) -> Path:
         # Root scopes: three independent labs, then one real comparison node.
         vision = sm.create("VisionResearch")
         language = sm.create("LanguageResearch")
+        adversarial = sm.create("AdversarialResearch")
         gallery = sm.create("NotebookGallery")
         for result, name, imports, sig in [
             (
@@ -329,7 +417,18 @@ def create(folder: str | Path) -> Path:
                 "seed: int = 42",
             ),
             (language, "LanguageResearch", ["train_tiny_language_model"], "seed: int = 42"),
-            (gallery, "NotebookGallery", ["interactive_gallery"], "vision, mae, language"),
+            (
+                adversarial,
+                "AdversarialResearch",
+                ["load_digits", "train_digit_gan"],
+                "seed: int = 42",
+            ),
+            (
+                gallery,
+                "NotebookGallery",
+                ["interactive_gallery"],
+                "vision, mae, language, gan, gan_figure",
+            ),
         ]:
             _replace_group(sm, result["scope"], name, sig, imports)
 
@@ -436,8 +535,55 @@ def create(folder: str | Path) -> Path:
             },
         )
 
+        # A true adversarial Group: ordinary Python data loader + two editable
+        # PyTorch MetaBlocks + alternating generator/discriminator optimization.
+        gan_data = _add(sm, adversarial["scope"], "load_digits", 30, 180)
+        generator = em.create(
+            "pytorch.model",
+            "DigitGenerator",
+            {
+                "template": "multihead_mlp",
+                "model_spec": {"input_size": 16, "hidden_size": 32, "head_sizes": {"pixels": 64}},
+            },
+            parent=adversarial["scope"],
+        )
+        discriminator = em.create(
+            "pytorch.model",
+            "DigitDiscriminator",
+            {
+                "template": "multihead_mlp",
+                "model_spec": {"input_size": 64, "hidden_size": 32, "head_sizes": {"realness": 1}},
+            },
+            parent=adversarial["scope"],
+        )
+        gan_train = _add(sm, adversarial["scope"], "train_digit_gan", 790, 180)
+        _connect(sm, adversarial["scope"], "group_inputs", gan_data, "seed", 0)
+        _connect(sm, adversarial["scope"], "group_inputs", gan_train, "seed", 0)
+        _connect(sm, adversarial["scope"], gan_data, gan_train, "x_train", 0)
+        _connect(sm, adversarial["scope"], generator["instance"], gan_train, "generator")
+        _connect(sm, adversarial["scope"], discriminator["instance"], gan_train, "discriminator")
+        avars = {n["id"]: n["variable"] for n in sm.view(adversarial["scope"])["instances"]}
+        sm.edit(
+            adversarial["scope"],
+            "return",
+            {"expression": f"({avars[gan_train]}[0], {avars[gan_train]}[1])"},
+        )
+        _layout(
+            sm,
+            adversarial["scope"],
+            sm.view(adversarial["scope"]),
+            {
+                "group_inputs": (-280, 180),
+                gan_data: (50, 180),
+                generator["instance"]: (360, 20),
+                discriminator["instance"]: (360, 400),
+                gan_train: (790, 180),
+                "group_outputs": (1160, 180),
+            },
+        )
+
         gallery_node = _add(sm, gallery["scope"], "interactive_gallery", 90, 110)
-        for index, input_name in enumerate(["vision", "mae", "language"]):
+        for index, input_name in enumerate(["vision", "mae", "language", "gan", "gan_figure"]):
             _connect(sm, gallery["scope"], "group_inputs", gallery_node, input_name, index)
         gvar = next(
             n["variable"] for n in sm.view(gallery["scope"])["instances"] if n["id"] == gallery_node
@@ -461,6 +607,8 @@ def create(folder: str | Path) -> Path:
             (vision["instance"], "vision", 0),
             (vision["instance"], "mae", 2),
             (language["instance"], "language", 0),
+            (adversarial["instance"], "gan", 0),
+            (adversarial["instance"], "gan_figure", 1),
         ]:
             _connect_root(
                 "connect",
@@ -476,16 +624,39 @@ def create(folder: str | Path) -> Path:
             {"source": gallery["instance"], "target": compare, "input": "gallery", "output": 0},
         )
         for item, x, y, w, h in [
-            (vision["instance"], 60, 70, 440, 310),
-            (language["instance"], 60, 430, 440, 260),
-            (gallery["instance"], 650, 175, 450, 320),
-            (compare, 1250, 205, 470, 300),
+            (vision["instance"], 70, 60, 420, 300),
+            (language["instance"], 550, 60, 420, 300),
+            (adversarial["instance"], 1030, 60, 430, 300),
+            (gallery["instance"], 270, 500, 500, 340),
+            (compare, 920, 540, 470, 300),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:
         p.close()
         raise
     p.close()
+    # Provide an explicit, Graphimo-runtime-free entrypoint. The generated
+    # Group wrappers and PyTorch model classes remain importable Python; the
+    # application only builds their graph and packages this convenience runner.
+    group_modules = {
+        name: next((folder / "groups").glob(f"{name}_*.py")).stem
+        for name in ("VisionResearch", "LanguageResearch", "AdversarialResearch", "NotebookGallery")
+    }
+    (folder / "run_showcase_python.py").write_text(
+        f"""from capabilities_nodes import compare_labs
+from groups.{group_modules["VisionResearch"]} import VisionResearch
+from groups.{group_modules["LanguageResearch"]} import LanguageResearch
+from groups.{group_modules["AdversarialResearch"]} import AdversarialResearch
+from groups.{group_modules["NotebookGallery"]} import NotebookGallery
+
+vision = VisionResearch()
+language = LanguageResearch()
+gan = AdversarialResearch()
+gallery = NotebookGallery(vision=vision[0], mae=vision[2], language=language[0], gan=gan[0], gan_figure=gan[1])
+print(compare_labs(gallery=gallery).to_string(index=False))
+""",
+        encoding="utf-8",
+    )
     return path
 
 

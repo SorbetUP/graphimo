@@ -21,8 +21,13 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             for item in root["instances"]
             if item["definition"]["kind"] == "group"
         }
-        assert set(groups) == {"VisionResearch", "LanguageResearch", "NotebookGallery"}
-        assert len(root["edges"]) == 4
+        assert set(groups) == {
+            "VisionResearch",
+            "LanguageResearch",
+            "AdversarialResearch",
+            "NotebookGallery",
+        }
+        assert len(root["edges"]) == 6
 
         vision = scopes.view(groups["VisionResearch"]["definition"]["scope"])
         nested_groups = [
@@ -43,23 +48,40 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
         llama_record = extensions.load(llama["definition"]["scope"])
         assert llama_record["name"] == "TinyLlamaResearch"
 
+        adversarial = scopes.view(groups["AdversarialResearch"]["definition"]["scope"])
+        adversarial_models = [
+            item for item in adversarial["instances"] if item["definition"]["kind"] == "meta"
+        ]
+        assert {
+            extensions.load(item["definition"]["scope"])["name"] for item in adversarial_models
+        } == {"DigitGenerator", "DigitDiscriminator"}
+        gan_training = next(
+            item for item in adversarial["instances"] if item["function"] == "train_digit_gan"
+        )
+        assert set(gan_training["bindings"]) >= {"generator", "discriminator", "x_train", "seed"}
+        assert len(adversarial["edges"]) >= 5
+
         gallery = scopes.view(groups["NotebookGallery"]["definition"]["scope"])
         assert [port["name"] for port in gallery["group"]["inputs"]] == [
             "vision",
             "mae",
             "language",
+            "gan",
+            "gan_figure",
         ]
         gallery_node = next(
             item for item in gallery["instances"] if item["definition"]["kind"] == "node"
         )
-        assert set(gallery_node["bindings"]) == {"vision", "mae", "language"}
-        assert len(gallery["edges"]) == 4
+        assert set(gallery_node["bindings"]) == {"vision", "mae", "language", "gan", "gan_figure"}
+        assert len(gallery["edges"]) == 6
 
         records = [extensions.load(path.stem) for path in extensions.dir.glob("*.json")]
         assert {item["name"] for item in records} == {
             "DigitsMultiTaskMLP",
             "DigitPatchAttention",
             "TinyLlamaResearch",
+            "DigitGenerator",
+            "DigitDiscriminator",
         }
         assert all(extensions.view(item["id"])["materialized"] for item in records)
 
@@ -87,6 +109,7 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
 
 def test_capabilities_showcase_ordinary_python_runs_are_deterministic(tmp_path):
     script = create(tmp_path / "deterministic-showcase")
+    plain_runner = script.with_name("run_showcase_python.py")
     outputs = [
         subprocess.run(
             [sys.executable, str(script)],
@@ -99,7 +122,23 @@ def test_capabilities_showcase_ordinary_python_runs_are_deterministic(tmp_path):
         for _ in range(2)
     ]
     assert outputs[0] == outputs[1]
-    assert "0.913889" in outputs[0]
-    assert "0.675000" in outputs[0]
-    assert "0.168687" in outputs[0]
-    assert "0.281250" in outputs[0]
+    assert "AdversarialResearch" in script.read_text(encoding="utf-8")
+
+    plain_outputs = [
+        subprocess.run(
+            [sys.executable, str(plain_runner)],
+            cwd=plain_runner.parent,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        ).stdout
+        for _ in range(2)
+    ]
+    assert plain_outputs[0] == plain_outputs[1]
+    plain_python = plain_outputs[0]
+    assert "0.913889" in plain_python
+    assert "0.675000" in plain_python
+    assert "0.168687" in plain_python
+    assert "0.281250" in plain_python
+    assert "Generator / discriminator" in plain_python
