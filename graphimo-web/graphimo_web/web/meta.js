@@ -49,6 +49,17 @@ function fitLayers() {
     applyCamera();
     requestAnimationFrame(redrawEdges);
 }
+function cameraNeedsFit() {
+    const work = $('meta-work');
+    const safe = work.getBoundingClientRect();
+    const top = safe.top + META_TOP_INSET;
+    const bottom = safe.bottom - 60;
+    return [...document.querySelectorAll('.meta-layer')].some(card => {
+        const rect = card.getBoundingClientRect();
+        return rect.left < safe.left + 8 || rect.right > safe.right - 8
+            || rect.top < top || rect.bottom > bottom;
+    });
+}
 function showMetaDrawer(name, preserveCamera = true) {
     const work = $('meta-work');
     const currentName = work.classList.contains('has-left-drawer')
@@ -69,6 +80,13 @@ function showMetaDrawer(name, preserveCamera = true) {
         }
         if (currentName === name)
             return;
+        // A drawer reduces the usable canvas. Keep the current camera when the
+        // layers still fit; otherwise refit so opening the panel never strands
+        // operators outside the visible work area.
+        if (name && cameraNeedsFit()) {
+            fitLayers();
+            return;
+        }
         cameraX = work.clientWidth / 2 - centerX * cameraScale;
         cameraY = work.clientHeight / 2 - META_TOP_INSET - centerY * cameraScale;
         applyCamera();

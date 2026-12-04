@@ -344,7 +344,7 @@ def interactive_gallery(vision, language, adversarial):
     }
 
 
-def compare_labs(gallery):
+def compare_labs(gallery: dict):
     """Show a compact at-a-glance comparison; detailed rows remain in the Gallery."""
     import pandas as pd
     return pd.DataFrame([
@@ -431,7 +431,7 @@ def create(folder: str | Path) -> Path:
                 gallery,
                 "NotebookGallery",
                 ["interactive_gallery"],
-                "vision, language, adversarial",
+                "vision: dict, language: dict, adversarial: dict",
             ),
         ]:
             _replace_group(sm, result["scope"], name, sig, imports)

@@ -329,7 +329,16 @@ def test_visual_browser(tmp_path):
             expect(page.locator('#meta-right')).to_contain_text('shape batch × 48 · float32')
             expect(page.locator('#meta-right')).to_be_visible()
             panel_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
-            assert abs(panel_zoom - fitted_zoom) <= 1, (fitted_zoom, panel_zoom)
+            assert panel_zoom <= fitted_zoom + 1, (fitted_zoom, panel_zoom)
+            all_panel_layers_fit = page.evaluate("""() => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                return [...document.querySelectorAll('.meta-layer')].every(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.left >= work.left - 1 && r.right <= work.right + 1
+                        && r.top >= work.top + 59 && r.bottom <= work.bottom - 55;
+                });
+            }""")
+            assert all_panel_layers_fit
             panel_layer_bounds = page.evaluate("""() => {
                 const work = document.querySelector('.meta-work').getBoundingClientRect();
                 const r = document.querySelector('.meta-layer.active').getBoundingClientRect();
@@ -384,12 +393,18 @@ def test_visual_browser(tmp_path):
             page.locator('#meta-library').click()
             expect(page.locator('#meta-left')).to_be_visible()
             zoom_with_library = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
-            assert abs(zoom_with_library - zoom_before_library) <= 1, (zoom_before_library, zoom_with_library)
             library_bounds = page.evaluate("""() => ({
                 libraryRight: document.querySelector('#meta-left').getBoundingClientRect().right,
                 workLeft: document.querySelector('#meta-work').getBoundingClientRect().left,
+                work: document.querySelector('#meta-work').getBoundingClientRect().toJSON(),
+                cards: [...document.querySelectorAll('.meta-layer')].map(card => card.getBoundingClientRect().toJSON()),
                 })""")
             assert library_bounds['libraryRight'] <= library_bounds['workLeft'], library_bounds
+            work = library_bounds['work']
+            assert all(card['left'] >= work['left'] - 1 and card['right'] <= work['right'] + 1
+                       and card['top'] >= work['top'] + 59 and card['bottom'] <= work['bottom'] - 55
+                       for card in library_bounds['cards']), library_bounds
+            assert zoom_with_library <= zoom_before_library + 1, (zoom_before_library, zoom_with_library)
             palette_layout = page.locator('#meta-left .meta-palette').evaluate("""async el => {
                 el.scrollTop = Math.min(155, el.scrollHeight - el.clientHeight - 80);
                 await new Promise(resolve => setTimeout(resolve, 180));

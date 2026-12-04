@@ -83,6 +83,7 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             "language",
             "adversarial",
         ]
+        assert all(port["annotation"] == "dict" for port in gallery["group"]["inputs"])
         gallery_node = next(
             item for item in gallery["instances"] if item["definition"]["kind"] == "node"
         )
@@ -117,6 +118,7 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
 
         comparison = next(item for item in root["instances"] if item["function"] == "compare_labs")
         assert {item["name"] for item in comparison["definition"]["inputs"]} == {"gallery"}
+        assert comparison["definition"]["inputs"][0]["annotation"] == "dict"
     finally:
         project.close()
 
