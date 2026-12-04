@@ -8,10 +8,31 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from graphimo_web.groups import new_group_source
+from graphimo_web.groups import local_imports, new_group_source
 
 
 ROOT = Path(__file__).parents[1]
+
+
+def test_imported_group_uses_public_value_output_name(tmp_path):
+    (tmp_path / 'blocks.py').write_text('''# graphimo:node
+def identity(value):
+    return value
+
+# graphimo:group
+def preprocessing(value):
+    # graphimo:run
+    # graphimo:instance 1a2b3c4d
+    g_identity = identity(value=value)
+    pass
+    # graphimo:end
+    return g_identity
+''')
+    definitions = local_imports('''# graphimo:node
+from blocks import preprocessing
+''', tmp_path)
+    assert definitions['preprocessing'].kind == 'group'
+    assert [port.name for port in definitions['preprocessing'].outputs] == ['value']
 
 
 def test_imported_group_open_code_displays_source(tmp_path):

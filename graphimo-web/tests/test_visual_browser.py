@@ -394,11 +394,15 @@ def test_visual_browser(tmp_path):
                 columns: getComputedStyle(el).gridTemplateColumns.split(' ').length,
                 buttonHeight: el.querySelector('button')?.getBoundingClientRect().height ?? 0,
                 maxHeight: el.getBoundingClientRect().height,
+                overflowX: getComputedStyle(el).overflowX,
+                horizontalOverflow: el.scrollWidth > el.clientWidth + 1,
             })""")
             assert palette_layout['display'] == 'grid', palette_layout
             assert palette_layout['columns'] >= 2, palette_layout
             assert palette_layout['buttonHeight'] <= 40, palette_layout
             assert palette_layout['maxHeight'] <= 300, palette_layout
+            assert palette_layout['overflowX'] == 'hidden', palette_layout
+            assert not palette_layout['horizontalOverflow'], palette_layout
             page.locator('#meta-library').click()
             if screenshot_dir:
                 page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-metablock.png'))

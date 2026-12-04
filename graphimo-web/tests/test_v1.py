@@ -214,7 +214,9 @@ def test_group_visual_boundary_connections(project):
     inner=v['instances'][0]
     assert any(e['source'] == 'group_inputs' and e['target'] == inner['id'] for e in v['edges'])
     assert any(e['source'] == inner['id'] and e['target'] == 'group_outputs' for e in v['edges'])
-    sm.edit(scope, 'connect', {'source': 'group_inputs', 'target': 'group_outputs', 'input': 'result_0', 'output': 0})
+    output = next(n for n in v['instances'] if n['id'] == 'group_outputs')
+    assert output['definition']['inputs'][0]['name'] == 'value'
+    sm.edit(scope, 'connect', {'source': 'group_inputs', 'target': 'group_outputs', 'input': 'value', 'output': 0})
     assert sm.view(scope)['group']['return'] == 'value'
 
 def test_meta_inside_group(project):
