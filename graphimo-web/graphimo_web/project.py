@@ -1,8 +1,10 @@
 """Graph source, execution orchestration and immutable result history."""
 from __future__ import annotations
 from dataclasses import asdict
+import ast
 import json, threading, time, tempfile, uuid, os, copy, hashlib
 import math
+import re
 from pathlib import Path
 from .source import ProjectSource, GraphError
 from .kernel import Kernel
@@ -21,6 +23,33 @@ def atomic_text(path, text):
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+
+def replace_module_function(module_source, name, source):
+    """Replace one marked function span without importing or rewriting its module."""
+    try:
+        tree=ast.parse(module_source)
+        replacement=ast.parse(source)
+    except SyntaxError as exc:
+        raise GraphError(f'Python syntax: {exc}') from exc
+    functions=[item for item in replacement.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    if len(replacement.body) != 1 or len(functions) != 1 or functions[0].name != name:
+        raise GraphError(f'Block code must contain exactly one function named {name!r}')
+    fn=functions[0]
+    lines=source.splitlines(keepends=True)
+    first=min([fn.lineno]+[item.lineno for item in fn.decorator_list])
+    marked=first > 1 and lines[first-2].strip() == '# graphimo:node'
+    decorated=any(isinstance(item, ast.Name) and item.id == 'node' or isinstance(item, ast.Attribute) and item.attr == 'node' for item in fn.decorator_list)
+    if not marked and not decorated:
+        raise GraphError('Block code must keep the # graphimo:node marker or @node decorator')
+    current=next((item for item in tree.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == name), None)
+    if current is None:
+        raise GraphError('Editable copy no longer contains the expected function')
+    current_first=min([current.lineno]+[item.lineno for item in current.decorator_list])
+    start=current_first-1
+    module_lines=module_source.splitlines(keepends=True)
+    if start > 0 and module_lines[start-1].strip() == '# graphimo:node':
+        start-=1
+    return ''.join(module_lines[:start]+[source.rstrip('\n')+'\n']+module_lines[current.end_lineno:])
 
 def position(x, y):
     """All canvas scopes use the same finite coordinate contract."""
@@ -185,7 +214,27 @@ class Project:
         self.invalidate(new.descendants(ids))
         self.notice=''
     def graph_snapshot(self):
-        return {'source': self.model.source, 'layout': copy.deepcopy(self.layout)}
+        files={}
+        from .groups import GroupSource
+        pending=[self.model]
+        visited=set()
+        while pending:
+            model=pending.pop()
+            for definition in model.definitions.values():
+                if not definition.source_path:
+                    continue
+                path=(self.root/definition.source_path).resolve()
+                if not path.is_relative_to(self.root) or not path.is_file():
+                    continue
+                relative=str(path.relative_to(self.root))
+                if definition.editable_copy:
+                    files[relative]=path.read_text()
+                elif definition.kind == 'group' and relative not in visited:
+                    visited.add(relative)
+                    source=path.read_text()
+                    files[relative]=source
+                    pending.append(GroupSource(source, self.root).model)
+        return {'source': self.model.source, 'layout': copy.deepcopy(self.layout), 'files': files}
     def record_edit(self, before):
         if before == self.graph_snapshot():
             return
@@ -193,10 +242,95 @@ class Project:
         del self.edit_undo[:-self.edit_history_limit]
         self.edit_redo.clear()
     def restore_graph_snapshot(self, snapshot):
-        if snapshot['source'] != self.model.source:
+        current_files=self.graph_snapshot().get('files', {})
+        target_files=snapshot.get('files', {})
+        files_changed=current_files != target_files
+        for relative in current_files.keys()-target_files.keys():
+            (self.root/relative).unlink(missing_ok=True)
+        for relative, content in target_files.items():
+            if current_files.get(relative) != content:
+                atomic_text(self.root/relative, content)
+        if snapshot['source'] != self.model.source or files_changed:
             self.commit(self.parse(snapshot['source']))
+            if files_changed:
+                # Imported Python modules stay in sys.modules until the kernel exits.
+                self.clear_kernel()
         self.layout=copy.deepcopy(snapshot['layout'])
         self.persist('layout.json', self.layout)
+
+    def copy_imported_instance(self, model, ident):
+        """Create a project-local editable sibling module for one imported node instance."""
+        instance=model.instances.get(ident)
+        definition=model.definitions.get(instance.function) if instance else None
+        if not definition or not definition.imported or definition.kind != 'node':
+            raise GraphError('Only an ordinary imported Python block can be copied for editing')
+        if not definition.source_path or not definition.entry:
+            raise GraphError('The imported block source path is unavailable')
+        original_path=(self.root/definition.source_path).resolve()
+        if not original_path.is_relative_to(self.root) or not original_path.is_file():
+            raise GraphError('The imported block source is outside this project')
+        alias=f'{definition.entry}_copy_{ident[:6]}'
+        suffix=2
+        while alias in model.definitions:
+            alias=f'{definition.entry}_copy_{ident[:6]}_{suffix}'
+            suffix+=1
+        clone_path=original_path.with_name(f'{original_path.stem}_graphimo_copy_{ident}_{uuid.uuid4().hex[:8]}.py')
+        if clone_path.exists():
+            raise GraphError('An editable copy already exists for this block')
+        clone_source=original_path.read_text()
+        try:
+            tree=ast.parse(clone_source)
+        except SyntaxError as exc:
+            raise GraphError(f'Cannot copy invalid Python source: {exc}') from exc
+        if not any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == definition.entry for item in tree.body):
+            raise GraphError('The imported module no longer contains the expected function')
+        lines=clone_source.splitlines(keepends=True)
+        marker_at=0
+        if lines and lines[0].startswith('#!'):
+            marker_at=1
+        if marker_at < len(lines) and re.match(r'^\s*#.*coding[:=]\s*[-\w.]+', lines[marker_at]):
+            marker_at+=1
+        for statement in tree.body:
+            is_docstring=(statement is tree.body[0] and isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str))
+            is_future=(isinstance(statement, ast.ImportFrom) and statement.module == '__future__')
+            if is_docstring or is_future:
+                marker_at=max(marker_at, statement.end_lineno)
+        lines.insert(marker_at, '# graphimo:editable-copy\n')
+        clone_source=''.join(lines)
+        module='.'.join(clone_path.relative_to(self.root).with_suffix('').parts)
+        lines=model.source.splitlines(keepends=True)
+        lines.insert(model.guard.lineno-1, f'# graphimo:node\nfrom {module} import {definition.entry} as {alias}\n\n')
+        atomic_text(clone_path, clone_source)
+        try:
+            updated=self.parse(''.join(lines))
+            updated.instances[ident].function=alias
+            updated=self.parse(updated.render())
+        except Exception:
+            clone_path.unlink(missing_ok=True)
+            raise
+        return updated, alias, str(clone_path.relative_to(self.root))
+
+    def save_imported_copy(self, model, ident, source):
+        instance=model.instances.get(ident)
+        definition=model.definitions.get(instance.function) if instance else None
+        if not definition or not definition.imported or not definition.editable_copy:
+            raise GraphError('This imported block does not have an editable local copy yet')
+        if not definition.source_path or not definition.entry:
+            raise GraphError('Editable copy source path is unavailable')
+        path=(self.root/definition.source_path).resolve()
+        if not path.is_relative_to(self.root) or not path.is_file():
+            raise GraphError('Editable copy source is outside this project')
+        previous=path.read_text()
+        updated=replace_module_function(previous, definition.entry, source)
+        try:
+            compile(updated, str(path), 'exec')
+            atomic_text(path, updated)
+            self.parse(self.model.source)
+        except Exception:
+            atomic_text(path, previous)
+            raise
+        return path
     def move_edit_history(self, direction):
         source=self.edit_undo if direction == 'undo' else self.edit_redo
         destination=self.edit_redo if direction == 'undo' else self.edit_undo
@@ -223,10 +357,41 @@ class Project:
                 self.record_edit(before)
                 return {}
             if op == 'function':
-                m=m.replace_function(data.get('name'), data.get('source'))
-                self.commit(self.parse(m.render()))
+                name=data.get('name')
+                definition=m.definitions.get(name)
+                if definition and definition.imported:
+                    ident=data.get('instance_id')
+                    instance=m.instances.get(ident)
+                    if not instance or instance.function != name:
+                        raise GraphError('The selected block no longer matches this imported function')
+                    if not definition.editable_copy:
+                        raise GraphError('Create a project-local copy before editing this imported block')
+                    self.save_imported_copy(m, ident, data.get('source'))
+                else:
+                    m=m.replace_function(name, data.get('source'))
+                try:
+                    self.commit(self.parse(m.render()))
+                except Exception:
+                    if definition and definition.imported:
+                        self.restore_graph_snapshot(before)
+                    raise
+                if definition and definition.imported:
+                    # The persistent kernel caches imported modules in sys.modules.
+                    # Re-execute in a fresh process so the edited local copy is used.
+                    self.clear_kernel()
                 self.record_edit(before)
-                return {'name': data['name']}
+                return {'name': name}
+            if op == 'fork':
+                updated, name, source_path=self.copy_imported_instance(m, data.get('id'))
+                try:
+                    self.commit(self.parse(updated.render()))
+                except Exception:
+                    (self.root/source_path).unlink(missing_ok=True)
+                    raise
+                self.clear_kernel()
+                self.invalidate(self.state)
+                self.record_edit(before)
+                return {'id': data['id'], 'function': name, 'source_path': source_path}
             if op == 'add':
                 x, y = position(data.get('x', 80), data.get('y', 80))
             result = m.edit(op, data)

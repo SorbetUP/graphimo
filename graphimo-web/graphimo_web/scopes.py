@@ -238,10 +238,13 @@ class ScopeManager:
         previous = path.read_text()
         atomic_text(path, source)
         try:
-            self.p.reload()
+            self.p.commit(self.p.parse(self.p.path.read_text()), save=False)
+            self.p.clear_kernel()
+            self.p.invalidate(self.p.state)
         except Exception:
             atomic_text(path, previous)
-            self.p.reload()
+            self.p.commit(self.p.parse(self.p.path.read_text()), save=False)
+            self.p.clear_kernel()
             raise
 
     def view(self, scope, owner=None):
@@ -262,13 +265,62 @@ class ScopeManager:
             "logs": root["logs"],
             "revision": root["revision"],
             "widgets": root.get("widgets", {}),
+            "can_undo": bool(self.p.edit_undo),
+            "can_redo": bool(self.p.edit_redo),
         }
 
     def edit(self, scope, op, data):
         p = self.p
         p.check_idle()
         p.check_disk()
+        if op in ("undo", "redo"):
+            return p.move_edit_history(op)
+        before = p.graph_snapshot()
         path, g = self.get(scope)
+        if op == "fork":
+            instance = g.model.instances.get(data.get("id"))
+            definition = g.model.definitions.get(instance.function) if instance else None
+            updated, function, source_path = p.copy_imported_instance(g.model, data.get("id"))
+            g.model = updated
+            prefix = g.prefix.splitlines(keepends=True)
+            group_marker = next(
+                (index for index, line in enumerate(prefix) if line.strip() == "# graphimo:group"),
+                None,
+            )
+            if group_marker is None:
+                (p.root / source_path).unlink(missing_ok=True)
+                raise GraphError("Could not preserve the Group entry marker while copying this block")
+            prefix[group_marker:group_marker] = [
+                "# graphimo:node\n",
+                f"from {'.'.join(Path(source_path).with_suffix('').parts)} import {definition.entry} as {function}\n",
+                "\n",
+            ]
+            g.prefix = "".join(prefix)
+            try:
+                self.save(path, g)
+            except Exception:
+                (p.root / source_path).unlink(missing_ok=True)
+                raise
+            p.record_edit(before)
+            return {"id": data["id"], "function": function, "source_path": source_path}
+        if op == "function":
+            name = data.get("name")
+            definition = g.model.definitions.get(name)
+            if definition and definition.imported:
+                ident = data.get("instance_id")
+                instance = g.model.instances.get(ident)
+                if not instance or instance.function != name:
+                    raise GraphError("The selected block no longer matches this imported function")
+                if not definition.editable_copy:
+                    raise GraphError("Create a project-local copy before editing this imported block")
+                try:
+                    p.save_imported_copy(g.model, ident, data.get("source"))
+                    self.save(path, g)
+                except Exception:
+                    p.restore_graph_snapshot(before)
+                    raise
+                p.record_edit(before)
+                return {"name": name}
         if op == "add":
             x, y = position(data.get("x", 80), data.get("y", 80))
         new = g.edit(op, data)
@@ -276,6 +328,7 @@ class ScopeManager:
         result = getattr(new, "result", {})
         if op == "add":
             self.layout(scope, result["id"], x, y)
+        p.record_edit(before)
         return result
 
     def layout(self, scope, ident, x, y, width=None, height=None):

@@ -207,8 +207,13 @@ function fit(reserveDrawer = false) {
 }
 function layoutDefaults() {
     const depths = {};
+    const instances = new Map(state.instances.map(n => [n.id, n]));
     for (const n of state.instances) {
-        const incoming = state.edges.filter(e => e.target === n.id);
+        // Group boundary inputs are already placed left of the internal graph.
+        // Counting them as a graph depth shifted the first real node onto the
+        // output boundary card, hiding the block users came into the Group to edit.
+        const incoming = state.edges.filter(e => e.target === n.id
+            && instances.get(e.source)?.definition?.kind !== 'boundary');
         depths[n.id] = incoming.length ? Math.max(...incoming.map(e => (depths[e.source] || 0) + 1)) : 0;
     }
     const rows = {};
@@ -741,12 +746,22 @@ function renderInspector(force = false) {
             c.append(button('Open group', () => openNested(n), false, 'primary'));
             return;
         }
-        c.append(el('p', 'hint code-message', 'This block comes from an imported module. Open the Python source to edit the module definition.'));
-        return;
+        if (!n.definition.editable_copy) {
+            c.append(el('p', 'hint code-message', `This block is defined in ${n.definition.source_path || 'an imported module'}. Create a project-local copy to edit it without changing the original.`));
+            c.append(button('Create editable copy', async () => {
+                try {
+                    codeTarget = n.id;
+                    await action('edit/fork', { id: n.id });
+                    renderInspector(true);
+                } catch { /* action already reports the diagnostic */ }
+            }, state.busy, 'primary'));
+            return;
+        }
     }
     const source = n.definition.source.startsWith('# graphimo:node') ? n.definition.source : '# graphimo:node\n' + n.definition.source;
+    const sourceFunctionName = n.definition.imported ? (n.definition.entry || n.function) : n.function;
     const functionLabel = el('div', 'code-function-label', displayFunctionName(n.function));
-    functionLabel.title = n.function;
+    functionLabel.title = sourceFunctionName;
     const wrapButton = el('button', 'code-wrap-toggle', 'Wrap');
     wrapButton.setAttribute('aria-pressed', 'true');
     functionLabel.append(wrapButton);
@@ -854,7 +869,7 @@ async function saveBlockCode() {
     const source = editor.value;
     $('code-status').textContent = 'Saving…';
     try {
-        await action('edit/function', { name: n.function, source });
+        await action('edit/function', { name: n.function, instance_id: n.id, source });
         if (generation !== codeSaveGeneration) return;
         codeSaved = source;
         $('code-status').textContent = 'Saved';

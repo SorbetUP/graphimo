@@ -46,6 +46,8 @@ class Definition:
     kind: str = "node"
     scope: str | None = None
     entry: str | None = None
+    source_path: str | None = None
+    editable_copy: bool = False
 
 class Returns(ast.NodeVisitor):
     def __init__(self):

@@ -27,6 +27,7 @@ def local_imports(source, root):
         if not file.is_relative_to(root.resolve()) or not file.is_file():
             raise GraphError('Marked imports must refer to local Python modules.')
         s=file.read_text()
+        module_lines = s.splitlines()
         sub=ast.parse(s)
         for alias in item.names:
             fn=next((x for x in sub.body if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)) and x.name == alias.name), None)
@@ -35,6 +36,9 @@ def local_imports(source, root):
             d=contract(s, fn)
             d.name=alias.asname or alias.name
             d.imported=True
+            d.entry=alias.name
+            d.source_path=str(file.relative_to(root))
+            d.editable_copy=any(line.strip() == "# graphimo:editable-copy" for line in module_lines[:64])
             if group_function(s, alias.name):
                 d.kind='group'
                 d.scope=str(file.relative_to(root))
