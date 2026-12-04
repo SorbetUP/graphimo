@@ -1,0 +1,444 @@
+"""Build a clean, real Graphimo capabilities showcase in a new folder.
+
+This uses the public project, Group, and addon APIs. It does not write into an
+existing workspace and leaves the generated experiment as ordinary Python.
+Run from the graphimo-web project root:
+
+    python -m examples.capabilities_showcase workspace/capabilities-showcase
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from graphimo_web.extensions import ExtensionManager
+from graphimo_web.project import Project
+from graphimo_web.scopes import ScopeManager
+
+
+NODE_SOURCE = r'''"""Real, small CPU experiments for the Graphimo capabilities canvas."""
+
+# graphimo:node
+def load_digits(seed: int = 42):
+    """Load sklearn's offline 8x8 digits data; no network or download."""
+    from sklearn.datasets import load_digits as sklearn_digits
+    import numpy as np
+    data = sklearn_digits()
+    x = data.images.astype("float32") / 8.0
+    y = data.target.astype("int64")
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(len(x))
+    cut = int(len(order) * 0.8)
+    train, test = order[:cut], order[cut:]
+    return x.reshape(-1, 64)[train], x.reshape(-1, 64)[test], y[train], y[test], x[test[:8]], y[test[:8]]
+
+
+# graphimo:node
+def train_robust_multitask(model, x_train, x_test, y_train, y_test, epochs: int = 12):
+    """Train a multi-head classifier/reconstructor and evaluate FGSM robustness."""
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+    import matplotlib.pyplot as plt
+    torch.set_num_threads(1)
+    torch.manual_seed(19)
+    xtr = torch.as_tensor(np.asarray(x_train), dtype=torch.float32)
+    xte = torch.as_tensor(np.asarray(x_test), dtype=torch.float32)
+    ytr = torch.as_tensor(np.asarray(y_train), dtype=torch.long)
+    yte = torch.as_tensor(np.asarray(y_test), dtype=torch.long)
+    model.train()
+    opt = torch.optim.AdamW(model.parameters(), lr=0.012, weight_decay=1e-4)
+    curve = []
+    for _ in range(epochs):
+        opt.zero_grad(set_to_none=True)
+        out = model(xtr)
+        loss = F.cross_entropy(out["logits"], ytr) + 0.08 * F.mse_loss(out["reconstruction"], xtr)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+        opt.step()
+        curve.append(float(loss.detach()))
+    model.eval()
+    with torch.no_grad():
+        clean = model(xte)["logits"].argmax(1)
+        clean_accuracy = float((clean == yte).float().mean())
+        preview = model(xte[:8])["reconstruction"].cpu().numpy()
+    adversarial = xte.detach().clone().requires_grad_(True)
+    adv_loss = F.cross_entropy(model(adversarial)["logits"], yte)
+    grad = torch.autograd.grad(adv_loss, adversarial)[0]
+    attacked = (xte + 0.12 * grad.sign()).detach()
+    with torch.no_grad():
+        robust = model(attacked)["logits"].argmax(1)
+        robust_accuracy = float((robust == yte).float().mean())
+        pred = clean.cpu().numpy()
+    confusion = np.zeros((10, 10), dtype=int)
+    for truth, guess in zip(np.asarray(y_test), pred):
+        confusion[int(truth), int(guess)] += 1
+    report = {
+        "experiment": "Digits · multi-task + FGSM",
+        "samples": {"train": len(xtr), "test": len(xte)},
+        "accuracy": clean_accuracy,
+        "fgsm_accuracy": robust_accuracy,
+        "fgsm_epsilon": 0.12,
+        "final_loss": curve[-1],
+        "heads": ["logits", "reconstruction", "embedding"],
+        "confusion": confusion.tolist(),
+        "reconstruction_preview": preview.tolist(),
+        "loss_curve": curve,
+    }
+    fig, axes = plt.subplots(1, 3, figsize=(10, 3.2), constrained_layout=True)
+    axes[0].plot(curve, color="#67d3b3", lw=2); axes[0].set_title("Multi-task loss")
+    axes[0].set_xlabel("epoch"); axes[0].grid(alpha=.2)
+    axes[1].imshow(confusion, cmap="magma"); axes[1].set_title("Confusion · clean")
+    axes[1].set_xlabel("predicted"); axes[1].set_ylabel("true")
+    axes[2].bar([0, 1], [clean_accuracy, robust_accuracy], color=["#67d3b3", "#e4a654"])
+    axes[2].set_xticks([0, 1], ["clean", "FGSM"]); axes[2].set_ylim(0, 1); axes[2].set_title("Test accuracy")
+    return report, fig
+
+
+# graphimo:node
+def train_masked_autoencoder(attention_model, x_train, sample_images, epochs: int = 10):
+    """Train a row-patch masked reconstruction task through a real attention MetaBlock."""
+    import numpy as np
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    import matplotlib.pyplot as plt
+    torch.set_num_threads(1)
+    torch.manual_seed(23)
+    x = torch.as_tensor(np.asarray(x_train), dtype=torch.float32).reshape(-1, 8, 8)
+    sample = torch.as_tensor(np.asarray(sample_images), dtype=torch.float32).reshape(-1, 8, 8)
+    embed = nn.Linear(8, 32)
+    decoder = nn.Linear(32, 8)
+    parameters = list(attention_model.parameters()) + list(embed.parameters()) + list(decoder.parameters())
+    optimizer = torch.optim.AdamW(parameters, lr=0.008)
+    losses = []
+    for epoch in range(epochs):
+        mask = torch.zeros_like(x)
+        mask[:, (epoch % 2)::2, :] = 1
+        hidden = attention_model(embed(x * (1 - mask)))["output"]
+        reconstructed = decoder(hidden)
+        loss = F.mse_loss(reconstructed * mask, x * mask)
+        optimizer.zero_grad(set_to_none=True); loss.backward(); optimizer.step()
+        losses.append(float(loss.detach()))
+    with torch.no_grad():
+        mask = torch.zeros_like(sample); mask[:, ::2, :] = 1
+        reconstructed = decoder(attention_model(embed(sample * (1 - mask)))["output"])
+        reconstructed = reconstructed * mask + sample * (1 - mask)
+    report = {
+        "experiment": "Digits · masked image reconstruction",
+        "architecture": "8 row patches → 32d embeddings → 4-head self-attention → 8 pixels",
+        "masking": "50% of image rows hidden; bidirectional reconstruction objective",
+        "final_masked_mse": losses[-1],
+        "loss_curve": losses,
+        "examples": len(sample),
+        "reconstruction": reconstructed.cpu().numpy().tolist(),
+    }
+    fig, axes = plt.subplots(2, 5, figsize=(8.5, 3.8), constrained_layout=True)
+    for i in range(min(5, len(sample))):
+        axes[0, i].imshow(sample[i].numpy(), cmap="gray_r", vmin=0, vmax=1); axes[0, i].axis("off")
+        axes[1, i].imshow(reconstructed[i].numpy(), cmap="magma", vmin=0, vmax=1); axes[1, i].axis("off")
+    axes[0, 0].set_title("Original", loc="left"); axes[1, 0].set_title("Reconstructed", loc="left")
+    return report, fig
+
+
+# graphimo:node
+def train_tiny_language_model(model, epochs: int = 14):
+    """Train a small real Llama MetaBlock on deterministic next-token sequences."""
+    import torch
+    import torch.nn.functional as F
+    import matplotlib.pyplot as plt
+    torch.set_num_threads(1)
+    torch.manual_seed(29)
+    vocab, seq = 128, 8
+    starts = torch.arange(64).unsqueeze(1)
+    offsets = torch.arange(seq).unsqueeze(0)
+    tokens = ((starts * 7 + offsets * 3 + offsets.square()) % vocab).long()
+    target = torch.cat((tokens[:, 1:], ((tokens[:, -1:] * 7 + 3 * seq + seq * seq) % vocab)), dim=1)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.004)
+    losses = []
+    model.train()
+    for _ in range(epochs):
+        optimizer.zero_grad(set_to_none=True)
+        logits = model(tokens)
+        loss = F.cross_entropy(logits.reshape(-1, vocab), target.reshape(-1))
+        loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0); optimizer.step()
+        losses.append(float(loss.detach()))
+    model.eval()
+    with torch.no_grad():
+        logits = model(tokens[:4])
+        predictions = logits.argmax(-1)
+        accuracy = float((predictions == target[:4]).float().mean())
+        sample = predictions[0].tolist()
+    report = {
+        "experiment": "Synthetic language · tiny Llama next-token",
+        "config": {"vocab": vocab, "d_model": 32, "heads": 4, "layers": 2, "sequence": seq},
+        "final_cross_entropy": losses[-1],
+        "perplexity": float(torch.exp(torch.tensor(losses[-1]))),
+        "sample_prediction": sample,
+        "sample_target": target[0].tolist(),
+        "token_accuracy": accuracy,
+        "loss_curve": losses,
+    }
+    fig, ax = plt.subplots(figsize=(6, 3), constrained_layout=True)
+    ax.plot(losses, color="#79b8ff", marker="o", ms=3); ax.set_title("Tiny Llama · next-token loss")
+    ax.set_xlabel("epoch"); ax.set_ylabel("cross entropy"); ax.grid(alpha=.22)
+    return report, fig
+
+
+# graphimo:node
+def interactive_gallery():
+    """Exercise rich notebook MIME, Plotly, dataframe, JSON and a live widget."""
+    import pandas as pd
+    from IPython.display import display, Markdown, HTML, Latex
+    from ipywidgets import FloatSlider, VBox, HTML as WidgetHTML
+    display(Markdown("## Live output gallery\n**Graphimo keeps notebook outputs attached to their real block.**"))
+    display(HTML('<div style="padding:8px;border-left:3px solid #67d3b3">HTML MIME · local and sanitized by the renderer</div>'))
+    display(Latex(r"\mathcal{L}=\mathcal{L}_{task}+\lambda\mathcal{L}_{reconstruction}"))
+    display(pd.DataFrame([
+        {"architecture": "Multi-head MLP", "task": "digits + FGSM", "status": "trained"},
+        {"architecture": "Self-attention", "task": "masked reconstruction", "status": "trained"},
+        {"architecture": "Tiny Llama", "task": "next token", "status": "trained"},
+    ]))
+    try:
+        import plotly.graph_objects as go
+        fig = go.Figure(go.Scatter(x=[0, 1, 2, 3], y=[.84, .89, .93, .95], mode="lines+markers", name="validation"))
+        fig.update_layout(title="Interactive metric preview", template="plotly_dark", height=240, margin=dict(l=20, r=20, t=40, b=20))
+        display(fig)
+    except ImportError:
+        display({"plotly": "optional package unavailable; matplotlib outputs are present in the training groups"})
+    slider = FloatSlider(value=0.12, min=0, max=.5, step=.01, description="FGSM ε")
+    label = WidgetHTML(value="Change ε to explore the attack-strength control.")
+    slider.observe(lambda change: setattr(label, "value", f"Attack strength: <b>{change['new']:.2f}</b>"), names="value")
+    display(VBox([slider, label]))
+    display({"canvas_capabilities": ["rich MIME", "table", "interactive Plotly", "ipywidgets", "matplotlib", "scoped Groups", "nested Groups", "PyTorch MetaBlocks"]})
+    return {"gallery": "ready", "control": "ipywidgets FloatSlider", "plot": "Plotly interactive MIME"}
+
+
+def compare_labs(vision, mae, language, gallery):
+    """Compact root-level index; detailed reports and plots live in their Groups."""
+    import pandas as pd
+    return pd.DataFrame([
+        {"lab": vision["experiment"], "score": vision["accuracy"], "secondary": vision["fgsm_accuracy"], "unit": "accuracy / robust accuracy"},
+        {"lab": mae["experiment"], "score": mae["final_masked_mse"], "secondary": mae["examples"], "unit": "masked MSE / examples"},
+        {"lab": language["experiment"], "score": language["token_accuracy"], "secondary": language["perplexity"], "unit": "token accuracy / perplexity"},
+        {"lab": "Notebook outputs + live control", "score": 1.0, "secondary": 1.0, "unit": gallery["gallery"]},
+    ])
+
+'''
+
+
+def _blank_group(name: str, signature: str, imports: list[str]) -> str:
+    preamble = "".join(
+        f"# graphimo:node\nfrom capabilities_nodes import {item}\n" for item in imports
+    )
+    return (
+        preamble
+        + f"\n# graphimo:group\ndef {name}({signature}):\n"
+        + "    # graphimo:run\n    pass\n    # graphimo:end\n    return None\n"
+    )
+
+
+def _replace_group(
+    sm: ScopeManager, scope: str, name: str, signature: str, imports: list[str]
+) -> None:
+    sm.edit(scope, "source", {"source": _blank_group(name, signature, imports)})
+
+
+def _add(sm: ScopeManager, scope: str, function: str, x: int, y: int) -> str:
+    return sm.edit(scope, "add", {"function": function, "x": x, "y": y})["id"]
+
+
+def _connect(
+    sm: ScopeManager, scope: str, source: str, target: str, port: str, output: int = 0
+) -> None:
+    sm.edit(scope, "connect", {"source": source, "target": target, "input": port, "output": output})
+
+
+def _layout(
+    sm: ScopeManager, scope: str, view: dict, positions: dict[str, tuple[int, int]]
+) -> None:
+    known = {item["id"] for item in view["instances"]}
+    for ident, (x, y) in positions.items():
+        if ident in known:
+            sm.layout(scope, ident, x, y)
+
+
+def create(folder: str | Path) -> Path:
+    folder = Path(folder).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "capabilities_showcase.py"
+    if path.exists():
+        raise FileExistsError(f"Refusing to overwrite an existing project: {path}")
+    (folder / "capabilities_nodes.py").write_text(NODE_SOURCE, encoding="utf-8")
+    path.write_text(
+        '"""Graphimo capability showcase — ordinary Python + marked node calls."""\n\n'
+        "# graphimo:node\nfrom capabilities_nodes import compare_labs\n\n"
+        "if __name__ == '__main__':\n    # graphimo:run\n    pass\n    # graphimo:end\n",
+        encoding="utf-8",
+    )
+    p = Project(path)
+    sm = ScopeManager(p)
+    em = ExtensionManager(p)
+    try:
+        # Root scopes: three independent labs, then one real comparison node.
+        vision = sm.create("VisionResearch")
+        language = sm.create("LanguageResearch")
+        gallery = sm.create("NotebookGallery")
+        for result, name, imports, sig in [
+            (
+                vision,
+                "VisionResearch",
+                ["train_robust_multitask", "train_masked_autoencoder"],
+                "seed: int = 42",
+            ),
+            (language, "LanguageResearch", ["train_tiny_language_model"], "seed: int = 42"),
+            (gallery, "NotebookGallery", ["interactive_gallery"], "seed: int = 42"),
+        ]:
+            _replace_group(sm, result["scope"], name, sig, imports)
+
+        # A true nested data-preparation Group feeds multiple model branches.
+        data_group = sm.create("DigitPreparation", vision["scope"])
+        _replace_group(
+            sm, data_group["scope"], "DigitPreparation", "seed: int = 42", ["load_digits"]
+        )
+        raw = _add(sm, data_group["scope"], "load_digits", 80, 120)
+        _connect(sm, data_group["scope"], "group_inputs", raw, "seed", 0)
+        raw_view = sm.view(data_group["scope"])
+        raw_var = next(n["variable"] for n in raw_view["instances"] if n["id"] == raw)
+        sm.edit(
+            data_group["scope"],
+            "return",
+            {"expression": "(" + ", ".join(f"{raw_var}[{i}]" for i in range(6)) + ")"},
+        )
+        sm.layout(data_group["scope"], "group_inputs", -260, 120)
+        sm.layout(data_group["scope"], raw, 110, 125)
+        sm.layout(data_group["scope"], "group_outputs", 470, 120)
+
+        # PyTorch MLP MetaBlock with three genuine, editable output heads.
+        mlp = em.create(
+            "pytorch.model",
+            "DigitsMultiTaskMLP",
+            {
+                "template": "multihead_mlp",
+                "model_spec": {
+                    "input_size": 64,
+                    "hidden_size": 48,
+                    "head_sizes": {"logits": 10, "reconstruction": 64, "embedding": 16},
+                },
+            },
+            parent=vision["scope"],
+        )
+        # A real PyTorch self-attention MetaBlock used as the MAE encoder.
+        attention = em.create(
+            "pytorch.model",
+            "DigitPatchAttention",
+            {"template": "self_attention"},
+            parent=vision["scope"],
+        )
+        data_instance = data_group["instance"]
+        train_mlp = _add(sm, vision["scope"], "train_robust_multitask", 770, 110)
+        train_mae = _add(sm, vision["scope"], "train_masked_autoencoder", 770, 480)
+        _connect(sm, vision["scope"], "group_inputs", data_instance, "seed", 0)
+        _connect(sm, vision["scope"], mlp["instance"], train_mlp, "model")
+        _connect(sm, vision["scope"], attention["instance"], train_mae, "attention_model")
+        for idx, input_name in enumerate(["x_train", "x_test", "y_train", "y_test"]):
+            _connect(sm, vision["scope"], data_instance, train_mlp, input_name, idx)
+        _connect(sm, vision["scope"], data_instance, train_mae, "x_train", 0)
+        _connect(sm, vision["scope"], data_instance, train_mae, "sample_images", 4)
+        vview = sm.view(vision["scope"])
+        vvars = {n["id"]: n["variable"] for n in vview["instances"]}
+        sm.edit(
+            vision["scope"],
+            "return",
+            {
+                "expression": f"({vvars[train_mlp]}[0], {vvars[train_mlp]}[1], {vvars[train_mae]}[0], {vvars[train_mae]}[1])"
+            },
+        )
+        _layout(
+            sm,
+            vision["scope"],
+            sm.view(vision["scope"]),
+            {
+                "group_inputs": (-300, 255),
+                data_instance: (30, 250),
+                mlp["instance"]: (390, 40),
+                train_mlp: (760, 20),
+                attention["instance"]: (390, 480),
+                train_mae: (760, 460),
+                "group_outputs": (1130, 250),
+            },
+        )
+
+        # A real compact Llama causal LM and its autoregressive training run.
+        llama = em.create(
+            "pytorch.model",
+            "TinyLlamaResearch",
+            {"template": "llama_causal_lm_small"},
+            parent=language["scope"],
+        )
+        train_lm = _add(sm, language["scope"], "train_tiny_language_model", 500, 140)
+        _connect(sm, language["scope"], llama["instance"], train_lm, "model")
+        lvars = {n["id"]: n["variable"] for n in sm.view(language["scope"])["instances"]}
+        sm.edit(
+            language["scope"],
+            "return",
+            {"expression": f"({lvars[train_lm]}[0], {lvars[train_lm]}[1])"},
+        )
+        _layout(
+            sm,
+            language["scope"],
+            sm.view(language["scope"]),
+            {
+                "group_inputs": (-250, 150),
+                llama["instance"]: (70, 90),
+                train_lm: (550, 130),
+                "group_outputs": (940, 160),
+            },
+        )
+
+        gallery_node = _add(sm, gallery["scope"], "interactive_gallery", 90, 110)
+        gvar = next(
+            n["variable"] for n in sm.view(gallery["scope"])["instances"] if n["id"] == gallery_node
+        )
+        sm.edit(gallery["scope"], "return", {"expression": gvar})
+        _layout(
+            sm,
+            gallery["scope"],
+            sm.view(gallery["scope"]),
+            {
+                "group_inputs": (-250, 130),
+                gallery_node: (80, 100),
+                "group_outputs": (570, 130),
+            },
+        )
+
+        # Root comparison receives all group outputs through visible connections.
+        compare = p.edit("add", {"function": "compare_labs", "x": 720, "y": 580})["id"]
+        _connect_root = p.edit
+        for group_id, input_name, output in [
+            (vision["instance"], "vision", 0),
+            (vision["instance"], "mae", 2),
+            (language["instance"], "language", 0),
+            (gallery["instance"], "gallery", 0),
+        ]:
+            _connect_root(
+                "connect",
+                {"source": group_id, "target": compare, "input": input_name, "output": output},
+            )
+        for item, x, y, w, h in [
+            (vision["instance"], 70, 110, 430, 280),
+            (language["instance"], 70, 490, 430, 250),
+            (gallery["instance"], 70, 840, 430, 250),
+            (compare, 650, 505, 520, 300),
+        ]:
+            p.set_layout(item, x, y, width=w, height=h)
+    except Exception:
+        p.close()
+        raise
+    p.close()
+    return path
+
+
+if __name__ == "__main__":
+    print(create(sys.argv[1]))

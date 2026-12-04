@@ -1,0 +1,59 @@
+"""Structural regression checks for the real, user-facing ML showcase."""
+
+from graphimo_web.extensions import ExtensionManager
+from graphimo_web.project import Project
+from graphimo_web.scopes import ScopeManager
+from examples.capabilities_showcase import create
+
+
+def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path):
+    path = create(tmp_path / "showcase")
+    project = Project(path)
+    scopes = ScopeManager(project)
+    extensions = ExtensionManager(project)
+    try:
+        root = project.view()
+        groups = {
+            item["function"]: item
+            for item in root["instances"]
+            if item["definition"]["kind"] == "group"
+        }
+        assert set(groups) == {"VisionResearch", "LanguageResearch", "NotebookGallery"}
+        assert len(root["edges"]) == 4
+
+        vision = scopes.view(groups["VisionResearch"]["definition"]["scope"])
+        nested_groups = [
+            item for item in vision["instances"] if item["definition"]["kind"] == "group"
+        ]
+        metablocks = [item for item in vision["instances"] if item["definition"]["kind"] == "meta"]
+        assert len(nested_groups) == 1
+        assert nested_groups[0]["definition"]["name"] == "DigitPreparation"
+        vision_meta_ids = {item["definition"]["scope"] for item in metablocks}
+        assert {extensions.load(ident)["name"] for ident in vision_meta_ids} == {
+            "DigitsMultiTaskMLP",
+            "DigitPatchAttention",
+        }
+        assert len(vision["edges"]) >= 10
+
+        language = scopes.view(groups["LanguageResearch"]["definition"]["scope"])
+        llama = next(item for item in language["instances"] if item["definition"]["kind"] == "meta")
+        llama_record = extensions.load(llama["definition"]["scope"])
+        assert llama_record["name"] == "TinyLlamaResearch"
+
+        records = [extensions.load(path.stem) for path in extensions.dir.glob("*.json")]
+        assert {item["name"] for item in records} == {
+            "DigitsMultiTaskMLP",
+            "DigitPatchAttention",
+            "TinyLlamaResearch",
+        }
+        assert all(extensions.view(item["id"])["materialized"] for item in records)
+
+        comparison = next(item for item in root["instances"] if item["function"] == "compare_labs")
+        assert {item["name"] for item in comparison["definition"]["inputs"]} == {
+            "vision",
+            "mae",
+            "language",
+            "gallery",
+        }
+    finally:
+        project.close()
