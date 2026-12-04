@@ -1,0 +1,367 @@
+import { icon, iconButton, wireGeometry, edgePath } from './appearance.js';
+import { request } from './api.js';
+import { byId as $, element as el } from './dom.js';
+function button(text, fn, disabled = false) {
+    const b = el('button', '', text);
+    b.disabled = disabled;
+    b.onclick = fn;
+    return b;
+}
+let model = null, selected = null, pending = null, owner = null, positions = {}, gesture = null, onChange = () => {
+}, refreshRoot = () => {
+};
+function showMetaDrawer(name) {
+    for (const [id, button, kind] of [['meta-left', 'meta-library', 'library'], ['meta-right', 'meta-inspector', 'inspector']]) {
+        $(id).classList.toggle('hidden', name !== kind);
+        $(button).setAttribute('aria-expanded', String(name === kind));
+    }
+}
+function toggleMetaDrawer(name, id) {
+    showMetaDrawer($(id).classList.contains('hidden') ? name : null);
+}
+export async function openMeta(id, instance, notify, refresh) {
+    owner = instance;
+    onChange = notify;
+    refreshRoot = refresh;
+    selected = null;
+    pending = null;
+    model = await request('meta/view', { id });
+    $('meta-dialog').showModal();
+    showMetaDrawer(null);
+    render();
+    if (model.unavailable) showMetaDrawer('library');
+}
+async function edit(op, data = {}) {
+    try {
+        model = await request('meta/edit/' + op, { id: model.id, scope: model.scope, revision: model.revision, ...data });
+        if (op === 'materialize')
+            await refreshRoot();
+        render();
+    }
+    catch (e) {
+        $('meta-error').textContent = e.message;
+        onChange(e.message, true);
+    }
+}
+function intent(type, args = {}) {
+    return edit('apply', { intent: { type, scope: model.scope, ...args } });
+}
+async function openScope(scope) {
+    try {
+        model = await request('meta/view', { id: model.id, scope });
+        selected = null;
+        pending = null;
+        render();
+    }
+    catch (e) {
+        onChange(e.message, true);
+    }
+}
+function field(value, handler, kind = 'text', disabled = false) {
+    const i = el('input');
+    i.type = kind;
+    i.value = kind === 'checkbox' ? '' : typeof value === 'string' ? value : JSON.stringify(value);
+    if (kind === 'checkbox')
+        i.checked = !!value;
+    i.disabled = disabled;
+    i.onchange = () => {
+        try {
+            handler(kind === 'checkbox' ? i.checked : kind === 'number' ? Number(i.value) : JSON.parse(i.value));
+        }
+        catch (e) {
+            onChange('Invalid JSON parameter', true);
+        }
+    };
+    return i;
+}
+function parameter(parent, label, value, handler, disabled = false) {
+    const l = el('label', 'meta-small', label);
+    const type = typeof value === 'boolean' ? 'checkbox' : typeof value === 'number' ? 'number' : 'text';
+    const input = field(value, handler, type, disabled);
+    if (type === 'text')
+        input.value = JSON.stringify(value);
+    l.append(input);
+    parent.append(l);
+}
+function depthPositions() {
+    const elements = model.elements || [], edges = model.edges || [], depths = {};
+    for (const e of elements)
+        depths[e.id] = 0;
+    for (let i = 0; i < elements.length; i++) {
+        let updated = false;
+        for (const e of edges) {
+            const a = e.source.element_id, b = e.target.element_id;
+            if (a in depths && b in depths && depths[b] < depths[a] + 1 && depths[a] < elements.length - 1) {
+                depths[b] = depths[a] + 1;
+                updated = true;
+            }
+        }
+        if (!updated)
+            break;
+    }
+    const rows = {};
+    const key = model.id + ':' + model.scope;
+    positions[key] ??= {};
+    const pos = positions[key];
+    for (const e of elements) {
+        let d = depths[e.id], row = rows[d] || 0;
+        rows[d] = row + 1;
+        pos[e.id] ??= model.layout?.[e.id] || { x: 22 + d * 302, y: 25 + row * 175 };
+    }
+    return pos;
+}
+function portId(e, k, p) {
+    return `meta-${e}-${k}-${p}`;
+}
+function redrawEdges() {
+    const svg = $('meta-edges'), world = $('meta-world');
+    if (!svg || !model)
+        return;
+    svg.replaceChildren();
+    const wr = world.getBoundingClientRect();
+    for (const e of model.edges || []) {
+        const a = $(portId(e.source.element_id, 'out', e.source.port)), b = $(portId(e.target.element_id, 'in', e.target.port));
+        if (!a || !b)
+            continue;
+        const ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
+        const ax = ar.x + ar.width / 2 - wr.x, ay = ar.y + ar.height / 2 - wr.y, bx = br.x + br.width / 2 - wr.x, by = br.y + br.height / 2 - wr.y;
+        const {curve: d, arrow} = wireGeometry(ax, ay, bx, by);
+        edgePath(svg, d, 'edge-halo');
+        edgePath(svg, arrow);
+        for (const hit of [false, true]) {
+            const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            p.setAttribute('d', d);
+            if (hit) {
+                p.classList.add('edge-hit');
+                p.onclick = () => {
+                    if (confirm('Disconnect this edge?'))
+                        intent('disconnect', { edge_id: e.id });
+                };
+            }
+            svg.append(p);
+        }
+    }
+}
+function render() {
+    const left = $('meta-left'), right = $('meta-right'), world = $('meta-world'), nodes = $('meta-nodes');
+    left.replaceChildren();
+    right.replaceChildren();
+    nodes.replaceChildren();
+    $('meta-title').textContent = model.name + ' · ' + model.scope;
+    $('meta-error').textContent = '';
+    if (model.unavailable) {
+        left.append(el('p', '', 'Addon unavailable. State retained.'));
+        return;
+    }
+    $('meta-materialized').textContent = model.materialized ? 'Python synchronized' : 'Draft · materialize to update Python';
+    $('meta-materialized').className = model.materialized ? 'meta-ok' : 'notice';
+    $('meta-undo').disabled = !model.can_undo;
+    $('meta-redo').disabled = !model.can_redo;
+    $('meta-materialize').disabled = model.materialized || model.diagnostics?.some(d => d.severity === 'error');
+    const scope = el('select');
+    for (const m of model.method_tabs || []) {
+        const option = el('option', '', 'Method: ' + m.name);
+        option.value = 'method:' + m.name;
+        option.selected = model.scope === option.value || model.scope === m.name;
+        scope.append(option);
+    }
+    for (const g of model.groups || []) {
+        const option = el('option', '', 'Group: ' + g.name);
+        option.value = 'group:' + g.id;
+        option.selected = model.scope === option.value;
+        scope.append(option);
+    }
+    scope.onchange = () => openScope(scope.value);
+    left.append(el('h4', '', 'Scope'), scope, el('h4', '', 'Layer palette'));
+    const search = el('input');
+    search.placeholder = 'Filter layers';
+    left.append(search);
+    const palette = el('div');
+    function renderPalette() {
+        palette.replaceChildren();
+        for (const item of model.palette || []) {
+            if (!item.kind.toLowerCase().includes(search.value.toLowerCase()))
+                continue;
+            palette.append(button(item.kind, () => intent('add_element', { kind: item.kind })));
+        }
+        for (const g of model.group_templates || []) {
+            palette.append(button('Group · ' + g.name, () => intent('add_group_instance', { group_id: g.id })));
+        }
+    }
+    search.oninput = renderPalette;
+    renderPalette();
+    left.append(palette, el('h4', '', 'Model parameters'));
+    for (const p of model.external_parameters || [])
+        parameter(left, p.name, p.default, value => intent('set_model_parameter', { name: p.id, value }));
+    const pos = depthPositions();
+    let maxX = 500, maxY = 400;
+    for (const e of model.elements || []) {
+        const p = pos[e.id], card = el('article', 'meta-layer' + (selected === e.id ? ' active' : ''));
+        card.dataset.element = e.id;
+        card.style.left = p.x + 'px';
+        card.style.top = p.y + 'px';
+        maxX = Math.max(maxX, p.x + 290);
+        maxY = Math.max(maxY, p.y + 180);
+        const head = el('div', 'layer-head');
+        const mark = el('span', 'role-mark');
+        mark.append(icon('metablock'));
+        head.append(mark, el('span', '', e.name));
+        head.title = e.kind;
+        card.append(head);
+        head.onpointerdown = ev => {
+            if (ev.button !== 0)
+                return;
+            head.setPointerCapture(ev.pointerId);
+            gesture = { id: e.id, x: ev.clientX, y: ev.clientY, origin: { ...p }, card };
+        };
+        head.onpointermove = ev => {
+            if (gesture?.id !== e.id)
+                return;
+            const q = { x: Math.max(0, gesture.origin.x + ev.clientX - gesture.x), y: Math.max(0, gesture.origin.y + ev.clientY - gesture.y) };
+            pos[e.id] = q;
+            card.style.left = q.x + 'px';
+            card.style.top = q.y + 'px';
+            redrawEdges();
+        };
+        head.onpointerup = () => {
+            gesture = null;
+            request('meta/layout', { id: model.id, scope: model.scope, element: e.id, ...pos[e.id] }).catch(err => onChange(err.message, true));
+        };
+        card.onclick = () => {
+            selected = e.id;
+            for (const c of nodes.children)
+                c.classList.toggle('active', c.dataset.element === selected);
+            renderInspector(right);
+            showMetaDrawer('inspector');
+        };
+        for (let index = 0; index < Math.max(1, e.inputs.length, e.outputs.length); index++) {
+            const ports = el('div', 'port-row');
+            for (const k of ['in', 'out']) {
+                const port = (k === 'in' ? e.inputs : e.outputs)[index];
+                if (!port) { ports.append(el('div', 'port')); continue; }
+                const row = el('div', 'port ' + (k === 'in' ? 'input' : 'output')), h = el('button', 'handle ' + k + (pending?.id === e.id && pending?.port === port.name ? ' pending' : ''));
+                h.id = portId(e.id, k, port.name);
+                h.title = `${k} ${port.name}`;
+                h.setAttribute('aria-label', h.title);
+                if (k === 'in' && (model.edges || []).some(edge => edge.target.element_id === e.id && edge.target.port === port.name)) h.classList.add('bound');
+                h.onclick = ev => {
+                    ev.stopPropagation();
+                    if (k === 'out') {
+                        pending = { id: e.id, port: port.name };
+                        render();
+                    }
+                    else if (pending) {
+                        const a = pending;
+                        pending = null;
+                        intent('connect', { source: { element_id: a.id, port: a.port }, target: { element_id: e.id, port: port.name } });
+                    }
+                    else
+                        onChange('Select an output first');
+                };
+                row.append(el('span', 'port-name', port.name), h);
+                ports.append(row);
+            }
+            card.append(ports);
+        }
+        if (e.output_shape)
+            card.append(el('div', 'layer-shape', JSON.stringify(e.output_shape)));
+        if (e.group_id)
+            card.append(button('Open group ↗', ev => {
+                ev?.stopPropagation?.();
+                openScope('group:' + e.group_id);
+            }));
+        nodes.append(card);
+    }
+    world.style.width = maxX + 'px';
+    world.style.height = maxY + 'px';
+    $('meta-edges').setAttribute('width', maxX);
+    $('meta-edges').setAttribute('height', maxY);
+    requestAnimationFrame(redrawEdges);
+    renderInspector(right);
+}
+function renderInspector(right) {
+    right.replaceChildren();
+    const e = model.elements?.find(x => x.id === selected);
+    if (e) {
+        right.append(el('h4', '', 'Layer'), el('strong', '', e.name), el('p', 'meta-small', e.kind));
+        for (const p of e.parameters || []) {
+            parameter(right, p.name + (p.binding ? ' → ' + p.binding : ''), p.value, value => e.group_id ? intent('set_group_repeat', { instance_id: e.id, repeat: value }) : intent('set_element_parameter', { element_id: e.id, parameter: p.name, value }), !!p.binding);
+        }
+        if (e.output_shape)
+            right.append(el('h4', '', 'Inferred shape'), el('pre', '', JSON.stringify(e.output_shape, null, 2)));
+        if (!e.group_id) {
+            right.append(button('Rename', () => {
+                const name = prompt('Layer name', e.name);
+                if (name)
+                    intent('rename_element', { element_id: e.id, name });
+            }));
+        }
+        right.append(button('Delete layer', () => {
+            if (confirm('Delete selected layer?')) {
+                selected = null;
+                intent(e.group_id ? 'delete_group_instance' : 'delete_element', e.group_id ? { instance_id: e.id } : { element_id: e.id });
+            }
+        }));
+        if (!model.scope.startsWith('group:') && e.outputs?.length) {
+            right.append(button('Use as model output', () => {
+                const name = prompt('Output name', 'output');
+                if (name)
+                    intent('set_output', { name, element_id: e.id, port: e.outputs[0].name });
+            }));
+        }
+    }
+    else
+        right.append(el('p', 'meta-small', 'Select a layer to edit its parameters. Connect output ports to input ports; click an edge to disconnect.'));
+    right.append(el('h4', '', 'Model outputs'));
+    for (const o of model.outer?.outputs || [])
+        right.append(el('p', 'meta-small', `${o.name} ← ${o.endpoint?.element_id}.${o.endpoint?.port}`));
+    right.append(el('h4', '', 'Validation'));
+    if (!model.diagnostics?.length)
+        right.append(el('p', 'meta-ok', 'Graph is valid.'));
+    for (const d of model.diagnostics || [])
+        right.append(el('div', 'meta-diagnostic', d.message));
+    if (model.generated_source) {
+        const b = button('View generated Python', () => {
+            $('meta-code').textContent = model.generated_source;
+            $('meta-code-dialog').showModal();
+        });
+        right.append(b);
+    }
+    if (owner) {
+        right.append(el('h4', '', 'Runtime'), button('Run outer model block', async () => {
+            try {
+                await request('run', { id: owner, force: true });
+                $('meta-dialog').close();
+                await refreshRoot();
+            }
+            catch (e) {
+                onChange(e.message, true);
+            }
+        }), button('Inspect live model', async () => {
+            const shape = prompt('Input shape (JSON array)', '[2,4]');
+            if (!shape)
+                return;
+            const dtype = prompt('Input dtype', 'float32');
+            if (!dtype)
+                return;
+            try {
+                const result = await request('meta/inspect', { id: model.id, instance: owner, options: { shape: JSON.parse(shape), dtype, torchlens: confirm('Also attempt TorchLens tracing (optional package)?') } });
+                $('meta-code').textContent = JSON.stringify(result, null, 2);
+                $('meta-code-dialog').showModal();
+            }
+            catch (e) {
+                onChange(e.message, true);
+            }
+        }));
+    }
+}
+$('meta-close').onclick = () => $('meta-dialog').close();
+$('meta-undo').onclick = () => edit('undo');
+$('meta-redo').onclick = () => edit('redo');
+$('meta-materialize').onclick = () => edit('materialize');
+$('meta-code-close').onclick = () => $('meta-code-dialog').close();
+
+$('meta-library').onclick = () => toggleMetaDrawer('library', 'meta-left');
+$('meta-inspector').onclick = () => toggleMetaDrawer('inspector', 'meta-right');
+iconButton($('meta-library'), 'panel', 'Layer library');
+iconButton($('meta-inspector'), 'settings', 'Layer inspector');

@@ -1,0 +1,353 @@
+"""Offline visual smoke test: intercepted HTTP, real Chromium, no kernel calls.
+
+The real backend-to-browser workflow remains in test_browser.py.
+"""
+import json
+import mimetypes
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
+from graphimo_web.project import Project
+from graphimo_web.extensions import ExtensionManager
+
+ROOT = Path(__file__).parents[1]
+WEB = ROOT / 'graphimo_web' / 'web'
+
+
+def test_visual_browser(tmp_path):
+    file = tmp_path / 'demo.py'
+    shutil.copy(ROOT / 'examples' / 'demo.py', file)
+    project = Project(file)
+    try:
+        extension = ExtensionManager(project)
+        created = extension.create('pytorch.model', 'Demo', {})
+        model = extension.view(created['id'])
+        state = project.view()
+    finally:
+        project.close()
+    # Deterministic UI-only fixtures. This does not claim successful kernel execution.
+    source = next(n for n in state['instances'] if n['function'] == 'generate')
+    source['runtime'] = {'status': 'valid', 'ports': [{'type': 'list', 'text': 'builtins.list'}], 'outputs': [{'application/json': [1, 2, 3]}]}
+    source['history'] = [{'id': 'snapshot-12345678', 'at': 1796000000, 'seconds': 1.25, 'restorable': True, 'ports': source['runtime']['ports']}]
+    target = next(n for n in state['instances'] if n['function'] == 'normalize')
+    target['runtime'] = {'status': 'idle', 'ports': [{'type': 'list', 'text': 'builtins.list'}], 'outputs': []}
+    error_node = next(n for n in state['instances'] if n['function'] == 'summarize')
+    error_node['runtime'] = {'status': 'error', 'ports': [], 'outputs': []}
+    stale_node = next(n for n in state['instances'] if n['function'] == 'plot')
+    stale_node['runtime'] = {'status': 'stale', 'ports': [], 'outputs': []}
+                # Put the code-open target near the right drawer so drawer fit is exercised.
+    target['position'] = {'x': 800, 'y': 0}
+    state['logs'] = [
+        {'node': 'system', 'text': 'Run started · generate', 'run_id': 'run-1234', 'kind': 'run_start', 'at': 1796000000},
+        {'node': source['id'], 'text': 'Started', 'run_id': 'run-1234', 'kind': 'node_start', 'at': 1796000001},
+        {'node': source['id'], 'text': 'Verbose stream output', 'run_id': 'run-1234', 'kind': 'stdout', 'at': 1796000002},
+        {'node': source['id'], 'text': 'Completed in 1.25s', 'run_id': 'run-1234', 'kind': 'node_end', 'at': 1796000003},
+        {'node': 'system', 'text': 'Run completed', 'run_id': 'run-1234', 'kind': 'run_end', 'at': 1796000004},
+    ]
+    edit_actions = []
+    layout_actions = []
+
+    def route_request(route):
+        path = route.request.url.split('graphimo.invalid', 1)[-1].split('?', 1)[0]
+        if path == '/api/snapshot':
+            route.fulfill(json={'id': 'snapshot-1', 'at': 1796000000, 'seconds': 1.25, 'restorable': True, 'ports': source['runtime']['ports'], 'outputs': [{'application/json': {'snapshot': True}}]})
+        elif path in ('/api/edit/source', '/api/edit/add'):
+            edit_actions.append((path, json.loads(route.request.post_data)))
+            route.fulfill(json={'id': 'placed-control'} if path.endswith('/add') else {'ok': True})
+        elif path == '/api/layout':
+            payload = json.loads(route.request.post_data)
+            layout_actions.append(payload)
+            node = next(n for n in state['instances'] if n['id'] == payload['id'])
+            node['position'] = {k: payload[k] for k in ('x', 'y', 'width', 'height') if k in payload}
+            route.fulfill(json={'ok': True})
+        elif path == '/api/addons':
+            route.fulfill(json=[{'id': 'pytorch.model', 'title': 'PyTorch model', 'templates': ['multihead_mlp', 'self_attention']}])
+        elif path == '/api/presets':
+            route.fulfill(json=[
+                {'id': 'lfw_classifier', 'name': 'LFW face recognition · sklearn', 'description': 'PCA + logistic regression', 'requirements': 'scikit-learn · downloads LFW'},
+                {'id': 'digits_mlp', 'name': 'Digits MLP · PyTorch', 'description': 'Offline digit classifier', 'requirements': 'scikit-learn · PyTorch'},
+                {'id': 'text_stats', 'name': 'Text stats · Python', 'description': 'Tokenize and count text', 'requirements': 'Python standard library'},
+            ])
+        elif path == '/api/presets/install':
+            route.fulfill(json={'preset': 'digits_mlp', 'ids': ['preset000'], 'functions': ['load_digits']})
+        elif path == '/api/artifacts':
+            route.fulfill(json={'items': [{'artifact_id': 'a' * 64, 'kind': 'dataset', 'size_bytes': 1536, 'created_unix': 1796000000, 'pins': ['demo']}], 'next_cursor': None})
+        elif path in ('/api/bootstrap', '/api/state', '/api/meta/view'):
+            data = {'/api/bootstrap': {'token': 'fixture'}, '/api/state': state, '/api/meta/view': model}[path]
+            route.fulfill(json=data)
+        elif path == '/' or path.startswith('/assets/'):
+            asset = WEB / ('index.html' if path == '/' else path.removeprefix('/assets/'))
+            if asset.is_file():
+                route.fulfill(body=asset.read_bytes(), content_type=mimetypes.guess_type(str(asset))[0] or 'application/octet-stream')
+            else:
+                route.fulfill(status=404, body='Not found')
+        else:
+            route.abort()
+
+    with sync_playwright() as pw:
+        binary = os.environ.get('CHROMIUM_PATH') or shutil.which('chromium')
+        browser = pw.chromium.launch(executable_path=binary, headless=True, args=['--no-sandbox'] if binary else [])
+        try:
+            page = browser.new_page(viewport={'width': 1440, 'height': 900}, color_scheme='light')
+            errors = []
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            page.route('**/*', route_request)
+            try:
+                page.goto('https://graphimo.invalid/')
+            except PlaywrightError as exc:
+                if 'ERR_BLOCKED_BY_ADMINISTRATOR' in str(exc):
+                    pytest.skip('Browser environment policy blocks offline navigation too.')
+                raise
+            expect(page.locator('.node')).to_have_count(len(state['instances']))
+            node = page.locator('#node-' + target['id'])
+            expect(node.locator('.node-heading small')).to_have_count(0)
+            expect(node.locator('.node-status')).to_have_count(0)
+            expect(page.locator('#node-' + source['id'] + ' .node-status')).to_have_count(0)
+            error_card = page.locator('#node-' + error_node['id'])
+            expect(error_card.locator('.node-status')).to_have_text('error')
+            error_card.hover()
+            expect(error_card.locator('.node-status')).to_be_visible()
+            expect(error_card.locator('.node-status')).to_have_text('error')
+            stale_card = page.locator('#node-' + stale_node['id'])
+            stale_card.hover()
+            expect(stale_card.locator('.node-status')).to_be_visible()
+            expect(stale_card.locator('.node-status')).to_have_text('stale')
+            expect(node.locator('.port.input .port-value')).to_have_text('(list)')
+            expect(node.locator('.port.input .port-name').first).to_have_text('data')
+            assert node.locator('.port.input .port-name').first.evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
+            expect(page.locator('#node-' + source['id'] + ' .port.output .port-value')).to_have_text('list')
+            result_preview = page.locator('#node-' + source['id'] + ' .node-result')
+            expect(result_preview).to_be_visible()
+            assert result_preview.evaluate("el => getComputedStyle(el).maxHeight") == '200px'
+            expect(result_preview.locator('.node-output-tools')).to_have_count(0)
+            expect(result_preview.get_by_text('Output', exact=True)).to_have_count(0)
+            expect(node.locator('.node-resize')).to_have_count(1)
+            port_columns = page.locator('.node').first.locator('.port-row').first.evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').map(parseFloat)")
+            assert len(port_columns) == 2 and abs(port_columns[1] - port_columns[0]) <= 1, port_columns
+            expect(page.locator('#edges .edge-halo')).to_have_count(len(state['edges']))
+            page.keyboard.press('a')
+            expect(page.locator('#library')).to_be_visible()
+            expect(page.locator('#search')).to_have_value('')
+            page.locator('#collapse-library').click()
+            canvas_box = page.locator('#canvas').bounding_box()
+            page.mouse.move(canvas_box['x'] + 24, canvas_box['y'] + 24)
+            zoom_before_wheel = float(page.locator('#zoom-label').inner_text().removesuffix('%'))
+            page.mouse.wheel(0, 1200)
+            zoom_after_wheel = float(page.locator('#zoom-label').inner_text().removesuffix('%'))
+            assert .8 <= zoom_after_wheel / zoom_before_wheel <= 1.2, (zoom_before_wheel, zoom_after_wheel)
+            page.locator('#zoom-reset').evaluate('(el) => el.click()')
+            zoom_before_drawer = page.locator('#zoom-label').inner_text()
+            viewport_before_drawer = page.evaluate("Object.entries(localStorage).filter(([key]) => key.startsWith('graphimo-viewport:')).sort()")
+            assert page.locator('.history-pill').is_visible()
+            assert page.locator('.view-pill').count() == 0
+            page.locator('#library-btn').click()
+            expect(page.locator('#library')).to_be_visible()
+            box = page.locator('#library').bounding_box()
+            assert box['width'] == 340
+            assert box['y'] == 8 and box['height'] == 884
+            assert box['x'] + box['width'] == 1432
+            page.wait_for_function("value => document.querySelector('#zoom-label').textContent !== value", arg=zoom_before_drawer)
+            assert int(page.locator('#zoom-label').inner_text().removesuffix('%')) < int(zoom_before_drawer.removesuffix('%'))
+            library_bounds = page.locator('.node').evaluate_all("nodes => nodes.map(n => { const r=n.getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}; })")
+            assert all(b['left'] >= 0 and b['right'] <= box['x'] - 8 and b['top'] >= 0 and b['bottom'] <= 900 for b in library_bounds), library_bounds
+            assert page.evaluate("Object.entries(localStorage).filter(([key]) => key.startsWith('graphimo-viewport:')).sort()") == viewport_before_drawer
+            page.locator('#collapse-library').click()
+            assert page.locator('#zoom-label').inner_text() == zoom_before_drawer
+            assert page.evaluate("Object.entries(localStorage).filter(([key]) => key.startsWith('graphimo-viewport:')).sort()") == viewport_before_drawer
+            page.locator('#library-btn').click()
+            page.locator('[data-category="artifacts"]').click()
+            expect(page.locator('.artifact-record')).to_contain_text('dataset')
+            expect(page.locator('.artifact-record')).to_contain_text('1.5 KiB')
+            expect(page.locator('.artifact-record .artifact-id')).to_have_text('a' * 12 + '…' + 'a' * 8)
+            expect(page.locator('.artifact-record .artifact-id')).to_have_attribute('aria-label', 'Artifact ID ' + 'a' * 64)
+            page.get_by_role('button', name='generate · 1 snapshots').click()
+            page.get_by_role('button', name='Open snapshot generate').click()
+            expect(page.locator('#result-dialog')).to_be_visible()
+            expect(page.locator('#result-title')).to_contain_text('Snapshot')
+            expect(page.locator('#result-title')).to_contain_text('1 output')
+            expect(page.locator('#result-body')).to_contain_text('snapshot')
+            expect(page.locator('.artifact-snapshot')).to_contain_text('Run snapshot')
+            page.locator('#result-close').click()
+            page.locator('#collapse-library').click()
+            assert page.locator('#zoom-label').inner_text() == zoom_before_drawer
+            page.locator('#logs-btn').click()
+            expect(page.locator('#logs')).to_be_visible()
+            page.wait_for_function("value => document.querySelector('#zoom-label').textContent !== value", arg=zoom_before_drawer)
+            assert int(page.locator('#zoom-label').inner_text().removesuffix('%')) < int(zoom_before_drawer.removesuffix('%'))
+            logs_box = page.locator('#logs').bounding_box()
+            assert logs_box['width'] == 340
+            expect(page.locator('#log-text')).to_contain_text('Run started')
+            expect(page.locator('#log-text')).not_to_contain_text('Verbose stream output')
+            page.locator('#logs-filter-all').click()
+            expect(page.locator('#log-text')).to_contain_text('Verbose stream output')
+            page.locator('#logs-filter-events').click()
+            expect(page.locator('#log-text')).to_contain_text('stdout')
+            expect(page.locator('#log-text')).not_to_contain_text('"kind"')
+            expect(page.locator('#log-text')).to_contain_text('[generate] Block started')
+            expect(page.locator('#log-text')).not_to_contain_text('Block started · Started')
+            with page.expect_download() as download:
+                page.locator('#logs-export').click()
+            assert download.value.suggested_filename == 'graphimo-logs.json'
+            page.locator('#close-logs').click()
+            assert page.locator('#zoom-label').inner_text() == zoom_before_drawer
+            node.hover()
+            zoom_before_code = page.locator('#zoom-label').inner_text()
+            viewport_before_code = page.evaluate("Object.entries(localStorage).filter(([key]) => key.startsWith('graphimo-viewport:')).sort()")
+            page.get_by_role('button', name='Open code for normalize').click()
+            expect(page.locator('#inspector')).to_be_visible()
+            page.wait_for_function("value => document.querySelector('#zoom-label').textContent !== value", arg=zoom_before_code)
+            assert page.locator('.code-editor-shell.wrapped').count() == 1
+            expect(page.locator('.code-wrap-toggle')).to_have_attribute('aria-pressed', 'true')
+            page.locator('.code-wrap-toggle').click()
+            expect(page.locator('.code-editor-shell.wrapped')).to_have_count(0)
+            page.locator('.code-wrap-toggle').click()
+            assert page.locator('.code-editor-shell.wrapped').count() == 1
+            drawer_box = page.locator('#inspector').bounding_box()
+            assert drawer_box['width'] == 340
+            assert int(page.locator('#zoom-label').inner_text().removesuffix('%')) < int(zoom_before_code.removesuffix('%'))
+            assert page.evaluate("Object.entries(localStorage).filter(([key]) => key.startsWith('graphimo-viewport:')).sort()") == viewport_before_code
+            page.locator('#close-inspector').click()
+            assert page.locator('#zoom-label').inner_text() == zoom_before_code
+            assert page.evaluate("Object.entries(localStorage).filter(([key]) => key.startsWith('graphimo-viewport:')).sort()") == viewport_before_code
+            page.locator('#library-btn').click()
+            page.locator('[data-category="controls"]').click()
+            controls_buttons = page.locator('#components .component')
+            assert controls_buttons.count() >= 1
+            assert controls_buttons.evaluate_all("items => items.every(item => item.scrollWidth <= item.clientWidth + 1)")
+            slider = page.get_by_role('button', name='Place control · Slider')
+            expect(slider).to_have_text('Slider')
+            slider.click()
+            expect(page.locator('#source-dialog')).not_to_be_visible()
+            page.wait_for_timeout(250)
+            assert [path for path, _ in edit_actions] == ['/api/edit/source', '/api/edit/add'], f'actions={edit_actions!r}, notice={page.locator("#notice").inner_text()!r}'
+            assert 'def slider_' in edit_actions[0][1]['source']
+            assert edit_actions[1][1]['function'].startswith('slider_')
+            page.locator('#library-btn').click()
+            page.locator('[data-category="meta"]').click()
+            expect(page.get_by_role('button', name='Create PyTorch model')).to_be_visible()
+            expect(page.get_by_role('button', name='Import MetaBlock state')).to_be_visible()
+            page.locator('[data-category="presets"]').click()
+            expect(page.locator('#components')).to_have_js_property('scrollTop', 0)
+            expect(page.locator('.preset-card')).to_have_count(3)
+            expect(page.locator('.preset-card').first).to_contain_text('LFW face recognition')
+            expect(page.locator('.preset-card').first).to_contain_text('downloads LFW')
+            expect(page.locator('.preset-card').nth(2)).to_contain_text('Text stats')
+            drawer_zoom = page.locator('#zoom-label').inner_text()
+            component_list = page.locator('#components')
+            component_list.evaluate("el => { el.style.height = '100px'; el.style.flex = 'none'; }")
+            assert component_list.evaluate('el => el.scrollHeight > el.clientHeight')
+            bounds = component_list.bounding_box()
+            page.mouse.move(bounds['x'] + bounds['width'] / 2, bounds['y'] + bounds['height'] / 2)
+            page.mouse.wheel(0, 120)
+            page.wait_for_timeout(80)
+            assert component_list.evaluate('(el) => el.scrollTop') > 0, 'Library wheel should scroll its list'
+            assert page.locator('#zoom-label').inner_text() == drawer_zoom, 'Library scrolling must not zoom the canvas'
+            page.locator('#components').evaluate("el => { el.style.height = '60px'; el.style.flex = 'none'; el.scrollTop = 45; }")
+            assert page.locator('#components').evaluate('(el) => el.scrollTop') > 0
+            page.locator('[data-category="meta"]').click()
+            expect(page.locator('#components')).to_have_js_property('scrollTop', 0)
+            page.locator('[data-category="presets"]').click()
+            expect(page.locator('#components')).to_have_js_property('scrollTop', 0)
+            expect(page.locator('#components')).to_contain_text('Reusable groups and ready-to-run example pipelines.')
+            preset_bounds = page.locator('#components').evaluate("""el => {
+                el.scrollTop = el.scrollHeight;
+                const last = el.lastElementChild.getBoundingClientRect();
+                const footer = document.querySelector('#new-meta').getBoundingClientRect();
+                return {lastBottom: last.bottom, footerTop: footer.top};
+            }""")
+            assert preset_bounds['lastBottom'] <= preset_bounds['footerTop'] + 1, preset_bounds
+            screenshot_dir = os.environ.get('GRAPHIMO_VISUAL_SCREENSHOTS')
+            if screenshot_dir:
+                page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-light.png'))
+            page.locator('#more-btn').click()
+            page.locator('#theme-toggle').click()  # system -> light
+            page.locator('#more-btn').click()
+            page.locator('#theme-toggle').click()  # light -> dark
+            expect(page.locator('html')).to_have_attribute('data-theme', 'dark')
+            if screenshot_dir:
+                page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-dark.png'))
+            meta = page.locator('.node[data-kind="meta"]')
+            meta.locator('.node-header strong').dblclick()
+            expect(page.locator('#meta-dialog')).to_be_visible()
+            expect(page.locator('.meta-layer')).to_have_count(len(model['elements']))
+            glyph = page.locator('.meta-layer .role-mark .icon').first
+            assert glyph.evaluate('(el) => getComputedStyle(el).position') != 'absolute'
+            assert glyph.bounding_box()['width'] == 16
+            page.locator('#meta-library').click()
+            expect(page.locator('#meta-left')).to_be_visible()
+            page.locator('#meta-library').click()
+            if screenshot_dir:
+                page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-metablock.png'))
+            page.locator('#meta-close').click()
+            size_before = node.bounding_box()
+            handle = node.locator('.node-resize')
+            handle_box = handle.bounding_box()
+            page.mouse.move(handle_box['x'] + handle_box['width']/2, handle_box['y'] + handle_box['height']/2)
+            page.mouse.down()
+            page.mouse.move(handle_box['x'] + handle_box['width']/2 + 24, handle_box['y'] + handle_box['height']/2 + 18, steps=2)
+            live_size = node.evaluate("el => ({width: parseFloat(el.style.width), height: parseFloat(el.style.height)})")
+            # Simulate the 650 ms state poll returning a changed server snapshot
+            # while the pointer is still held. The active resize must retain its
+            # local dimensions and pointer ownership until release.
+            target['position']['width'] = size_before['width'] + 8
+            target['position']['height'] = size_before['height'] + 8
+            state['revision'] = state.get('revision', 0) + 1
+            page.wait_for_timeout(800)
+            after_poll = node.evaluate("el => ({width: parseFloat(el.style.width), height: parseFloat(el.style.height)})")
+            assert abs(after_poll['width'] - live_size['width']) < 0.1, (live_size, after_poll)
+            assert abs(after_poll['height'] - live_size['height']) < 0.1, (live_size, after_poll)
+            page.mouse.move(handle_box['x'] + handle_box['width']/2 + 90, handle_box['y'] + handle_box['height']/2 + 65, steps=4)
+            page.mouse.up()
+            page.wait_for_timeout(150)
+            assert len(layout_actions) == 1, layout_actions
+            assert layout_actions[0]['width'] > size_before['width'] + 8
+            assert layout_actions[0]['height'] > size_before['height'] + 8
+            assert 'source' not in layout_actions[0]
+            assert not errors, errors
+        finally:
+            browser.close()
+
+
+def test_logs_show_helpful_empty_state(tmp_path):
+    file = tmp_path / 'demo.py'
+    shutil.copy(ROOT / 'examples' / 'demo.py', file)
+    project = Project(file)
+    try:
+        state = project.view()
+    finally:
+        project.close()
+    state['logs'] = []
+
+    def route_request(route):
+        path = route.request.url.split('graphimo.invalid', 1)[-1].split('?', 1)[0]
+        if path in ('/api/bootstrap', '/api/state'):
+            data = {'/api/bootstrap': {'token': 'fixture'}, '/api/state': state}[path]
+            route.fulfill(json=data)
+        elif path == '/' or path.startswith('/assets/'):
+            asset = WEB / ('index.html' if path == '/' else path.removeprefix('/assets/'))
+            if asset.is_file():
+                route.fulfill(body=asset.read_bytes(), content_type=mimetypes.guess_type(str(asset))[0] or 'application/octet-stream')
+            else:
+                route.fulfill(status=404, body='Not found')
+        else:
+            route.abort()
+
+    with sync_playwright() as pw:
+        binary = os.environ.get('CHROMIUM_PATH') or shutil.which('chromium')
+        browser = pw.chromium.launch(executable_path=binary, headless=True, args=['--no-sandbox'] if binary else [])
+        try:
+            page = browser.new_page(viewport={'width': 1440, 'height': 900})
+            page.route('**/*', route_request)
+            try:
+                page.goto('https://graphimo.invalid/')
+            except PlaywrightError as exc:
+                if 'ERR_BLOCKED_BY_ADMINISTRATOR' in str(exc):
+                    pytest.skip('Browser environment policy blocks offline navigation too.')
+                raise
+            page.locator('#logs-btn').click()
+            expect(page.locator('#log-text')).to_have_text('No runs yet. Run a block or the graph to see execution logs here.')
+        finally:
+            browser.close()

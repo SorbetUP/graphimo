@@ -1,0 +1,69 @@
+"""The code panel should expose the Python source behind imported groups."""
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+from graphimo_web.groups import new_group_source
+
+
+ROOT = Path(__file__).parents[1]
+
+
+def test_imported_group_open_code_displays_source(tmp_path):
+    (tmp_path / 'blocks.py').write_text(new_group_source('preprocessing'))
+    project = tmp_path / 'demo.py'
+    project.write_text('''# graphimo:node
+from blocks import preprocessing
+
+if __name__ == '__main__':
+    # graphimo:run
+    # graphimo:instance 1a2b3c4d
+    g_preprocessing_1a2b3c4d = preprocessing(value=42)
+    pass
+    # graphimo:end
+''')
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    proc = subprocess.Popen(
+        [sys.executable, '-m', 'graphimo_web', str(project), '--port', str(port), '--no-browser'],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    url = f'http://127.0.0.1:{port}'
+    try:
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(url, timeout=.5).close()
+                break
+            except OSError:
+                time.sleep(.1)
+        else:
+            raise AssertionError('Graphimo Web server did not start')
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, args=['--no-sandbox'])
+            page = browser.new_page(viewport={'width': 1280, 'height': 800})
+            page.goto(url)
+            node = page.locator('#node-1a2b3c4d')
+            expect(node).to_have_count(1)
+            node.hover()
+            page.get_by_role('button', name='Open code for preprocessing', exact=True).click()
+            source = page.locator('.imported-code-source')
+            expect(source).to_be_visible()
+            expect(source).to_contain_text('def preprocessing(value):')
+            expect(source).to_contain_text('# graphimo:run')
+            page.locator('#inspector-content button.primary').click()
+            expect(page.locator('#scope-back')).to_be_visible()
+            expect(page.locator('#nodes')).to_contain_text('identity')
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()

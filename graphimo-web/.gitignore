@@ -1,0 +1,9 @@
+.venv/
+.graphimo/
+workspace/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.egg-info/
+build/
+dist/

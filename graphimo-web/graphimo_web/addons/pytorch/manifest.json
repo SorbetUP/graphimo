@@ -1,0 +1,1 @@
+{"id":"pytorch.model","api_version":1,"entrypoint":"graphimo_web.addons.pytorch.dialect:registration"}

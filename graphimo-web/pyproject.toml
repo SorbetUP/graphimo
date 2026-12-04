@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "graphimo-web"
+version = "1.0.0rc5"
+requires-python = ">=3.10"
+dependencies = ["ipykernel>=7,<8", "jupyter-client>=8.6,<9", "cloudpickle>=3,<4", "fastapi>=0.110,<1", "uvicorn>=0.27,<1"]
+[project.optional-dependencies]
+science = ["numpy", "pandas", "matplotlib", "pillow", "plotly", "ipywidgets>=8,<9", "anywidget>=0.9,<1", "markdown-it-py", "vl-convert-python"]
+full = ["numpy", "pandas", "matplotlib", "pillow", "plotly", "ipywidgets>=8,<9", "anywidget>=0.9,<1", "markdown-it-py", "vl-convert-python", "torch>=2.4"]
+torchlens = ["torchlens"]
+test = ["pytest", "httpx", "playwright"]
+[project.scripts]
+graphimo-web = "graphimo_web.server:main"
+[project.entry-points."graphimo_web.metablocks"]
+"pytorch.model" = "graphimo_web.addons.pytorch.dialect:registration"
+[tool.setuptools.package-data]
+graphimo_web = ["web/*", "addons/*/manifest.json"]
+[tool.setuptools.packages.find]
+include = ["graphimo_web*"]

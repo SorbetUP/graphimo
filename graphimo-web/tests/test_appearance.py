@@ -1,0 +1,84 @@
+"""Static frontend contract; visual and interaction checks live in test_browser.py."""
+from collections import Counter
+from html.parser import HTMLParser
+from pathlib import Path
+import re
+import xml.etree.ElementTree as ET
+
+WEB = Path(__file__).parents[1] / 'graphimo_web' / 'web'
+
+
+class Elements(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids = Counter()
+        self.assets = []
+        self.attrs = {}
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if 'id' in attrs:
+            self.ids[attrs['id']] += 1
+            self.attrs[attrs['id']] = attrs
+        for key in ('href', 'src'):
+            if attrs.get(key, '').startswith('/assets/'):
+                self.assets.append(attrs[key].split('#')[0].removeprefix('/assets/'))
+
+
+def test_ui_ids_and_assets():
+    document = Elements()
+    document.feed((WEB / 'index.html').read_text())
+    assert all(count == 1 for count in document.ids.values())
+    for module in ('app.js', 'meta.js'):
+        code = (WEB / module).read_text()
+        for id_ in re.findall(r"\$\('([\w-]+)'\)", code):
+            assert id_ in document.ids, (module, id_)
+    assert all((WEB / name).is_file() for name in document.assets)
+    for id_ in ('library', 'inspector', 'logs', 'more-menu'):
+        assert 'hidden' in document.attrs[id_]['class'].split()
+
+
+def test_role_icons_and_card_dimensions():
+    sprite = ET.parse(WEB / 'icons.svg').getroot()
+    ids = {symbol.attrib['id'] for symbol in sprite}
+    assert {'graphimo', 'node_instance', 'group', 'control', 'metablock', 'ordinary_python'} <= ids
+    css = (WEB / 'style.css').read_text()
+    for token in ('--card-width: 260px', '--header-height: 64px', '--port-row: 22px'):
+        assert token in css
+    assert '@import url(\'./outputs.css\')' in css
+
+
+def test_no_global_svg_rule_in_metablock():
+    css = (WEB / 'outputs.css').read_text()
+    assert '.meta-world svg' not in css
+    assert '#meta-edges {' in css
+
+
+def test_upstream_preview_and_edge_geometry():
+    """Execute presentation helpers in Node, without a DOM or a running kernel."""
+    import shutil
+    import subprocess
+    import pytest
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js unavailable')
+    script = (WEB / 'appearance.js').read_text() + '''
+import assert from 'node:assert/strict';
+const edge = {source: 'a', target: 'b', output: 1};
+const instances = [{id: 'a', runtime: {status: 'valid', ports: [{text: 'first'}, {text: '0'}]}}];
+assert.equal(upstreamPreview(instances, edge), '0');
+instances[0].runtime.status = 'stale';
+assert.equal(upstreamPreview(instances, edge), '');
+instances[0].runtime.status = 'valid';
+assert.equal(upstreamPreview(instances, {...edge, output: 2}), '');
+assert.equal(upstreamPreview(instances, {...edge, source: 'missing'}), '');
+instances[0].runtime.ports = [{type: 'list', text: 'builtins.list'}];
+instances[0].runtime.outputs = [{'application/json': [1, 2, 3]}];
+assert.equal(upstreamPreview(instances, {...edge, output: 0}), 'list');
+instances[0].runtime.ports[0] = {type: 'Tensor', text: 'torch.Tensor', shape: [2, 4]};
+assert.equal(upstreamPreview(instances, {...edge, output: 0}), 'Tensor·2×4');
+assert.equal(displayFunctionName('build_DemoMLP_db35f5'), 'build_DemoMLP');
+assert.equal(displayFunctionName('model_prediction'), 'model_prediction');
+assert.equal(wireGeometry(0, 0, 100, 30).curve, 'M 0 0 C 52 0, 48 30, 100 30');
+'''
+    subprocess.run([node, '--input-type=module'], input=script, text=True, check=True)
