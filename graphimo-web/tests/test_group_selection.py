@@ -58,7 +58,7 @@ def test_group_selection_preserves_python_graph_and_crossing_ports(tmp_path, mon
 
         assert result["inputs"] == ["value"]
         assert result["outputs"] == 1
-        assert project.layout[result["instance"]] == {"x": 487.5, "y": 0}
+        assert project.layout[result["instance"]] == {"x": 325, "y": 0}
         assert set(root.instances) == {"a1111111", "d4444444", result["instance"]}
         assert root.instances[result["instance"]].bindings == {"value": "g_source"}
         assert root.instances["d4444444"].bindings == {

@@ -190,14 +190,8 @@ class ScopeManager:
             ident: p.layout.get(ident) or default_positions.get(ident, {"x": 80, "y": 80})
             for ident in selected
         }
-        x = (
-            min(item["x"] for item in old_layout.values())
-            + max(item["x"] for item in old_layout.values())
-        ) / 2
-        y = (
-            min(item["y"] for item in old_layout.values())
-            + max(item["y"] for item in old_layout.values())
-        ) / 2
+        x = min(item["x"] for item in old_layout.values())
+        y = min(item["y"] for item in old_layout.values())
         try:
             atomic_text(group_path, group_source)
             lines = model.source.splitlines(keepends=True)

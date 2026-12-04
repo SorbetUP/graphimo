@@ -143,7 +143,7 @@ def test_visual_browser(tmp_path):
             viewport_before_drawer = page.evaluate("Object.entries(localStorage).filter(([key]) => key.startsWith('graphimo-viewport:')).sort()")
             assert page.locator('.history-pill').is_visible()
             assert page.locator('.view-pill').count() == 0
-            page.locator('#library-btn').click()
+            page.locator('#add-tool').click()
             expect(page.locator('#library')).to_be_visible()
             box = page.locator('#library').bounding_box()
             assert box['width'] == 340
@@ -157,7 +157,7 @@ def test_visual_browser(tmp_path):
             page.locator('#collapse-library').click()
             assert page.locator('#zoom-label').inner_text() == zoom_before_drawer
             assert page.evaluate("Object.entries(localStorage).filter(([key]) => key.startsWith('graphimo-viewport:')).sort()") == viewport_before_drawer
-            page.locator('#library-btn').click()
+            page.locator('#add-tool').click()
             page.locator('[data-category="artifacts"]').click()
             expect(page.locator('.artifact-record')).to_contain_text('dataset')
             expect(page.locator('.artifact-record')).to_contain_text('1.5 KiB')
@@ -212,7 +212,7 @@ def test_visual_browser(tmp_path):
             page.locator('#close-inspector').click()
             assert page.locator('#zoom-label').inner_text() == zoom_before_code
             assert page.evaluate("Object.entries(localStorage).filter(([key]) => key.startsWith('graphimo-viewport:')).sort()") == viewport_before_code
-            page.locator('#library-btn').click()
+            page.locator('#add-tool').click()
             page.locator('[data-category="controls"]').click()
             controls_buttons = page.locator('#components .component')
             assert controls_buttons.count() >= 1
@@ -225,7 +225,7 @@ def test_visual_browser(tmp_path):
             assert [path for path, _ in edit_actions] == ['/api/edit/source', '/api/edit/add'], f'actions={edit_actions!r}, notice={page.locator("#notice").inner_text()!r}'
             assert 'def slider_' in edit_actions[0][1]['source']
             assert edit_actions[1][1]['function'].startswith('slider_')
-            page.locator('#library-btn').click()
+            page.locator('#add-tool').click()
             page.locator('[data-category="meta"]').click()
             expect(page.get_by_role('button', name='Create PyTorch model')).to_be_visible()
             expect(page.get_by_role('button', name='Import MetaBlock state')).to_be_visible()

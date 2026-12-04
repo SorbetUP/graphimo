@@ -1,5 +1,11 @@
 """Real browser + HTTP + real IPykernel smoke test (not a mocked API)."""
-import os, shutil, socket, subprocess, sys, time, urllib.request
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
 from pathlib import Path
 import pytest
 from playwright.sync_api import sync_playwright, expect, Error as PlaywrightError
@@ -54,11 +60,11 @@ def test_browser_workflow(tmp_path):
             assert table_sizes[0]['rows'] == 2, table_sizes
             assert table_sizes[0]['pager'] == '80 / 80 rows · 1/40', table_sizes
             assert table_sizes[1]['rows'] == 30, table_sizes
-            page.locator('#library-btn').click()
+            page.locator('#add-tool').click()
             page.locator('[data-category="artifacts"]').click()
             expect(page.locator('#components')).to_contain_text('python-checkpoint')
             expect(page.locator('#components')).to_contain_text('run-output')
-            page.locator('#library-btn').click()
+            page.locator('#add-tool').click()
             expect(page.locator('#library')).to_be_hidden()
             page.locator('#node-2a2b3c4d').hover()
             zoom_before_code = page.locator('#zoom-label').inner_text()
@@ -91,7 +97,7 @@ def test_browser_workflow(tmp_path):
             expect(page.locator('#node-2a2b3c4d')).to_have_attribute('data-status', 'valid', timeout=45000)
             page.locator('#close-inspector').click()
             assert page.locator('#zoom-label').inner_text() == zoom_before_code
-            page.locator('#library-btn').click()
+            page.locator('#add-tool').click()
             expect(page.locator('#library')).to_be_visible()
             page.locator('[data-category="nodes"]').click()
             page.locator('#components').get_by_role('button', name='Add normalize', exact=True).click()
