@@ -48,11 +48,28 @@ function fitLayers() {
     requestAnimationFrame(redrawEdges);
 }
 function showMetaDrawer(name) {
+    $('meta-work').classList.toggle('has-left-drawer', name === 'library');
+    $('meta-work').classList.toggle('has-right-drawer', name === 'inspector');
     for (const [id, button, kind] of [['meta-left', 'meta-library', 'library'], ['meta-right', 'meta-inspector', 'inspector']]) {
         $(id).classList.toggle('hidden', name !== kind);
         $(button).setAttribute('aria-expanded', String(name === kind));
     }
     requestAnimationFrame(fitLayers);
+}
+function focusSelected() {
+    if (!selected || !model)
+        return;
+    const work = $('meta-work');
+    const card = [...document.querySelectorAll('.meta-layer')].find(item => item.dataset.element === selected);
+    if (!card)
+        return;
+    const worldRect = $('meta-world').getBoundingClientRect(), cardRect = card.getBoundingClientRect();
+    const worldX = (cardRect.left + cardRect.width / 2 - worldRect.left) / cameraScale;
+    const worldY = (cardRect.top + cardRect.height / 2 - worldRect.top) / cameraScale;
+    cameraScale = Math.min(1, Math.max(.45, cameraScale));
+    cameraX = work.clientWidth / 2 - worldX * cameraScale;
+    cameraY = work.clientHeight / 2 - worldY * cameraScale;
+    applyCamera();
 }
 function toggleMetaDrawer(name, id) {
     showMetaDrawer($(id).classList.contains('hidden') ? name : null);
@@ -335,6 +352,7 @@ function renderInspector(right) {
     const e = model.elements?.find(x => x.id === selected);
     if (e) {
         right.append(el('h4', '', 'Layer'), el('strong', '', e.name), el('p', 'meta-small', e.kind));
+        right.append(button('Focus layer', focusSelected));
         for (const p of e.parameters || []) {
             parameter(right, p.name + (p.binding ? ' → ' + p.binding : ''), p.value, value => e.group_id ? intent('set_group_repeat', { instance_id: e.id, repeat: value }) : intent('set_element_parameter', { element_id: e.id, parameter: p.name, value }), !!p.binding);
         }

@@ -319,6 +319,24 @@ def test_visual_browser(tmp_path):
             page.locator('.meta-layer').nth(1).click()
             expect(page.locator('#meta-right')).to_contain_text('Inferred shape')
             expect(page.locator('#meta-right')).to_contain_text('shape batch × 48 · float32')
+            expect(page.locator('#meta-right')).to_be_visible()
+            reserved = page.evaluate("""() => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const inspector = document.querySelector('#meta-right').getBoundingClientRect();
+                return {workRight: work.right, inspectorLeft: inspector.left};
+            }""")
+            assert reserved['workRight'] <= reserved['inspectorLeft'], reserved
+            page.get_by_role('button', name='Focus layer').click()
+            focused_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
+            assert focused_zoom >= 45, focused_zoom
+            focused_bounds = page.evaluate("""() => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const card = document.querySelector('.meta-layer.active').getBoundingClientRect();
+                const x = card.left + card.width / 2, y = card.top + card.height / 2;
+                return {inside: x >= work.left && x <= work.right && y >= work.top && y <= work.bottom,
+                    x, y, work: {left: work.left, right: work.right, top: work.top, bottom: work.bottom}};
+            }""")
+            assert focused_bounds['inside'], focused_bounds
             page.locator('#meta-inspector').click()
             pan_before = page.locator('#meta-world').get_attribute('style')
             work_box = page.locator('#meta-work').bounding_box()
@@ -340,6 +358,11 @@ def test_visual_browser(tmp_path):
             assert glyph.evaluate('(el) => getComputedStyle(el).width') == '16px'
             page.locator('#meta-library').click()
             expect(page.locator('#meta-left')).to_be_visible()
+            library_bounds = page.evaluate("""() => ({
+                libraryRight: document.querySelector('#meta-left').getBoundingClientRect().right,
+                workLeft: document.querySelector('#meta-work').getBoundingClientRect().left,
+            })""")
+            assert library_bounds['libraryRight'] <= library_bounds['workLeft'], library_bounds
             page.locator('#meta-library').click()
             if screenshot_dir:
                 page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-metablock.png'))
