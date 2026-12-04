@@ -36,12 +36,18 @@ function fitLayers() {
     const work = $('meta-work'), world = $('meta-world');
     const width = Number.parseFloat(world.style.width) || 500;
     const height = Number.parseFloat(world.style.height) || 400;
-    const availableWidth = Math.max(1, work.clientWidth - 48);
-    const availableHeight = Math.max(1, work.clientHeight - 80);
+    const horizontalInset = 16;
+    const availableWidth = Math.max(1, work.clientWidth - horizontalInset * 2);
+    const safeTop = META_TOP_INSET;
+    const safeBottom = 60;
+    const verticalInset = 16;
+    const availableHeight = Math.max(1, work.clientHeight - safeTop - safeBottom - verticalInset * 2);
     const scale = Math.min(1, availableWidth / width, availableHeight / height);
     const renderedWidth = width * scale, renderedHeight = height * scale;
-    const x = Math.max(16, (work.clientWidth - renderedWidth) / 2);
-    const y = Math.max(16, work.clientHeight / 2 - META_TOP_INSET - renderedHeight / 2);
+    const x = horizontalInset + (availableWidth - renderedWidth) / 2;
+    // The world starts after the work area's 60 px top padding, so this
+    // translation is relative to that already reserved toolbar space.
+    const y = verticalInset + (availableHeight - renderedHeight) / 2;
     cameraScale = scale;
     cameraX = x;
     cameraY = y;
@@ -230,7 +236,9 @@ function depthPositions() {
     positions[key] ??= {};
     const pos = positions[key];
     const maxDepth = Math.max(0, ...Object.values(depths));
-    const wrapColumns = maxDepth >= 10 ? 6 : 0;
+    // Keep deep model graphs within a readable canvas width. More than five
+    // columns makes attention scopes too wide; fewer adds needless scroll height.
+    const wrapColumns = maxDepth >= 10 ? 5 : 0;
     if (wrapColumns) {
         for (const e of elements)
             counts[depths[e.id]] = (counts[depths[e.id]] || 0) + 1;
@@ -392,8 +400,6 @@ function render(fit = false) {
         card.dataset.element = e.id;
         card.style.left = p.x + 'px';
         card.style.top = p.y + 'px';
-        maxX = Math.max(maxX, p.x + 290);
-        maxY = Math.max(maxY, p.y + 180);
         const head = el('div', 'layer-head');
         const mark = el('span', 'role-mark');
         mark.append(icon('metablock'));
@@ -463,6 +469,8 @@ function render(fit = false) {
                 openScope('group:' + e.group_id);
             }));
         nodes.append(card);
+        maxX = Math.max(maxX, p.x + card.offsetWidth);
+        maxY = Math.max(maxY, p.y + card.offsetHeight);
     }
     world.style.width = maxX + 'px';
     world.style.height = maxY + 'px';

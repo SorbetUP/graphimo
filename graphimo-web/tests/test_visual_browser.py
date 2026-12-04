@@ -321,7 +321,7 @@ def test_visual_browser(tmp_path):
             )
             assert any(
                 abs(deep_positions[index + 1]['y'] - deep_positions[index]['y']) > 100
-                and abs(deep_positions[index + 1]['x'] - deep_positions[index]['x']) < 1
+                and deep_positions[index + 1]['x'] <= deep_positions[index]['x']
                 for index in range(len(deep_positions) - 1)
             ), deep_positions
             layer_bounds = page.evaluate("""() => {

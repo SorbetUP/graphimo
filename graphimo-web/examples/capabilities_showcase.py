@@ -656,10 +656,10 @@ def create(folder: str | Path) -> Path:
         )
         for item, x, y, w, h in [
             (vision["instance"], 40, 40, 260, 230),
-            (language["instance"], 310, 40, 260, 230),
-            (adversarial["instance"], 580, 40, 260, 230),
-            (gallery["instance"], 280, 290, 320, 430),
-            (compare, 620, 310, 360, 400),
+            (language["instance"], 40, 330, 260, 230),
+            (adversarial["instance"], 40, 620, 260, 230),
+            (gallery["instance"], 390, 330, 380, 430),
+            (compare, 850, 345, 360, 400),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:

@@ -74,16 +74,18 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
         }
         assert len(root["edges"]) == 4
         root_positions = {item["function"]: item["position"] for item in root["instances"]}
-        assert root_positions["VisionResearch"]["y"] == root_positions["LanguageResearch"]["y"]
-        assert root_positions["LanguageResearch"]["y"] == root_positions["AdversarialResearch"]["y"]
-        assert root_positions["VisionResearch"]["y"] < root_positions["NotebookGallery"]["y"]
+        assert root_positions["VisionResearch"]["x"] == root_positions["LanguageResearch"]["x"]
+        assert root_positions["LanguageResearch"]["x"] == root_positions["AdversarialResearch"]["x"]
+        assert root_positions["VisionResearch"]["y"] < root_positions["LanguageResearch"]["y"]
+        assert root_positions["LanguageResearch"]["y"] < root_positions["AdversarialResearch"]["y"]
+        assert root_positions["LanguageResearch"]["x"] < root_positions["NotebookGallery"]["x"]
         assert root_positions["NotebookGallery"]["x"] < root_positions["compare_labs"]["x"]
         rectangles = [
             (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
             for p in root_positions.values()
         ]
-        assert max(rect[2] for rect in rectangles) <= 980
-        assert max(rect[3] for rect in rectangles) <= 720
+        assert max(rect[2] for rect in rectangles) <= 1240
+        assert max(rect[3] for rect in rectangles) <= 880
         for i, a in enumerate(rectangles):
             for b in rectangles[i + 1 :]:
                 assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
