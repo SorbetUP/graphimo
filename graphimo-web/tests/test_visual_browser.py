@@ -329,7 +329,16 @@ def test_visual_browser(tmp_path):
             expect(page.locator('#meta-right')).to_contain_text('shape batch × 48 · float32')
             expect(page.locator('#meta-right')).to_be_visible()
             panel_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
-            assert panel_zoom == fitted_zoom, (fitted_zoom, panel_zoom)
+            assert panel_zoom < fitted_zoom, (fitted_zoom, panel_zoom)
+            panel_layer_bounds = page.evaluate("""() => {
+                const work = document.querySelector('.meta-work').getBoundingClientRect();
+                return [...document.querySelectorAll('.meta-layer')].map(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.left >= work.left - 1 && r.right <= work.right + 1
+                        && r.top >= work.top - 1 && r.bottom <= work.bottom + 1;
+                });
+            }""")
+            assert all(panel_layer_bounds), panel_layer_bounds
             reserved = page.evaluate("""() => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
                 const inspector = document.querySelector('#meta-right').getBoundingClientRect();

@@ -51,6 +51,10 @@ function fitLayers() {
 }
 function showMetaDrawer(name, preserveCamera = true) {
     const work = $('meta-work');
+    const currentName = work.classList.contains('has-left-drawer')
+        ? 'library'
+        : work.classList.contains('has-right-drawer') ? 'inspector' : null;
+    const openingDrawer = !currentName && !!name;
     const centerX = (work.clientWidth / 2 - cameraX) / cameraScale;
     const centerY = (work.clientHeight / 2 - META_TOP_INSET - cameraY) / cameraScale;
     $('meta-work').classList.toggle('has-left-drawer', name === 'library');
@@ -60,10 +64,12 @@ function showMetaDrawer(name, preserveCamera = true) {
         $(button).setAttribute('aria-expanded', String(name === kind));
     }
     requestAnimationFrame(() => {
-        if (!preserveCamera) {
+        if (!preserveCamera || openingDrawer) {
             fitLayers();
             return;
         }
+        if (currentName === name)
+            return;
         cameraX = work.clientWidth / 2 - centerX * cameraScale;
         cameraY = work.clientHeight / 2 - META_TOP_INSET - centerY * cameraScale;
         applyCamera();
