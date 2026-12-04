@@ -86,5 +86,15 @@ assert.ok(Number(reverseWire.arrow.match(/^M ([\d.-]+)/)[1]) > 0, 'reverse edge 
 const verticalWire = wireGeometry(10, 0, 10, 200, 12);
 assert.equal(verticalWire.curve, 'M 10 0 C 10 52, 10 148, 10 200');
 assert.ok(Number(verticalWire.arrow.match(/^M [\d.-]+ ([\d.-]+)/)[1]) < 200, 'down edge arrow points toward its target');
+const obstacle = {left: 100, right: 200, top: -30, bottom: 30};
+const routed = routeWireAroundBoxes(0, 0, 300, 0, [obstacle]);
+assert.notEqual(routed.lane, null, 'a skip edge with an intervening layer uses a routed lane');
+assert.equal(routed.points.length, 6);
+function crossesBox(a, b, box) {
+    if (a[1] === b[1]) return a[1] >= box.top && a[1] <= box.bottom && Math.max(Math.min(a[0], b[0]), box.left) < Math.min(Math.max(a[0], b[0]), box.right);
+    return a[0] >= box.left && a[0] <= box.right && Math.max(Math.min(a[1], b[1]), box.top) < Math.min(Math.max(a[1], b[1]), box.bottom);
+}
+for (let i = 1; i < routed.points.length; i++) assert.equal(crossesBox(routed.points[i-1], routed.points[i], obstacle), false, 'routed skip edge avoids the intermediate layer');
+assert.equal(routeWireAroundBoxes(0, 0, 40, 0, []).lane, null, 'adjacent edges retain the smooth shared wire');
 '''
     subprocess.run([node, '--input-type=module'], input=script, text=True, check=True)

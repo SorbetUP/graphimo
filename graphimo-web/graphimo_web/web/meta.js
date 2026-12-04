@@ -1,4 +1,4 @@
-import { icon, iconButton, wireGeometry, edgePath } from './appearance.js';
+import { icon, iconButton, routeWireAroundBoxes, edgePath } from './appearance.js';
 import { request } from './api.js';
 import { byId as $, element as el } from './dom.js';
 function button(text, fn, disabled = false) {
@@ -217,6 +217,17 @@ function redrawEdges() {
         return;
     svg.replaceChildren();
     const wr = world.getBoundingClientRect();
+    const cards = [...document.querySelectorAll('.meta-layer')].map(card => {
+        const rect = card.getBoundingClientRect();
+        return {
+            id: card.dataset.element,
+            left: (rect.left - wr.left) / cameraScale,
+            right: (rect.right - wr.left) / cameraScale,
+            top: (rect.top - wr.top) / cameraScale,
+            bottom: (rect.bottom - wr.top) / cameraScale,
+        };
+    });
+    const usedLanes = [];
     for (const e of model.edges || []) {
         const a = $(portId(e.source.element_id, 'out', e.source.port)), b = $(portId(e.target.element_id, 'in', e.target.port));
         if (!a || !b)
@@ -224,7 +235,9 @@ function redrawEdges() {
         const ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
         const ax = (ar.x + ar.width / 2 - wr.x) / cameraScale, ay = (ar.y + ar.height / 2 - wr.y) / cameraScale;
         const bx = (br.x + br.width / 2 - wr.x) / cameraScale, by = (br.y + br.height / 2 - wr.y) / cameraScale;
-        const {curve: d, arrow} = wireGeometry(ax, ay, bx, by, 8 / cameraScale);
+        const obstacles = cards.filter(card => card.id !== e.source.element_id && card.id !== e.target.element_id);
+        const {curve: d, arrow, lane} = routeWireAroundBoxes(ax, ay, bx, by, obstacles, 8 / cameraScale, usedLanes);
+        if (lane !== null) usedLanes.push(lane);
         const halo = edgePath(svg, d, 'edge-halo');
         halo.style.strokeWidth = `${6 / cameraScale}px`;
         const wire = edgePath(svg, d, 'meta-wire');

@@ -43,6 +43,48 @@ export function wireGeometry(ax, ay, bx, by, arrowSize = 6.5) {
         arrow: `M ${wing(-1)} L ${bx} ${by} L ${wing(1)}`,
     };
 }
+
+// Route skip/residual connections through the clearest horizontal channel,
+// instead of letting a long Bézier pass through intermediate layer cards.
+export function routeWireAroundBoxes(ax, ay, bx, by, boxes = [], arrowSize = 6.5, usedLanes = []) {
+    const minX = Math.min(ax, bx), maxX = Math.max(ax, bx);
+    const minY = Math.min(ay, by), maxY = Math.max(ay, by);
+    const blockers = boxes.filter(box => box.right > minX + 12 && box.left < maxX - 12 && box.bottom > minY - 40 && box.top < maxY + 40);
+    if (!blockers.length) return { ...wireGeometry(ax, ay, bx, by, arrowSize), lane: null };
+
+    const startX = ax + 22, endX = bx - 22;
+    const bounds = boxes.length ? boxes : blockers;
+    const top = Math.min(...bounds.map(box => box.top)), bottom = Math.max(...bounds.map(box => box.bottom));
+    const candidates = new Set([top - 18, bottom + 18, (ay + by) / 2]);
+    for (const box of blockers) {
+        candidates.add(box.top - 14);
+        candidates.add(box.bottom + 14);
+    }
+    const pointsFor = lane => [[ax, ay], [startX, ay], [startX, lane], [endX, lane], [endX, by], [bx, by]];
+    const intersects = (a, b, box) => {
+        if (a[1] === b[1]) return a[1] >= box.top && a[1] <= box.bottom && Math.max(Math.min(a[0], b[0]), box.left) < Math.min(Math.max(a[0], b[0]), box.right);
+        return a[0] >= box.left && a[0] <= box.right && Math.max(Math.min(a[1], b[1]), box.top) < Math.min(Math.max(a[1], b[1]), box.bottom);
+    };
+    let best = null;
+    for (const lane of candidates) {
+        const points = pointsFor(lane);
+        let collisions = 0, length = 0;
+        for (let i = 1; i < points.length; i++) {
+            length += Math.abs(points[i][0] - points[i - 1][0]) + Math.abs(points[i][1] - points[i - 1][1]);
+            for (const box of boxes) if (intersects(points[i - 1], points[i], box)) collisions++;
+        }
+        const overlap = usedLanes.some(value => Math.abs(value - lane) < 14) ? 250 : 0;
+        const score = collisions * 100000 + length + overlap;
+        if (!best || score < best.score) best = { lane, points, score };
+    }
+    const points = best.points;
+    const curve = 'M ' + points.map(point => point.join(' ')).join(' L ');
+    const previous = points[points.length - 2];
+    const angle = Math.atan2(by - previous[1], bx - previous[0]);
+    const wing = side => `${bx - arrowSize * Math.cos(angle + side * .5)} ${by - arrowSize * Math.sin(angle + side * .5)}`;
+    return { curve, arrow: `M ${wing(-1)} L ${bx} ${by} L ${wing(1)}`, lane: best.lane, points };
+}
+
 export function edgePath(svg, d, className = '') {
     const path = document.createElementNS(svg.namespaceURI, 'path');
     path.setAttribute('d', d);
