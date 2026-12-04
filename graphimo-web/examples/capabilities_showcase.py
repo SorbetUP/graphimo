@@ -66,10 +66,17 @@ def train_robust_multitask(model, x_train, x_test, y_train, y_test, epochs: int 
     adversarial = xte.detach().clone().requires_grad_(True)
     adv_loss = F.cross_entropy(model(adversarial)["logits"], yte)
     grad = torch.autograd.grad(adv_loss, adversarial)[0]
-    attacked = (xte + 0.12 * grad.sign()).detach()
+    epsilons = [0.0, 0.04, 0.08, 0.12, 0.16, 0.20]
+    robustness_curve = []
     with torch.no_grad():
-        robust = model(attacked)["logits"].argmax(1)
-        robust_accuracy = float((robust == yte).float().mean())
+        for epsilon in epsilons:
+            attacked = (xte + epsilon * grad.sign()).clamp(0, 1)
+            robust = model(attacked)["logits"].argmax(1)
+            robustness_curve.append({
+                "epsilon": epsilon,
+                "accuracy": float((robust == yte).float().mean()),
+            })
+        robust_accuracy = next(point["accuracy"] for point in robustness_curve if point["epsilon"] == 0.12)
         pred = clean.cpu().numpy()
     confusion = np.zeros((10, 10), dtype=int)
     for truth, guess in zip(np.asarray(y_test), pred):
@@ -81,6 +88,7 @@ def train_robust_multitask(model, x_train, x_test, y_train, y_test, epochs: int 
         "fgsm_accuracy": robust_accuracy,
         "fgsm_epsilon": 0.12,
         "final_loss": curve[-1],
+        "robustness_curve": robustness_curve,
         "heads": ["logits", "reconstruction", "embedding"],
         "confusion": confusion.tolist(),
         "reconstruction_preview": preview.tolist(),
@@ -187,32 +195,49 @@ def train_tiny_language_model(model, epochs: int = 14):
 
 
 # graphimo:node
-def interactive_gallery():
-    """Exercise rich notebook MIME, Plotly, dataframe, JSON and a live widget."""
+def interactive_gallery(vision, mae, language):
+    """Present real upstream experiments through rich MIME and a live control."""
     import pandas as pd
     from IPython.display import display, Markdown, HTML, Latex
     from ipywidgets import FloatSlider, VBox, HTML as WidgetHTML
     display(Markdown("## Live output gallery\n**Graphimo keeps notebook outputs attached to their real block.**"))
     display(HTML('<div style="padding:8px;border-left:3px solid #67d3b3">HTML MIME · local and sanitized by the renderer</div>'))
     display(Latex(r"\mathcal{L}=\mathcal{L}_{task}+\lambda\mathcal{L}_{reconstruction}"))
-    display(pd.DataFrame([
-        {"architecture": "Multi-head MLP", "task": "digits + FGSM", "status": "trained"},
-        {"architecture": "Self-attention", "task": "masked reconstruction", "status": "trained"},
-        {"architecture": "Tiny Llama", "task": "next token", "status": "trained"},
-    ]))
+    rows = [
+        {"architecture": "Multi-head MLP", "task": "digits + FGSM", "score": vision["accuracy"], "secondary": vision["fgsm_accuracy"], "status": "trained"},
+        {"architecture": "Self-attention", "task": "masked reconstruction", "score": mae["final_masked_mse"], "secondary": mae["examples"], "status": "trained"},
+        {"architecture": "Tiny Llama", "task": "next token", "score": language["token_accuracy"], "secondary": language["perplexity"], "status": "trained"},
+    ]
+    display(pd.DataFrame(rows))
     try:
         import plotly.graph_objects as go
-        fig = go.Figure(go.Scatter(x=[0, 1, 2, 3], y=[.84, .89, .93, .95], mode="lines+markers", name="validation"))
-        fig.update_layout(title="Interactive metric preview", template="plotly_dark", height=240, margin=dict(l=20, r=20, t=40, b=20))
+        curve = vision["robustness_curve"]
+        fig = go.Figure(go.Scatter(
+            x=[point["epsilon"] for point in curve],
+            y=[point["accuracy"] for point in curve],
+            mode="lines+markers",
+            name="measured test accuracy",
+        ))
+        fig.update_layout(title="Measured FGSM robustness", xaxis_title="epsilon", yaxis_title="test accuracy", template="plotly_dark", height=240, margin=dict(l=20, r=20, t=40, b=20))
         display(fig)
     except ImportError:
         display({"plotly": "optional package unavailable; matplotlib outputs are present in the training groups"})
-    slider = FloatSlider(value=0.12, min=0, max=.5, step=.01, description="FGSM ε")
-    label = WidgetHTML(value="Change ε to explore the attack-strength control.")
-    slider.observe(lambda change: setattr(label, "value", f"Attack strength: <b>{change['new']:.2f}</b>"), names="value")
+    epsilons = [point["epsilon"] for point in vision["robustness_curve"]]
+    slider = FloatSlider(value=0.12, min=min(epsilons), max=max(epsilons), step=0.04, description="FGSM ε")
+    label = WidgetHTML()
+    def update_measurement(change):
+        nearest = min(vision["robustness_curve"], key=lambda point: abs(point["epsilon"] - change["new"]))
+        label.value = f"Measured test accuracy at ε={nearest['epsilon']:.2f}: <b>{nearest['accuracy']:.1%}</b>"
+    slider.observe(update_measurement, names="value")
+    update_measurement({"new": slider.value})
     display(VBox([slider, label]))
     display({"canvas_capabilities": ["rich MIME", "table", "interactive Plotly", "ipywidgets", "matplotlib", "scoped Groups", "nested Groups", "PyTorch MetaBlocks"]})
-    return {"gallery": "ready", "control": "ipywidgets FloatSlider", "plot": "Plotly interactive MIME"}
+    return {
+        "gallery": "ready",
+        "control": "measured FGSM robustness slider",
+        "source_experiments": [vision["experiment"], mae["experiment"], language["experiment"]],
+        "plot": "measured Plotly FGSM robustness curve",
+    }
 
 
 def compare_labs(vision, mae, language, gallery):
@@ -293,7 +318,7 @@ def create(folder: str | Path) -> Path:
                 "seed: int = 42",
             ),
             (language, "LanguageResearch", ["train_tiny_language_model"], "seed: int = 42"),
-            (gallery, "NotebookGallery", ["interactive_gallery"], "seed: int = 42"),
+            (gallery, "NotebookGallery", ["interactive_gallery"], "vision, mae, language"),
         ]:
             _replace_group(sm, result["scope"], name, sig, imports)
 
@@ -398,6 +423,8 @@ def create(folder: str | Path) -> Path:
         )
 
         gallery_node = _add(sm, gallery["scope"], "interactive_gallery", 90, 110)
+        for index, input_name in enumerate(["vision", "mae", "language"]):
+            _connect(sm, gallery["scope"], "group_inputs", gallery_node, input_name, index)
         gvar = next(
             n["variable"] for n in sm.view(gallery["scope"])["instances"] if n["id"] == gallery_node
         )
@@ -420,12 +447,24 @@ def create(folder: str | Path) -> Path:
             (vision["instance"], "vision", 0),
             (vision["instance"], "mae", 2),
             (language["instance"], "language", 0),
-            (gallery["instance"], "gallery", 0),
         ]:
             _connect_root(
                 "connect",
                 {"source": group_id, "target": compare, "input": input_name, "output": output},
             )
+            _connect_root(
+                "connect",
+                {
+                    "source": group_id,
+                    "target": gallery["instance"],
+                    "input": input_name,
+                    "output": output,
+                },
+            )
+        _connect_root(
+            "connect",
+            {"source": gallery["instance"], "target": compare, "input": "gallery", "output": 0},
+        )
         for item, x, y, w, h in [
             (vision["instance"], 70, 110, 430, 280),
             (language["instance"], 70, 490, 430, 250),

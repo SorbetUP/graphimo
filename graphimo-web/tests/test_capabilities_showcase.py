@@ -19,7 +19,7 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             if item["definition"]["kind"] == "group"
         }
         assert set(groups) == {"VisionResearch", "LanguageResearch", "NotebookGallery"}
-        assert len(root["edges"]) == 4
+        assert len(root["edges"]) == 7
 
         vision = scopes.view(groups["VisionResearch"]["definition"]["scope"])
         nested_groups = [
@@ -39,6 +39,18 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
         llama = next(item for item in language["instances"] if item["definition"]["kind"] == "meta")
         llama_record = extensions.load(llama["definition"]["scope"])
         assert llama_record["name"] == "TinyLlamaResearch"
+
+        gallery = scopes.view(groups["NotebookGallery"]["definition"]["scope"])
+        assert [port["name"] for port in gallery["group"]["inputs"]] == [
+            "vision",
+            "mae",
+            "language",
+        ]
+        gallery_node = next(
+            item for item in gallery["instances"] if item["definition"]["kind"] == "node"
+        )
+        assert set(gallery_node["bindings"]) == {"vision", "mae", "language"}
+        assert len(gallery["edges"]) == 4
 
         records = [extensions.load(path.stem) for path in extensions.dir.glob("*.json")]
         assert {item["name"] for item in records} == {
