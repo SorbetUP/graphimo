@@ -50,6 +50,11 @@ def test_visual_browser(tmp_path):
                 'target': {'element_id': element_id, 'port': 'input'},
             })
             previous = {'element_id': element_id, 'port': 'output'}
+        model['edges'].append({
+            'id': 'long-residual-edge',
+            'source': {'element_id': model['elements'][0]['id'], 'port': model['elements'][0]['outputs'][0]['name']},
+            'target': {'element_id': previous['element_id'], 'port': 'input'},
+        })
         state = project.view()
     finally:
         project.close()
@@ -415,6 +420,7 @@ def test_visual_browser(tmp_path):
                        and card['top'] >= work['top'] + 59 and card['bottom'] <= work['bottom'] - 55
                        for card in library_bounds['cards']), library_bounds
             assert zoom_with_library <= zoom_before_library + 1, (zoom_before_library, zoom_with_library)
+            assert page.locator('#meta-edges path.meta-wire.residual').count() >= 1
             palette_layout = page.locator('#meta-left .meta-palette').evaluate("""async el => {
                 el.scrollTop = Math.min(155, el.scrollHeight - el.clientHeight - 80);
                 await new Promise(resolve => setTimeout(resolve, 180));
@@ -454,6 +460,13 @@ def test_visual_browser(tmp_path):
             assert palette_layout['lastButtonBottomAfterScroll'] >= palette_layout['paletteTopAfterScroll'], palette_layout
             assert palette_layout['partialRowsAfterMiddleScroll'] == 0, palette_layout
             page.locator('#meta-library').click()
+            page.wait_for_function("""expected => {
+                const zoom = Number(document.querySelector('#meta-zoom-level').textContent.replace('%', ''));
+                return document.querySelector('#meta-left').classList.contains('hidden')
+                    && Math.abs(zoom - expected) < 0.1;
+            }""", arg=zoom_before_library)
+            restored_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
+            assert abs(restored_zoom - zoom_before_library) < 0.1, (zoom_before_library, restored_zoom)
             if screenshot_dir:
                 page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-metablock.png'))
             page.locator('#meta-close').click()

@@ -291,30 +291,41 @@ def train_digit_gan(generator, discriminator, x_train, steps: int = 48, seed: in
 
 
 # graphimo:node
-def interactive_gallery(vision, language, adversarial):
-    """Present real upstream experiments through rich MIME and a live control."""
-    import pandas as pd
-    from IPython.display import display, Markdown, HTML, Latex
-    from ipywidgets import FloatSlider, VBox, HTML as WidgetHTML
+def prepare_gallery(vision, language, adversarial):
+    """Normalize connected research outputs into comparable experiment rows."""
     vision_report, mae = vision["vision"], vision["mae"]
     language = language["report"]
     gan = adversarial["report"]
-    gan_figure = adversarial["figure"]
-    display(Markdown("## Live output gallery\n**Graphimo keeps notebook outputs attached to their real block.**"))
-    display(HTML('<div style="padding:8px;border-left:3px solid #67d3b3">HTML MIME · local and sanitized by the renderer</div>'))
-    display(Latex(r"\mathcal{L}=\mathcal{L}_{task}+\lambda\mathcal{L}_{reconstruction}"))
     rows = [
         {"architecture": "Multi-head MLP", "task": "digits + FGSM", "score": vision_report["accuracy"], "secondary": vision_report["fgsm_accuracy"], "status": "trained"},
         {"architecture": "Self-attention", "task": "masked reconstruction", "score": mae["final_masked_mse"], "secondary": mae["examples"], "status": "trained"},
         {"architecture": "Tiny Llama", "task": "next token", "score": language["token_accuracy"], "secondary": language["perplexity"], "status": "trained"},
         {"architecture": "Generator / discriminator", "task": "digits · adversarial", "score": gan["generator_loss"], "secondary": gan["real_detection_accuracy"], "status": "trained"},
     ]
+    return {
+        "rows": rows,
+        "gan_figure": adversarial["figure"],
+        "robustness_curve": vision_report["robustness_curve"],
+        "source_experiments": [vision_report["experiment"], mae["experiment"], language["experiment"], gan["experiment"]],
+    }
+
+
+# graphimo:node
+def interactive_gallery(gallery_data: dict):
+    """Present real upstream experiments through rich MIME and a live control."""
+    import pandas as pd
+    from IPython.display import display, Markdown, HTML, Latex
+    from ipywidgets import FloatSlider, VBox, HTML as WidgetHTML
+    rows = gallery_data["rows"]
+    curve = gallery_data["robustness_curve"]
+    display(Markdown("## Live output gallery\n**Graphimo keeps notebook outputs attached to their real block.**"))
+    display(HTML('<div style="padding:8px;border-left:3px solid #67d3b3">HTML MIME · local and sanitized by the renderer</div>'))
+    display(Latex(r"\mathcal{L}=\mathcal{L}_{task}+\lambda\mathcal{L}_{reconstruction}"))
     display(pd.DataFrame(rows))
     display(Markdown("### Adversarial experiment\nGenerator and discriminator are independently editable PyTorch MetaBlocks; samples and loss curves come from the connected training Group."))
-    display(gan_figure)
+    display(gallery_data["gan_figure"])
     try:
         import plotly.graph_objects as go
-        curve = vision_report["robustness_curve"]
         fig = go.Figure(go.Scatter(
             x=[point["epsilon"] for point in curve],
             y=[point["accuracy"] for point in curve],
@@ -325,11 +336,11 @@ def interactive_gallery(vision, language, adversarial):
         display(fig)
     except ImportError:
         display({"plotly": "optional package unavailable; matplotlib outputs are present in the training groups"})
-    epsilons = [point["epsilon"] for point in vision_report["robustness_curve"]]
+    epsilons = [point["epsilon"] for point in curve]
     slider = FloatSlider(value=0.12, min=min(epsilons), max=max(epsilons), step=0.04, description="FGSM ε")
     label = WidgetHTML()
     def update_measurement(change):
-        nearest = min(vision_report["robustness_curve"], key=lambda point: abs(point["epsilon"] - change["new"]))
+        nearest = min(curve, key=lambda point: abs(point["epsilon"] - change["new"]))
         label.value = f"Measured test accuracy at ε={nearest['epsilon']:.2f}: <b>{nearest['accuracy']:.1%}</b>"
     slider.observe(update_measurement, names="value")
     update_measurement({"new": slider.value})
@@ -338,7 +349,7 @@ def interactive_gallery(vision, language, adversarial):
     return {
         "gallery": "ready",
         "control": "measured FGSM robustness slider",
-        "source_experiments": [vision_report["experiment"], mae["experiment"], language["experiment"], gan["experiment"]],
+        "source_experiments": gallery_data["source_experiments"],
         "plot": "measured Plotly FGSM robustness curve",
         "comparisons": rows,
     }
@@ -430,7 +441,7 @@ def create(folder: str | Path) -> Path:
             (
                 gallery,
                 "NotebookGallery",
-                ["interactive_gallery"],
+            ["prepare_gallery", "interactive_gallery"],
                 "vision: dict, language: dict, adversarial: dict",
             ),
         ]:
@@ -589,9 +600,11 @@ def create(folder: str | Path) -> Path:
             },
         )
 
-        gallery_node = _add(sm, gallery["scope"], "interactive_gallery", 90, 110)
+        gallery_prepare = _add(sm, gallery["scope"], "prepare_gallery", 70, 110)
+        gallery_node = _add(sm, gallery["scope"], "interactive_gallery", 410, 110)
         for index, input_name in enumerate(["vision", "language", "adversarial"]):
-            _connect(sm, gallery["scope"], "group_inputs", gallery_node, input_name, index)
+            _connect(sm, gallery["scope"], "group_inputs", gallery_prepare, input_name, index)
+        _connect(sm, gallery["scope"], gallery_prepare, gallery_node, "gallery_data")
         gvar = next(
             n["variable"] for n in sm.view(gallery["scope"])["instances"] if n["id"] == gallery_node
         )
@@ -602,8 +615,9 @@ def create(folder: str | Path) -> Path:
             sm.view(gallery["scope"]),
             {
                 "group_inputs": (-250, 130),
-                gallery_node: (80, 100),
-                "group_outputs": (570, 130),
+                gallery_prepare: (70, 100),
+                gallery_node: (410, 100),
+                "group_outputs": (760, 130),
             },
         )
 
@@ -629,11 +643,11 @@ def create(folder: str | Path) -> Path:
             {"source": gallery["instance"], "target": compare, "input": "gallery", "output": 0},
         )
         for item, x, y, w, h in [
-            (vision["instance"], 40, 40, 260, 230),
+            (vision["instance"], 40, 30, 260, 230),
             (language["instance"], 40, 290, 260, 230),
-            (adversarial["instance"], 40, 540, 260, 230),
-            (gallery["instance"], 340, 280, 260, 280),
-            (compare, 640, 280, 260, 280),
+            (adversarial["instance"], 40, 550, 260, 230),
+            (gallery["instance"], 340, 280, 280, 300),
+            (compare, 660, 280, 260, 300),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:

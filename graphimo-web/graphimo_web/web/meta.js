@@ -7,7 +7,7 @@ function button(text, fn, disabled = false) {
     b.onclick = fn;
     return b;
 }
-let model = null, selected = null, pending = null, owner = null, positions = {}, gesture = null, cameraScale = 1, cameraX = 0, cameraY = 0, panGesture = null, onChange = () => {
+let model = null, selected = null, pending = null, owner = null, positions = {}, gesture = null, cameraScale = 1, cameraX = 0, cameraY = 0, panGesture = null, drawerCameraRestore = null, cameraInteraction = 0, drawerGeneration = 0, onChange = () => {
 }, refreshRoot = () => {
 };
 const META_TOP_INSET = 60;
@@ -20,6 +20,7 @@ function applyCamera() {
     requestAnimationFrame(redrawEdges);
 }
 function setCameraScale(nextScale) {
+    cameraInteraction++;
     const work = $('meta-work');
     const next = Math.max(.03, Math.min(1.5, nextScale));
     const centerX = work.clientWidth / 2, centerY = work.clientHeight / 2;
@@ -61,6 +62,7 @@ function cameraNeedsFit() {
     });
 }
 function showMetaDrawer(name, preserveCamera = true) {
+    const generation = ++drawerGeneration;
     const work = $('meta-work');
     const currentName = work.classList.contains('has-left-drawer')
         ? 'library'
@@ -74,6 +76,8 @@ function showMetaDrawer(name, preserveCamera = true) {
         $(button).setAttribute('aria-expanded', String(name === kind));
     }
     requestAnimationFrame(() => {
+        if (generation !== drawerGeneration)
+            return;
         if (!preserveCamera) {
             fitLayers();
             return;
@@ -84,8 +88,27 @@ function showMetaDrawer(name, preserveCamera = true) {
         // layers still fit; otherwise refit so opening the panel never strands
         // operators outside the visible work area.
         if (name && cameraNeedsFit()) {
+            if (!currentName && !drawerCameraRestore) {
+                drawerCameraRestore = {
+                    scale: cameraScale,
+                    x: cameraX,
+                    y: cameraY,
+                    interaction: cameraInteraction,
+                };
+            }
             fitLayers();
             return;
+        }
+        if (!name && drawerCameraRestore) {
+            const restore = drawerCameraRestore;
+            drawerCameraRestore = null;
+            if (restore.interaction === cameraInteraction) {
+                cameraScale = restore.scale;
+                cameraX = restore.x;
+                cameraY = restore.y;
+                applyCamera();
+                return;
+            }
         }
         cameraX = work.clientWidth / 2 - centerX * cameraScale;
         cameraY = work.clientHeight / 2 - META_TOP_INSET - centerY * cameraScale;
@@ -99,6 +122,7 @@ function focusSelected() {
     const card = [...document.querySelectorAll('.meta-layer')].find(item => item.dataset.element === selected);
     if (!card)
         return;
+    cameraInteraction++;
     const worldRect = $('meta-world').getBoundingClientRect(), cardRect = card.getBoundingClientRect();
     const worldX = (cardRect.left + cardRect.width / 2 - worldRect.left) / cameraScale;
     const worldY = (cardRect.top + cardRect.height / 2 - worldRect.top) / cameraScale;
@@ -110,6 +134,11 @@ function focusSelected() {
 function toggleMetaDrawer(name, id) {
     showMetaDrawer($(id).classList.contains('hidden') ? name : null);
 }
+function fitByUser() {
+    cameraInteraction++;
+    drawerCameraRestore = null;
+    fitLayers();
+}
 export async function openMeta(id, instance, notify, refresh) {
     owner = instance;
     onChange = notify;
@@ -120,6 +149,9 @@ export async function openMeta(id, instance, notify, refresh) {
     cameraScale = 1;
     cameraX = 0;
     cameraY = 0;
+    drawerCameraRestore = null;
+    cameraInteraction = 0;
+    drawerGeneration = 0;
     panGesture = null;
     $('meta-dialog').showModal();
     showMetaDrawer(model.unavailable ? 'library' : null, false);
@@ -262,11 +294,13 @@ function redrawEdges() {
                 right: Math.max(route.points[2][0], route.points[3][0]),
             });
         }
-        const halo = edgePath(svg, d, 'edge-halo');
-        halo.style.strokeWidth = `${6 / cameraScale}px`;
-        const wire = edgePath(svg, d, 'meta-wire');
-        wire.style.strokeWidth = `${1.8 / cameraScale}px`;
-        const head = edgePath(svg, arrow, 'meta-arrow');
+        const distance = Math.hypot(bx - ax, by - ay);
+        const residual = distance > 420 || (route.points?.length > 5);
+        const halo = edgePath(svg, d, residual ? 'edge-halo residual' : 'edge-halo');
+        halo.style.strokeWidth = `${(residual ? 4.5 : 6) / cameraScale}px`;
+        const wire = edgePath(svg, d, residual ? 'meta-wire residual' : 'meta-wire');
+        wire.style.strokeWidth = `${(residual ? 1.3 : 1.8) / cameraScale}px`;
+        const head = edgePath(svg, arrow, residual ? 'meta-arrow residual' : 'meta-arrow');
         head.style.strokeWidth = `${2.5 / cameraScale}px`;
         for (const hit of [false, true]) {
             const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -517,7 +551,7 @@ $('meta-close').onclick = () => $('meta-dialog').close();
 $('meta-undo').onclick = () => edit('undo');
 $('meta-redo').onclick = () => edit('redo');
 $('meta-materialize').onclick = () => edit('materialize');
-$('meta-fit').onclick = fitLayers;
+$('meta-fit').onclick = fitByUser;
 $('meta-zoom-out').onclick = () => setCameraScale(cameraScale / 1.2);
 $('meta-zoom-in').onclick = () => setCameraScale(cameraScale * 1.2);
 $('meta-code-close').onclick = () => $('meta-code-dialog').close();
@@ -527,6 +561,7 @@ metaWork.addEventListener('pointerdown', event => {
     if (event.button !== 0 || event.target.closest('.meta-layer, #meta-edges, .meta-left, .meta-right, .meta-toolbar, .meta-dock, .dialog-head'))
         return;
     panGesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, cameraX, cameraY };
+    cameraInteraction++;
     metaWork.setPointerCapture(event.pointerId);
     metaWork.classList.add('panning');
     event.preventDefault();

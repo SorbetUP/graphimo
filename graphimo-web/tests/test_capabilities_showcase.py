@@ -40,7 +40,8 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
             for p in root_positions.values()
         ]
-        assert max(rect[2] for rect in rectangles) <= 900
+        assert max(rect[2] for rect in rectangles) <= 920
+        assert max(rect[3] for rect in rectangles) <= 780
         for i, a in enumerate(rectangles):
             for b in rectangles[i + 1 :]:
                 assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
@@ -84,11 +85,15 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             "adversarial",
         ]
         assert all(port["annotation"] == "dict" for port in gallery["group"]["inputs"])
-        gallery_node = next(
-            item for item in gallery["instances"] if item["definition"]["kind"] == "node"
-        )
-        assert set(gallery_node["bindings"]) == {"vision", "language", "adversarial"}
-        assert len(gallery["edges"]) == 4
+        gallery_nodes = {
+            item["function"]: item
+            for item in gallery["instances"]
+            if item["definition"]["kind"] == "node"
+        }
+        assert set(gallery_nodes) == {"prepare_gallery", "interactive_gallery"}
+        assert set(gallery_nodes["prepare_gallery"]["bindings"]) == {"vision", "language", "adversarial"}
+        assert set(gallery_nodes["interactive_gallery"]["bindings"]) == {"gallery_data"}
+        assert len(gallery["edges"]) == 5
 
         records = [extensions.load(path.stem) for path in extensions.dir.glob("*.json")]
         assert {item["name"] for item in records} == {

@@ -276,15 +276,32 @@
 }
 
 #meta-edges path {
-    stroke: var(--muted);
+    stroke: var(--primary);
     stroke-width: 2;
     fill: none;
+    opacity: .78;
 }
 
 #meta-edges path.meta-arrow {
     stroke: var(--primary);
     stroke-linecap: round;
     stroke-linejoin: round;
+}
+
+#meta-edges path.meta-wire.residual {
+    stroke: var(--muted);
+    stroke-width: 1.35;
+    stroke-dasharray: 5 5;
+    opacity: .26;
+}
+
+#meta-edges path.meta-arrow.residual {
+    stroke: var(--muted);
+    opacity: .35;
+}
+
+#meta-edges path.edge-halo.residual {
+    opacity: 1;
 }
 
 #meta-edges path.edge-hit {
