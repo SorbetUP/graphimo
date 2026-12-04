@@ -260,8 +260,12 @@ small, .hint { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .port-row .port.output { padding-left: 0; padding-right: 12px; }
 .port-name, .port-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .port-name { flex: 0 0 auto; max-width: 88px; }
-.port-value { color: var(--muted); }
+.port-value { color: var(--muted); position: relative; }
+.port-value[data-tooltip]::after { content: attr(data-tooltip); position: absolute; z-index: 20; top: calc(100% + 5px); left: 0; width: max-content; max-width: 280px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); font: 11px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace; text-align: left; white-space: normal; overflow-wrap: anywhere; opacity: 0; visibility: hidden; pointer-events: none; }
+.port-value[data-tooltip]:hover { overflow: visible; }
+.port-value[data-tooltip]:hover::after { opacity: 1; visibility: visible; }
 .port.output { justify-content: flex-end; text-align: right; }
+.port.output .port-value[data-tooltip]::after { left: auto; right: 0; }
 .port-input-control { flex: 1; min-width: 0; max-width: 60px; width: 100%; font: inherit; background: transparent; border-color: transparent; border-radius: 4px; padding: 2px 3px; }
 .port-input-control:hover, .port-input-control:focus { border-color: var(--line); background: var(--bg); }
 .port-input-control[type=checkbox] { width: 12px; flex: none; }
@@ -327,7 +331,8 @@ dialog::backdrop { background: #10101555; }
 .meta-work.panning { cursor: grabbing; }
 .meta-left, .meta-right { position: absolute; z-index: 3; right: 8px; top: 68px; bottom: 56px; width: var(--drawer-width); border: 1px solid var(--line); border-radius: 11px; box-shadow: var(--shadow); }
 .meta-left { left: 8px; right: auto; }
-.meta-left .meta-palette { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 0; height: min(42vh, 340px); min-height: 150px; max-height: none; flex: none; padding: 2px 8px 34px 0; scroll-padding-block: 4px; scroll-snap-type: y mandatory; overscroll-behavior: contain; scrollbar-gutter: stable; overflow-x: hidden; overflow-y: auto; align-content: start; }
+.meta-left .meta-palette { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 0; height: min(54vh, 480px); min-height: 150px; max-height: none; flex: none; padding: 2px 8px 24px 0; scroll-padding-block: 8px; scroll-snap-type: y mandatory; overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--muted) transparent; overflow-x: hidden; overflow-y: auto; align-content: start; }
+.meta-left .meta-palette-hint { padding: 4px 8px 0 0; color: var(--muted); font-size: 10px; }
 .meta-left .meta-palette-row { display: grid; flex: none; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: 100%; min-width: 0; scroll-snap-align: start; scroll-snap-stop: always; }
 .meta-left .meta-palette button { width: 100%; min-width: 0; max-width: 100%; min-height: 34px; margin: 0; padding: 6px 8px; line-height: 1.2; text-align: left; justify-content: flex-start; }
 .meta-left .meta-parameters-heading { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); }

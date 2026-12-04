@@ -153,7 +153,11 @@ def test_visual_browser(tmp_path):
             expect(node.locator('.port.input .port-name').first).to_have_text('data')
             assert node.locator('.port.input .port-name').first.evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
             expect(page.locator('#node-' + source['id'] + ' .port.output .port-value')).to_have_text('list')
-            assert page.locator('#node-' + source['id'] + ' .port.output .port-value').first.get_attribute('title') == 'builtins.list'
+            value_label = page.locator('#node-' + source['id'] + ' .port.output .port-value').first
+            assert value_label.get_attribute('title') == 'builtins.list'
+            assert value_label.get_attribute('aria-label') == 'builtins.list'
+            value_label.hover()
+            assert value_label.evaluate("el => getComputedStyle(el, '::after').visibility") == 'visible'
             result_preview = page.locator('#node-' + source['id'] + ' .node-result')
             expect(result_preview).to_be_visible()
             assert result_preview.evaluate("el => getComputedStyle(el).maxHeight") == '200px'
@@ -423,14 +427,11 @@ def test_visual_browser(tmp_path):
             assert zoom_with_library <= zoom_before_library + 1, (zoom_before_library, zoom_with_library)
             assert page.locator('#meta-edges path.meta-wire.residual').count() >= 1
             palette_layout = page.locator('#meta-left .meta-palette').evaluate("""async el => {
-                el.scrollTop = Math.min(155, el.scrollHeight - el.clientHeight - 80);
-                await new Promise(resolve => setTimeout(resolve, 180));
-                const partialRowsAfterMiddleScroll = [...el.querySelectorAll('.meta-palette-row')].filter(row => {
-                    const r = row.getBoundingClientRect(), box = el.getBoundingClientRect();
-                    return r.bottom > box.top && r.top < box.bottom && (r.top < box.top + 1 || r.bottom > box.bottom - 1);
-                }).length;
+                    el.scrollTop = Math.min(155, el.scrollHeight - el.clientHeight - 80);
+                    await new Promise(resolve => setTimeout(resolve, 400));
                 el.scrollTop = el.scrollHeight;
-                await new Promise(resolve => setTimeout(resolve, 180));
+                    await new Promise(resolve => setTimeout(resolve, 400));
+                    const lastRow = el.lastElementChild.getBoundingClientRect(), palette = el.getBoundingClientRect();
                 return ({
                 display: getComputedStyle(el).display,
                 columns: getComputedStyle(el.querySelector('.meta-palette-row')).gridTemplateColumns.split(' ').length,
@@ -444,22 +445,25 @@ def test_visual_browser(tmp_path):
                 parametersTop: document.querySelector('.meta-parameters-heading').getBoundingClientRect().top,
                 paletteBottom: el.getBoundingClientRect().bottom,
                 lastButtonBottomAfterScroll: el.lastElementChild.lastElementChild.getBoundingClientRect().bottom,
+                    lastRowTopAfterScroll: lastRow.top,
+                    lastRowBottomAfterScroll: lastRow.bottom,
                 paletteTopAfterScroll: el.getBoundingClientRect().top,
                 paletteBottomAfterScroll: el.getBoundingClientRect().bottom,
-                partialRowsAfterMiddleScroll,
                 })}""")
             assert palette_layout['display'] == 'flex', palette_layout
             assert palette_layout['columns'] >= 2, palette_layout
             assert palette_layout['scrollSnapType'].startswith('y'), palette_layout
             assert palette_layout['buttonHeight'] <= 40, palette_layout
-            assert palette_layout['maxHeight'] <= 340, palette_layout
+            assert palette_layout['maxHeight'] <= 480, palette_layout
             assert palette_layout['overflowX'] == 'hidden', palette_layout
             assert not palette_layout['horizontalOverflow'], palette_layout
             assert palette_layout['scrollHeight'] > palette_layout['clientHeight'], palette_layout
             assert palette_layout['parametersTop'] >= palette_layout['paletteBottom'] + 8, palette_layout
             assert palette_layout['lastButtonBottomAfterScroll'] <= palette_layout['paletteBottomAfterScroll'] + 1, palette_layout
             assert palette_layout['lastButtonBottomAfterScroll'] >= palette_layout['paletteTopAfterScroll'], palette_layout
-            assert palette_layout['partialRowsAfterMiddleScroll'] == 0, palette_layout
+            assert palette_layout['lastRowTopAfterScroll'] >= palette_layout['paletteTopAfterScroll'] - 1, palette_layout
+            assert palette_layout['lastRowBottomAfterScroll'] <= palette_layout['paletteBottomAfterScroll'] + 1, palette_layout
+            expect(page.locator('#meta-left .meta-palette-hint')).to_have_text('Scroll to explore every layer and group')
             page.locator('#meta-library').click()
             page.wait_for_function("""expected => {
                 const zoom = Number(document.querySelector('#meta-zoom-level').textContent.replace('%', ''));

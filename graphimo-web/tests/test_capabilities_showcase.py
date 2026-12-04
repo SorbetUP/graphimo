@@ -6,7 +6,49 @@ import sys
 from graphimo_web.extensions import ExtensionManager
 from graphimo_web.project import Project
 from graphimo_web.scopes import ScopeManager
-from examples.capabilities_showcase import create
+from examples.capabilities_showcase import NODE_SOURCE, create
+
+
+def test_gallery_rows_keep_measured_metrics_and_compact_labels():
+    namespace = {}
+    exec(compile(NODE_SOURCE, "<capabilities-nodes>", "exec"), namespace)
+    vision = {
+        "vision": {
+            "experiment": "Digits · multi-task + FGSM",
+            "accuracy": 0.91,
+            "fgsm_accuracy": 0.68,
+            "fgsm_epsilon": 0.12,
+            "robustness_curve": [],
+        },
+        "mae": {
+            "experiment": "Digits · masked image reconstruction",
+            "final_masked_mse": 0.17,
+            "examples": 8,
+        },
+    }
+    language = {"report": {"experiment": "Tiny Llama", "token_accuracy": 0.72, "perplexity": 4.2}}
+    adversarial = {
+        "report": {
+            "experiment": "Digits · GAN",
+            "generator_loss": 0.31,
+            "real_detection_accuracy": 0.84,
+        },
+        "figure": None,
+    }
+
+    rows = namespace["prepare_gallery"](vision, language, adversarial)["rows"]
+
+    assert [row["architecture"] for row in rows] == [
+        "Multi-head MLP",
+        "Self-attention",
+        "Tiny Llama",
+        "Generator / discriminator",
+    ]
+    assert rows[0]["display_result"] == "clean 0.910 · FGSM ε=0.12 0.680"
+    assert rows[1]["display_result"] == "masked MSE 0.1700 · 8 images"
+    assert rows[2]["display_result"] == "token acc 0.720 · PPL 4.20"
+    assert rows[3]["display_result"] == "G loss 0.310 · real detect 0.840"
+    assert "display(pd.DataFrame(display_rows))" in NODE_SOURCE
 
 
 def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path):

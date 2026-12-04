@@ -373,7 +373,11 @@ function render(fit = false) {
     }
     search.oninput = renderPalette;
     renderPalette();
-    left.append(palette, el('h4', 'meta-parameters-heading', 'Model parameters'));
+    left.append(
+        palette,
+        el('div', 'meta-palette-hint', 'Scroll to explore every layer and group'),
+        el('h4', 'meta-parameters-heading', 'Model parameters'),
+    );
     for (const p of model.external_parameters || [])
         parameter(left, p.name, p.default, value => intent('set_model_parameter', { name: p.id, value }));
     const pos = depthPositions();

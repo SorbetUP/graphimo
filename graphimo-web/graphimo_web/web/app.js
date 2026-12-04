@@ -659,8 +659,10 @@ function renderNodes() {
                 // expressions remain available on hover for diagnostics.
                 const label = value?.summary || summary || (preview && preview !== type && !qualifiedType ? preview : shortType || output.name);
                 const valueLabel = el('span', 'port-value', label);
-                valueLabel.title = value?.summary || preview || label;
-                valueLabel.setAttribute('aria-label', String(valueLabel.title));
+                const detail = String(value?.summary || preview || label);
+                valueLabel.title = detail;
+                valueLabel.dataset.tooltip = detail;
+                valueLabel.setAttribute('aria-label', detail);
                 right.append(valueLabel, makeHandle(n, 'out', output.name, index));
                 right.title = `${type} · ${output.name}${preview ? ` = ${preview}` : ''}`;
             }
