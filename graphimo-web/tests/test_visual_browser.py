@@ -60,7 +60,15 @@ def test_visual_browser(tmp_path):
         project.close()
     # Deterministic UI-only fixtures. This does not claim successful kernel execution.
     source = next(n for n in state['instances'] if n['function'] == 'generate')
-    source['runtime'] = {'status': 'valid', 'ports': [{'type': 'list', 'text': 'builtins.list'}], 'outputs': [{'application/json': [1, 2, 3]}]}
+    source['runtime'] = {
+        'status': 'valid',
+        'ports': [{'type': 'list', 'text': 'builtins.list'}],
+        'outputs': [{'application/vnd.graphimo.table+json': {
+            'columns': ['Model', 'Metrics'],
+            'rows': [['Tiny Llama', 'Tok 0.2813 · PPL 7.7']],
+            'total_rows': 1,
+        }}, {'image/svg+xml': '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="800"><rect width="500" height="800" fill="#78a"/></svg>'}],
+    }
     source['history'] = [{'id': 'snapshot-12345678', 'at': 1796000000, 'seconds': 1.25, 'restorable': True, 'ports': source['runtime']['ports']}]
     target = next(n for n in state['instances'] if n['function'] == 'normalize')
     target['runtime'] = {'status': 'idle', 'ports': [{'type': 'list', 'text': 'builtins.list'}], 'outputs': []}
@@ -107,6 +115,11 @@ def test_visual_browser(tmp_path):
             ])
         elif path == '/api/presets/install':
             route.fulfill(json={'preset': 'digits_mlp', 'ids': ['preset000'], 'functions': ['load_digits']})
+        elif path == '/api/export/python':
+            route.fulfill(body=b'PK\x03\x04demo', headers={
+                'Content-Type': 'application/zip',
+                'Content-Disposition': 'attachment; filename="graphimo-python-project.zip"',
+            })
         elif path == '/api/artifacts':
             route.fulfill(json={'items': [{'artifact_id': 'a' * 64, 'kind': 'dataset', 'size_bytes': 1536, 'created_unix': 1796000000, 'pins': ['demo']}], 'next_cursor': None})
         elif path in ('/api/bootstrap', '/api/state', '/api/meta/view'):
@@ -136,6 +149,52 @@ def test_visual_browser(tmp_path):
                     pytest.skip('Browser environment policy blocks offline navigation too.')
                 raise
             expect(page.locator('.node')).to_have_count(len(state['instances']))
+            page.locator('#more-btn').click()
+            page.locator('#fit-menu').click()
+            fit_metrics = page.evaluate("""() => {
+                const canvas = document.querySelector('#canvas').getBoundingClientRect();
+                const nodes = [...document.querySelectorAll('.node')].map(node => node.getBoundingClientRect());
+                const left = Math.min(...nodes.map(rect => rect.left));
+                const right = Math.max(...nodes.map(rect => rect.right));
+                return {
+                    contained: nodes.every(rect => rect.left >= canvas.left - 1 && rect.right <= canvas.right + 1
+                        && rect.top >= canvas.top - 1 && rect.bottom <= canvas.bottom + 1),
+                    widthFill: (right - left) / canvas.width,
+                };
+            }""")
+            assert fit_metrics['contained'], fit_metrics
+            assert .80 <= fit_metrics['widthFill'] <= .99, fit_metrics
+            # Explicit Fit uses the canvas area left of an already-open drawer,
+            # just like the automatic fit triggered when opening the drawer.
+            page.locator('#add-tool').click()
+            drawer = page.locator('#library')
+            expect(drawer).to_be_visible()
+            page.locator('#more-btn').click()
+            page.locator('#fit-menu').click()
+            drawer_fit = page.evaluate("""() => {
+                const canvas = document.querySelector('#canvas').getBoundingClientRect();
+                const drawer = document.querySelector('#library').getBoundingClientRect();
+                const nodes = [...document.querySelectorAll('.node')].map(node => node.getBoundingClientRect());
+                return {
+                    contained: nodes.every(rect => rect.left >= canvas.left - 1 && rect.right <= drawer.left - 8
+                        && rect.top >= canvas.top - 1 && rect.bottom <= canvas.bottom + 1),
+                    drawerVisible: drawer.width > 0 && drawer.left < innerWidth,
+                };
+            }""")
+            assert drawer_fit['drawerVisible'] and drawer_fit['contained'], drawer_fit
+            page.locator('#collapse-library').click()
+            preview_image = page.locator('#node-' + source['id'] + ' .node-result img')
+            expect(preview_image).to_be_visible()
+            assert page.evaluate("""() => {
+                const image = document.querySelector('.node-result img');
+                return Number.parseFloat(getComputedStyle(image).maxHeight) <= 240;
+            }""")
+            page.locator('#node-' + source['id'] + ' .node-expand').click()
+            expect(page.locator('#result-dialog')).to_be_visible()
+            assert page.locator('#result-dialog .node-result img').evaluate(
+                "el => Number.parseFloat(getComputedStyle(el).maxHeight) <= innerHeight * .7 + 1"
+            )
+            page.locator('#result-close').click()
             node = page.locator('#node-' + target['id'])
             expect(node.locator('.node-heading small')).to_have_count(0)
             expect(node.locator('.node-status')).to_have_count(0)
@@ -161,6 +220,11 @@ def test_visual_browser(tmp_path):
             result_preview = page.locator('#node-' + source['id'] + ' .node-result')
             expect(result_preview).to_be_visible()
             assert result_preview.evaluate("el => getComputedStyle(el).maxHeight") == '200px'
+            metric_cell = result_preview.locator('.table-view tbody td').nth(1)
+            expect(metric_cell).to_have_text('Tok 0.2813 · PPL 7.7')
+            assert metric_cell.evaluate("el => getComputedStyle(el).whiteSpace") == 'normal'
+            assert metric_cell.get_attribute('title') == 'Tok 0.2813 · PPL 7.7'
+            assert metric_cell.get_attribute('aria-label') == 'Tok 0.2813 · PPL 7.7'
             expect(result_preview.locator('.node-output-tools')).to_have_count(0)
             expect(result_preview.get_by_text('Output', exact=True)).to_have_count(0)
             expect(node.locator('.node-resize')).to_have_count(1)
@@ -306,10 +370,14 @@ def test_visual_browser(tmp_path):
             page.locator('#more-btn').click()
             page.locator('#theme-toggle').click()  # light -> dark
             expect(page.locator('html')).to_have_attribute('data-theme', 'dark')
+            page.locator('#more-btn').click()
+            with page.expect_download() as exported:
+                page.locator('#export-python').click()
+            assert exported.value.suggested_filename == 'graphimo-python-project.zip'
             if screenshot_dir:
                 page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-dark.png'))
             meta = page.locator('.node[data-kind="meta"]')
-            page.set_viewport_size({'width': 1024, 'height': 768})
+            page.set_viewport_size({'width': 768, 'height': 1024})
             meta.locator('.node-header strong').dblclick()
             expect(page.locator('#meta-dialog')).to_be_visible()
             expect(page.locator('.meta-layer')).to_have_count(len(model['elements']))
@@ -365,6 +433,48 @@ def test_visual_browser(tmp_path):
             page.get_by_role('button', name='Focus layer').click()
             focused_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             assert focused_zoom >= 45, focused_zoom
+            focused_context = page.evaluate("""model => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const selected = document.querySelector('.meta-layer.active');
+                const ids = new Set([selected.dataset.element]);
+                for (const edge of model.edges || []) {
+                    if (edge.source.element_id === selected.dataset.element) ids.add(edge.target.element_id);
+                    if (edge.target.element_id === selected.dataset.element) ids.add(edge.source.element_id);
+                }
+                const bounds = [...ids].map(id => document.querySelector(`.meta-layer[data-element="${id}"]`))
+                    .filter(Boolean).map(el => el.getBoundingClientRect());
+                const visible = [...document.querySelectorAll('.meta-layer:not(.focus-hidden)')];
+                const hidden = [...document.querySelectorAll('.meta-layer.focus-hidden')];
+                const visibleEdges = [...document.querySelectorAll('#meta-edges .meta-wire')];
+                return bounds.every(r => r.left >= work.left - 1 && r.right <= work.right + 1
+                    && r.top >= work.top + 59 && r.bottom <= work.bottom - 55)
+                    && visible.length === ids.size
+                    && hidden.length === model.elements.length - ids.size
+                    && visibleEdges.length === model.edges.filter(edge =>
+                        ids.has(edge.source.element_id) && ids.has(edge.target.element_id)).length;
+            }""", model)
+            assert focused_context, 'Focus should show only the selected layer and direct neighbors, with the full neighborhood in the safe work area'
+            page.get_by_role('button', name='View generated Python').click()
+            expect(page.locator('#meta-code-dialog')).to_be_visible()
+            code_dialog_width = page.evaluate("""() => ({dialog: document.querySelector('#meta-code-dialog').clientWidth, viewport: innerWidth})""")
+            assert code_dialog_width['dialog'] >= code_dialog_width['viewport'] * .9, code_dialog_width
+            wrapped = page.locator('#meta-code').evaluate("el => ({scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, whiteSpace: getComputedStyle(el).whiteSpace, overflowWrap: getComputedStyle(el).overflowWrap})")
+            assert wrapped['scrollWidth'] <= wrapped['clientWidth'] + 1, wrapped
+            assert wrapped['whiteSpace'] == 'pre-wrap' and wrapped['overflowWrap'] == 'anywhere', wrapped
+            page.locator('#meta-code-wrap').click()
+            code_fit = page.locator('#meta-code').evaluate("el => { el.scrollLeft = el.scrollWidth; return {scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, scrollLeft: el.scrollLeft, whiteSpace: getComputedStyle(el).whiteSpace, overflowX: getComputedStyle(el).overflowX}; }")
+            assert code_fit['scrollWidth'] > code_fit['clientWidth'], code_fit
+            assert code_fit['scrollLeft'] > 0, code_fit
+            assert code_fit['whiteSpace'] == 'pre' and code_fit['overflowX'] == 'auto', code_fit
+            page.locator('#meta-code-close').click()
+            expect(page.locator('#meta-focus-toggle')).to_have_text('Show full graph')
+            page.locator('#meta-focus-toggle').click()
+            expect(page.locator('.meta-layer.focus-hidden')).to_have_count(0)
+            expect(page.locator('#meta-edges .meta-wire')).to_have_count(len(model['edges']))
+            expect(page.locator('#meta-focus-toggle')).to_have_text('Focus layer')
+            page.locator('#meta-focus-toggle').click()
+            page.wait_for_function("document.querySelectorAll('.meta-layer.focus-hidden').length > 0")
+            focused_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             toolbar_tops = page.locator('.meta-toolbar button').evaluate_all(
                 "els => els.map(el => el.getBoundingClientRect().top)"
             )
@@ -390,6 +500,8 @@ def test_visual_browser(tmp_path):
             assert page.locator('#meta-world').get_attribute('style') != pan_before
             page.locator('#meta-fit').click()
             page.locator('#meta-zoom-out').click()
+            expect(page.locator('.meta-layer.focus-hidden')).to_have_count(0)
+            expect(page.locator('#meta-edges .meta-wire')).to_have_count(len(model['edges']))
             zoomed_out = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             assert zoomed_out < fitted_zoom, (fitted_zoom, zoomed_out)
             page.locator('#meta-zoom-in').click()

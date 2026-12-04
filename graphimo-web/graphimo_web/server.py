@@ -8,13 +8,14 @@ import webbrowser
 from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import FileResponse, JSONResponse, HTMLResponse
+from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from .project import Project
 from .source import GraphError
 from .scopes import ScopeManager
 from .extensions import ExtensionManager
 from . import presets
+from .python_export import python_project_archive
 
 
 def artifact_roles(history):
@@ -204,6 +205,16 @@ def create_app(project: Project, token=None):
     @app.get("/api/state")
     def state():
         return project.view()
+
+    @app.get("/api/export/python")
+    def export_python():
+        with project.lock:
+            archive = python_project_archive(project)
+        return Response(
+            archive,
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="graphimo-python-project.zip"'},
+        )
 
     @app.post("/api/edit/{op}")
     def edit(op: str, data: dict):

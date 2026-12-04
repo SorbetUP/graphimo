@@ -1,13 +1,14 @@
 import { icon, iconButton, routeWireAroundBoxes, edgePath } from './appearance.js';
 import { request } from './api.js';
 import { byId as $, element as el } from './dom.js';
+import { assignMetaPositions, inputPortSide } from './meta_layout.js';
 function button(text, fn, disabled = false) {
     const b = el('button', '', text);
     b.disabled = disabled;
     b.onclick = fn;
     return b;
 }
-let model = null, selected = null, pending = null, owner = null, positions = {}, gesture = null, cameraScale = 1, cameraX = 0, cameraY = 0, panGesture = null, drawerCameraRestore = null, cameraInteraction = 0, drawerGeneration = 0, onChange = () => {
+let model = null, selected = null, pending = null, owner = null, positions = {}, gesture = null, cameraScale = 1, cameraX = 0, cameraY = 0, panGesture = null, drawerCameraRestore = null, cameraInteraction = 0, drawerGeneration = 0, focusIds = null, onChange = () => {
 }, refreshRoot = () => {
 };
 const META_TOP_INSET = 60;
@@ -18,6 +19,19 @@ function applyCamera() {
     $('meta-zoom-level').textContent = Math.round(cameraScale * 100) + '%';
     work.style.overflow = 'hidden';
     requestAnimationFrame(redrawEdges);
+}
+function clearLayerFocus() {
+    focusIds = null;
+    for (const card of document.querySelectorAll('.meta-layer.focus-hidden'))
+        card.classList.remove('focus-hidden');
+    updateFocusControl();
+}
+function updateFocusControl() {
+    const control = document.getElementById('meta-focus-toggle');
+    if (!control)
+        return;
+    control.textContent = focusIds ? 'Show full graph' : 'Focus layer';
+    control.onclick = focusIds ? fitByUser : focusSelected;
 }
 function setCameraScale(nextScale) {
     cameraInteraction++;
@@ -33,6 +47,8 @@ function setCameraScale(nextScale) {
 }
 function fitLayers() {
     if (!model) return;
+    // Fit is the explicit return from a local layer focus to the full graph.
+    clearLayerFocus();
     const work = $('meta-work'), world = $('meta-world');
     const width = Number.parseFloat(world.style.width) || 500;
     const height = Number.parseFloat(world.style.height) || 400;
@@ -61,7 +77,7 @@ function cameraNeedsFit() {
     const safe = work.getBoundingClientRect();
     const top = safe.top + META_TOP_INSET;
     const bottom = safe.bottom - 60;
-    return [...document.querySelectorAll('.meta-layer')].some(card => {
+    return [...document.querySelectorAll('.meta-layer:not(.focus-hidden)')].some(card => {
         const rect = card.getBoundingClientRect();
         return rect.left < safe.left + 8 || rect.right > safe.right - 8
             || rect.top < top || rect.bottom > bottom;
@@ -125,17 +141,40 @@ function focusSelected() {
     if (!selected || !model)
         return;
     const work = $('meta-work');
-    const card = [...document.querySelectorAll('.meta-layer')].find(item => item.dataset.element === selected);
-    if (!card)
+    const cards = new Map([...document.querySelectorAll('.meta-layer')].map(card => [card.dataset.element, card]));
+    const nextFocusIds = new Set([selected]);
+    for (const edge of model.edges || []) {
+        if (edge.source.element_id === selected) nextFocusIds.add(edge.target.element_id);
+        if (edge.target.element_id === selected) nextFocusIds.add(edge.source.element_id);
+    }
+    // Focus is a true local view: hide unrelated cards and their wires instead
+    // of leaving partially clipped cards beneath the inspector or bottom dock.
+    // Fit layers restores the complete scope.
+    focusIds = nextFocusIds;
+    for (const [id, card] of cards) {
+        card.classList.toggle('focus-hidden', !nextFocusIds.has(id));
+    }
+    updateFocusControl();
+    const focusCards = [...focusIds].map(id => cards.get(id)).filter(Boolean);
+    if (!focusCards.length)
         return;
     cameraInteraction++;
-    const worldRect = $('meta-world').getBoundingClientRect(), cardRect = card.getBoundingClientRect();
-    const worldX = (cardRect.left + cardRect.width / 2 - worldRect.left) / cameraScale;
-    const worldY = (cardRect.top + cardRect.height / 2 - worldRect.top) / cameraScale;
-    cameraScale = Math.min(1, Math.max(.45, cameraScale));
-    cameraX = work.clientWidth / 2 - worldX * cameraScale;
-    cameraY = work.clientHeight / 2 - META_TOP_INSET - worldY * cameraScale;
+    const bounds = focusCards.reduce((result, card) => {
+        const x = Number.parseFloat(card.style.left) || 0, y = Number.parseFloat(card.style.top) || 0;
+        return {
+            left: Math.min(result.left, x), top: Math.min(result.top, y),
+            right: Math.max(result.right, x + card.offsetWidth),
+            bottom: Math.max(result.bottom, y + card.offsetHeight),
+        };
+    }, { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity });
+    const availableWidth = Math.max(1, work.clientWidth - 64);
+    const availableHeight = Math.max(1, work.clientHeight - META_TOP_INSET - 60 - 64);
+    cameraScale = Math.min(1, availableWidth / (bounds.right - bounds.left), availableHeight / (bounds.bottom - bounds.top));
+    const centerX = (bounds.left + bounds.right) / 2, centerY = (bounds.top + bounds.bottom) / 2;
+    cameraX = work.clientWidth / 2 - centerX * cameraScale;
+    cameraY = work.clientHeight / 2 - META_TOP_INSET - centerY * cameraScale;
     applyCamera();
+    redrawEdges();
 }
 function toggleMetaDrawer(name, id) {
     showMetaDrawer($(id).classList.contains('hidden') ? name : null);
@@ -151,6 +190,7 @@ export async function openMeta(id, instance, notify, refresh) {
     refreshRoot = refresh;
     selected = null;
     pending = null;
+    focusIds = null;
     model = await request('meta/view', { id });
     cameraScale = 1;
     cameraX = 0;
@@ -183,6 +223,7 @@ async function openScope(scope) {
         model = await request('meta/view', { id: model.id, scope });
         selected = null;
         pending = null;
+        focusIds = null;
         render(true);
     }
     catch (e) {
@@ -216,54 +257,10 @@ function parameter(parent, label, value, handler, disabled = false) {
     parent.append(l);
 }
 function depthPositions() {
-    const elements = model.elements || [], edges = model.edges || [], depths = {};
-    for (const e of elements)
-        depths[e.id] = 0;
-    for (let i = 0; i < elements.length; i++) {
-        let updated = false;
-        for (const e of edges) {
-            const a = e.source.element_id, b = e.target.element_id;
-            if (a in depths && b in depths && depths[b] < depths[a] + 1 && depths[a] < elements.length - 1) {
-                depths[b] = depths[a] + 1;
-                updated = true;
-            }
-        }
-        if (!updated)
-            break;
-    }
-    const rows = {}, counts = {}, bandRows = {}, bandTop = {};
     const key = model.id + ':' + model.scope;
-    positions[key] ??= {};
-    const pos = positions[key];
-    const maxDepth = Math.max(0, ...Object.values(depths));
-    // Keep deep model graphs within a readable canvas width. More than five
-    // columns makes attention scopes too wide; fewer adds needless scroll height.
-    const wrapColumns = maxDepth >= 10 ? 5 : 0;
-    if (wrapColumns) {
-        for (const e of elements)
-            counts[depths[e.id]] = (counts[depths[e.id]] || 0) + 1;
-        for (const [depth, count] of Object.entries(counts)) {
-            const band = Math.floor(Number(depth) / wrapColumns);
-            bandRows[band] = Math.max(bandRows[band] || 0, count);
-        }
-        let y = 25;
-        for (let band = 0; band <= Math.floor(maxDepth / wrapColumns); band++) {
-            bandTop[band] = y;
-            y += (bandRows[band] || 1) * 175 + 60;
-        }
-    }
-    for (const e of elements) {
-        let d = depths[e.id], row = rows[d] || 0;
-        rows[d] = row + 1;
-        let automatic = { x: 22 + d * 302, y: 25 + row * 175 };
-        if (wrapColumns) {
-            const band = Math.floor(d / wrapColumns), slot = d % wrapColumns;
-            const column = band % 2 ? wrapColumns - 1 - slot : slot;
-            automatic = { x: 22 + column * 302, y: bandTop[band] + row * 175 };
-        }
-        pos[e.id] ??= model.layout?.[e.id] || automatic;
-    }
-    return pos;
+    const result = assignMetaPositions(model, window.innerWidth, positions[key] || {});
+    positions[key] = result.positions;
+    return positions[key];
 }
 function portId(e, k, p) {
     return `meta-${e}-${k}-${p}`;
@@ -274,7 +271,7 @@ function redrawEdges() {
         return;
     svg.replaceChildren();
     const wr = world.getBoundingClientRect();
-    const cards = [...document.querySelectorAll('.meta-layer')].map(card => {
+    const cards = [...document.querySelectorAll('.meta-layer:not(.focus-hidden)')].map(card => {
         const rect = card.getBoundingClientRect();
         return {
             id: card.dataset.element,
@@ -288,6 +285,8 @@ function redrawEdges() {
     const residualEdges = document.createElementNS(svg.namespaceURI, 'g');
     const mainEdges = document.createElementNS(svg.namespaceURI, 'g');
     for (const e of model.edges || []) {
+        if (focusIds && (!focusIds.has(e.source.element_id) || !focusIds.has(e.target.element_id)))
+            continue;
         const a = $(portId(e.source.element_id, 'out', e.source.port)), b = $(portId(e.target.element_id, 'in', e.target.port));
         if (!a || !b)
             continue;
@@ -308,9 +307,9 @@ function redrawEdges() {
         const residual = distance > 420 || (route.points?.length > 5);
         const edgeLayer = residual ? residualEdges : mainEdges;
         const halo = edgePath(edgeLayer, d, residual ? 'edge-halo residual' : 'edge-halo');
-        halo.style.strokeWidth = `${(residual ? 3.4 : 6) / cameraScale}px`;
+        halo.style.strokeWidth = `${(residual ? 2 : 4.2) / cameraScale}px`;
         const wire = edgePath(edgeLayer, d, residual ? 'meta-wire residual' : 'meta-wire');
-        wire.style.strokeWidth = `${(residual ? 0.9 : 1.8) / cameraScale}px`;
+        wire.style.strokeWidth = `${(residual ? 0.75 : 1.45) / cameraScale}px`;
         const head = edgePath(edgeLayer, arrow, residual ? 'meta-arrow residual' : 'meta-arrow');
         head.style.strokeWidth = `${(residual ? 1.8 : 2.5) / cameraScale}px`;
         for (const hit of [false, true]) {
@@ -398,6 +397,7 @@ function render(fit = false) {
     for (const e of model.elements || []) {
         const p = pos[e.id], card = el('article', 'meta-layer' + (selected === e.id ? ' active' : ''));
         card.dataset.element = e.id;
+        card.classList.toggle('focus-hidden', !!focusIds && !focusIds.has(e.id));
         card.style.left = p.x + 'px';
         card.style.top = p.y + 'px';
         const head = el('div', 'layer-head');
@@ -426,6 +426,8 @@ function render(fit = false) {
             request('meta/layout', { id: model.id, scope: model.scope, element: e.id, ...pos[e.id] }).catch(err => onChange(err.message, true));
         };
         card.onclick = () => {
+            clearLayerFocus();
+            redrawEdges();
             selected = e.id;
             for (const c of nodes.children)
                 c.classList.toggle('active', c.dataset.element === selected);
@@ -433,11 +435,19 @@ function render(fit = false) {
             showMetaDrawer('inspector');
         };
         for (let index = 0; index < Math.max(1, e.inputs.length, e.outputs.length); index++) {
-            const ports = el('div', 'port-row');
+            const inputPort = e.inputs[index], outputPort = e.outputs[index];
+            // If a terminal input is fed from a branch on the right, put its
+            // socket on the right edge too. This lets a value branch enter its
+            // merge vertically without routing around the whole operator graph.
+            const inputFromRight = inputPortSide(model, pos, e, index) === 'right';
+            const ports = el('div', 'port-row' + (inputFromRight ? ' incoming-right' : ''));
             for (const k of ['in', 'out']) {
                 const port = (k === 'in' ? e.inputs : e.outputs)[index];
-                if (!port) { ports.append(el('div', 'port')); continue; }
-                const row = el('div', 'port ' + (k === 'in' ? 'input' : 'output')), h = el('button', 'handle ' + k + (pending?.id === e.id && pending?.port === port.name ? ' pending' : ''));
+                if (!port) {
+                    if (!(inputFromRight && k === 'out')) ports.append(el('div', 'port'));
+                    continue;
+                }
+                const row = el('div', 'port ' + (k === 'in' ? 'input' : 'output') + (inputFromRight && k === 'in' ? ' incoming-right' : '')), h = el('button', 'handle ' + k + (pending?.id === e.id && pending?.port === port.name ? ' pending' : ''));
                 h.id = portId(e.id, k, port.name);
                 h.title = `${k} ${port.name}`;
                 h.setAttribute('aria-label', h.title);
@@ -492,7 +502,9 @@ function renderInspector(right) {
     const e = model.elements?.find(x => x.id === selected);
     if (e) {
         right.append(el('h4', '', 'Layer'), el('strong', '', e.name), el('p', 'meta-small', e.kind));
-        right.append(button('Focus layer', focusSelected));
+        const focusButton = button(focusIds ? 'Show full graph' : 'Focus layer', focusIds ? fitByUser : focusSelected);
+        focusButton.id = 'meta-focus-toggle';
+        right.append(focusButton);
         for (const p of e.parameters || []) {
             parameter(right, p.name + (p.binding ? ' → ' + p.binding : ''), p.value, value => e.group_id ? intent('set_group_repeat', { instance_id: e.id, repeat: value }) : intent('set_element_parameter', { element_id: e.id, parameter: p.name, value }), !!p.binding);
         }
@@ -571,7 +583,14 @@ $('meta-materialize').onclick = () => edit('materialize');
 $('meta-fit').onclick = fitByUser;
 $('meta-zoom-out').onclick = () => setCameraScale(cameraScale / 1.2);
 $('meta-zoom-in').onclick = () => setCameraScale(cameraScale * 1.2);
-$('meta-code-close').onclick = () => $('meta-code-dialog').close();
+    $('meta-code-wrap').onclick = () => {
+        const code = $('meta-code');
+        const wrap = !code.classList.contains('wrap-lines');
+        code.classList.toggle('wrap-lines', wrap);
+        $('meta-code-wrap').setAttribute('aria-pressed', String(wrap));
+        $('meta-code-wrap').textContent = `Wrap lines: ${wrap ? 'on' : 'off'}`;
+    };
+    $('meta-code-close').onclick = () => $('meta-code-dialog').close();
 
 const metaWork = $('meta-work');
 metaWork.addEventListener('pointerdown', event => {

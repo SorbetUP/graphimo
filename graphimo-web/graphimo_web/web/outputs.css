@@ -52,6 +52,11 @@
     white-space: nowrap;
 }
 
+.node-result .table-view td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 .json-tree summary {
     cursor: pointer;
     font-size: 11px;
@@ -279,7 +284,7 @@
     stroke: var(--primary);
     stroke-width: 2;
     fill: none;
-    opacity: .78;
+    opacity: .68;
 }
 
 #meta-edges path.meta-arrow {
@@ -324,6 +329,10 @@
     outline: 1px solid var(--primary);
 }
 
+.meta-layer.focus-hidden {
+    display: none !important;
+}
+
 .meta-layer .layer-head {
     border-radius: 10px 10px 0 0;
     font-weight: 600;
@@ -335,6 +344,22 @@
 
 .meta-layer .port {
     font-size: 11px;
+}
+
+.meta-layer .port-row.incoming-right {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.meta-layer .port.input.incoming-right {
+    justify-content: flex-end;
+    padding-right: 12px;
+    padding-left: 0;
+    text-align: right;
+}
+
+.meta-layer .port.input.incoming-right .handle.in {
+    right: -5px;
+    left: auto;
 }
 
 .meta-layer .layer-shape {
@@ -350,6 +375,21 @@
     font: 11px/1.5 monospace;
     max-height: 280px;
     overflow: auto;
+}
+
+#meta-code {
+    display: block;
+    width: 100%;
+    max-width: min(94vw, 1100px);
+    box-sizing: border-box;
+    white-space: pre;
+    overflow-wrap: normal;
+    tab-size: 4;
+}
+
+#meta-code.wrap-lines {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
 .meta-toolbar {

@@ -109,8 +109,13 @@ export function renderTable(table, expanded = false) {
         const body = make('tbody');
         for (const row of data.slice(page * pageSize, (page + 1) * pageSize)) {
             const tr = make('tr');
-            for (const v of row)
-                tr.append(make('td', '', v === null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v)));
+            for (const v of row) {
+                const text = v === null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+                const cell = make('td', '', text);
+                cell.title = text;
+                cell.setAttribute('aria-label', text);
+                tr.append(cell);
+            }
             body.append(tr);
         }
         t.append(body);

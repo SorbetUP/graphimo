@@ -25,3 +25,19 @@ export async function request(path, data) {
     }
     return r.json();
 }
+
+export async function download(path, filename) {
+    const r = await fetch('/api/' + path, { headers: { 'X-Graphimo-Token': token } });
+    if (!r.ok) {
+        let detail = r.statusText;
+        try { detail = (await r.json()).detail || detail; } catch { /* keep status text */ }
+        throw Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+    }
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+}

@@ -51,11 +51,34 @@ def test_gallery_rows_keep_measured_metrics_and_compact_labels():
     assert rows[3]["display_result"] == "G 0.31 / real 0.84"
     assert rows[0]["comparison_metrics"] == "accuracy 0.910000 · FGSM @ ε=0.12 0.680000"
     assert rows[1]["comparison_metrics"] == "masked MSE 0.170000 · images 8"
-    assert '"Model": row["display_model"], "Metrics": row["comparison_metrics"]' in NODE_SOURCE
+    assert rows[0]["canvas_metrics"] == "Acc 0.9100 · FGSM 0.6800 @ 0.12"
+    assert rows[1]["canvas_metrics"] == "MSE 0.1700 · n=8"
+    assert rows[2]["canvas_metrics"] == "Tok 0.7200 · PPL 4.2"
+    assert rows[3]["canvas_metrics"] == "G 0.3100 · real 0.8400"
+    assert '"Model": row["display_model"], "Metrics": row["canvas_metrics"]' in NODE_SOURCE
+    assert '"canvas_capabilities"' not in NODE_SOURCE
+    bundled = namespace["collect_vision_results"]("mlp", "mlp-plot", "mae", "mae-plot")
+    assert bundled == {
+        "vision": "mlp",
+        "vision_figure": "mlp-plot",
+        "mae": "mae",
+        "mae_figure": "mae-plot",
+    }
 
 
 def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path):
     path = create(tmp_path / "showcase")
+    dependency_lines = (path.parent / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    assert dependency_lines == [
+        "ipython==9.12.0",
+        "matplotlib==3.10.3",
+        "numpy==2.4.2",
+        "pandas==2.3.1",
+        "plotly==6.6.0",
+        "scikit-learn==1.7.0",
+        "torch==2.7.1",
+    ]
+    assert "Export portable Python project" in (path.parent / "README.md").read_text(encoding="utf-8")
     project = Project(path)
     scopes = ScopeManager(project)
     extensions = ExtensionManager(project)
@@ -74,18 +97,18 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
         }
         assert len(root["edges"]) == 4
         root_positions = {item["function"]: item["position"] for item in root["instances"]}
-        assert root_positions["VisionResearch"]["x"] == root_positions["LanguageResearch"]["x"]
-        assert root_positions["LanguageResearch"]["x"] == root_positions["AdversarialResearch"]["x"]
-        assert root_positions["VisionResearch"]["y"] < root_positions["LanguageResearch"]["y"]
-        assert root_positions["LanguageResearch"]["y"] < root_positions["AdversarialResearch"]["y"]
-        assert root_positions["LanguageResearch"]["x"] < root_positions["NotebookGallery"]["x"]
+        assert root_positions["VisionResearch"]["x"] < root_positions["LanguageResearch"]["x"]
+        assert root_positions["LanguageResearch"]["x"] < root_positions["AdversarialResearch"]["x"]
+        assert root_positions["VisionResearch"]["y"] == root_positions["LanguageResearch"]["y"]
+        assert root_positions["LanguageResearch"]["y"] == root_positions["AdversarialResearch"]["y"]
+        assert root_positions["LanguageResearch"]["x"] == root_positions["NotebookGallery"]["x"]
         assert root_positions["NotebookGallery"]["x"] < root_positions["compare_labs"]["x"]
         rectangles = [
             (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
             for p in root_positions.values()
         ]
-        assert max(rect[2] for rect in rectangles) <= 1240
-        assert max(rect[3] for rect in rectangles) <= 880
+        assert max(rect[2] for rect in rectangles) <= 1060
+        assert max(rect[3] for rect in rectangles) <= 870
         for i, a in enumerate(rectangles):
             for b in rectangles[i + 1 :]:
                 assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
@@ -103,6 +126,13 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             "DigitPatchAttention",
         }
         assert len(vision["edges"]) >= 10
+        vision_packager = next(
+            item for item in vision["instances"] if item["function"] == "collect_vision_results"
+        )
+        vision_boundary = next(item for item in vision["instances"] if item["id"] == "group_outputs")
+        assert any(edge["source"] == vision_packager["id"] and edge["target"] == "group_outputs"
+                   for edge in vision["edges"])
+        assert vision_boundary["bindings"]["vision_bundle"] == vision_packager["variable"]
 
         language = scopes.view(groups["LanguageResearch"]["definition"]["scope"])
         llama = next(item for item in language["instances"] if item["definition"]["kind"] == "meta")
@@ -203,13 +233,9 @@ def test_capabilities_showcase_ordinary_python_runs_are_deterministic(tmp_path):
     ]
     assert plain_outputs[0] == plain_outputs[1]
     plain_python = plain_outputs[0]
-    assert "0.913889" in plain_python
-    assert "0.675000" in plain_python
-    assert "0.168687" in plain_python
-    assert "0.281250" in plain_python
-    assert "accuracy 0.913889" in plain_python
-    assert "masked MSE 0.168687" in plain_python
-    assert "token accuracy 0.281250" in plain_python
-    assert "generator loss 1.583096" in plain_python
+    assert "Acc 0.9139 · FGSM 0.6750 @ 0.12" in plain_python
+    assert "MSE 0.1687 · n=8" in plain_python
+    assert "Tok 0.2812 · PPL" in plain_python
+    assert "G 1.5831 · real" in plain_python
     assert "GAN · digits" in plain_python
     assert "<IPython.core.display" not in plain_python

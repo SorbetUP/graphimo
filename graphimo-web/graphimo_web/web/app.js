@@ -1,4 +1,4 @@
-import { initialize, request } from './api.js';
+import { initialize, request, download } from './api.js';
 import { renderMime, renderTable } from './renderers.js';
 import { syncCustomWidgets, standardWidgets } from './custom-widgets.js';
 import { icon, iconButton, roleIcon, wireGeometry, edgePath, upstreamPreview, displayFunctionName } from './appearance.js';
@@ -14,6 +14,7 @@ let viewportKey = null, initialFitPending = false, fitWithDrawer = false, drawer
 let wheelZoomBurst = { at: 0, total: 0, applied: 0 };
 const CARD_WIDTH = 260;
 const MIN_ZOOM = .12;
+const FIT_FILL = 1.08;
 const isControl = d => /\b(?:ipywidgets|anywidget)\b/.test(d.source || '');
 const visualKind = d => (!d.kind || d.kind === 'node') && isControl(d) ? 'control' : d.kind || 'node';
 
@@ -198,7 +199,9 @@ function fit(reserveDrawer = false) {
     const activeDrawerWidth = reserveDrawer && drawer ? $(drawer).offsetWidth : 0;
     const left = 32, right = activeDrawerWidth ? activeDrawerWidth + 48 : 32;
     const w = Math.max(200, innerWidth - left - right), h = Math.max(150, innerHeight - 140);
-    zoom = Math.min(1.1, Math.max(MIN_ZOOM, Math.min(w / (maxX - minX + 60), h / (maxY - minY + 40))));
+    const zoomLimit = reserveDrawer ? 1.0 : 1.1;
+    const fill = reserveDrawer ? 1 : FIT_FILL;
+    zoom = Math.min(zoomLimit, Math.max(MIN_ZOOM, Math.min(w / (maxX - minX + 60), h / (maxY - minY + 40)) * fill));
     pan = { x: left + (w - (maxX - minX) * zoom) / 2 - minX * zoom, y: 64 + (h - (maxY - minY) * zoom) / 2 - minY * zoom };
     transform();
     fitWithDrawer = reserveDrawer && !!drawerCameraRestore;
@@ -1418,7 +1421,7 @@ for (const [id, glyph, label] of [
 $('run-all').onclick = () => safeAction('run', { parallel });
 $('stop').onclick = () => safeAction('interrupt', {});
 $('reload').onclick = () => safeAction('reload', {});
-$('fit-menu').onclick = () => { showMenu(false); fit(); };
+ $('fit-menu').onclick = () => { showMenu(false); fit(!!drawer); };
 $('logs-btn').onclick = () => showDrawer(drawer === 'logs' ? null : 'logs');
 $('logs-filter-runs').onclick = () => { logMode = 'runs'; renderLogs(); };
 $('logs-filter-all').onclick = () => { logMode = 'all'; renderLogs(); };
@@ -1433,6 +1436,14 @@ $('logs-export').onclick = () => {
     setTimeout(() => URL.revokeObjectURL(url), 0);
 };
 $('source-btn').onclick = () => openSource();
+$('export-python').onclick = async () => {
+    showMenu(false);
+    try {
+        await download('export/python', 'graphimo-python-project.zip');
+        toast('Portable Python project downloaded.');
+    }
+    catch (e) { toast(e.message, true); }
+};
 $('code-run').onclick = () => codeTarget && safeAction('run', { id: codeTarget, parallel });
 $('close-source').onclick = () => $('source-dialog').close();
 $('panel-tab-code').onclick = $('logs-tab-code').onclick = () => {
@@ -1505,7 +1516,7 @@ window.addEventListener('keydown', e => {
     if (key === 'a') { e.preventDefault(); toggleLibrary(); }
     if (key === 'b') { e.preventDefault(); toggleLibrary(); }
     if (key === 'enter' && selected) { e.preventDefault(); openBlockCode(selected); }
-    if (e.shiftKey && e.code === 'Digit1') fit();
+    if (e.shiftKey && e.code === 'Digit1') fit(!!drawer);
     if (e.shiftKey && e.code === 'Digit2') setZoom(1);
 });
 try {

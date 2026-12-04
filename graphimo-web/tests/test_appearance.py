@@ -117,3 +117,69 @@ const separateLane = routeWireAroundBoxes(0, 8, 300, 8, [obstacle], 6.5, [{lane:
 assert.notEqual(separateLane.lane, routed.lane, 'overlapping edges prefer a different nearby lane');
 '''
     subprocess.run([node, '--input-type=module'], input=script, text=True, check=True)
+
+
+def test_meta_layout_keeps_deep_attention_branches_forward_and_aligned():
+    """Deep branchy DAGs use vertical stages; simple chains retain wrapped layout."""
+    import shutil
+    import subprocess
+    import pytest
+
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js unavailable')
+    script = (WEB / 'meta_layout.js').read_text() + r'''
+import assert from 'node:assert/strict';
+const names = [
+  'input', 'norm', 'q_proj', 'k_proj', 'v_proj', 'q_proj_split', 'k_proj_split', 'v_proj_split',
+  'q_rope', 'k_rope', 'q_scale', 'k_transpose', 'qk_matmul', 'causal_mask', 'softmax',
+  'attention_value', 'merge_heads', 'o_proj', 'attention_residual',
+];
+const elements = names.map(id => ({id}));
+const edges = [];
+const connect = (source, target) => edges.push({source: {element_id: source}, target: {element_id: target}});
+connect('input', 'norm');
+for (const name of ['q_proj', 'k_proj', 'v_proj']) connect('norm', name);
+for (const name of ['q', 'k', 'v']) connect(`${name}_proj`, `${name}_proj_split`);
+connect('q_proj_split', 'q_rope'); connect('k_proj_split', 'k_rope');
+connect('q_rope', 'q_scale'); connect('k_rope', 'k_transpose');
+connect('q_scale', 'qk_matmul'); connect('k_transpose', 'qk_matmul');
+connect('qk_matmul', 'causal_mask'); connect('causal_mask', 'softmax');
+connect('softmax', 'attention_value'); connect('v_proj_split', 'attention_value');
+connect('attention_value', 'merge_heads'); connect('merge_heads', 'o_proj');
+connect('input', 'attention_residual'); connect('o_proj', 'attention_residual');
+const graph = {elements: elements.map((element, index) => {
+  if (element.id === 'attention_value') return {...element,
+    inputs: [{name: 'weights'}, {name: 'value'}], outputs: [{name: 'context'}]};
+  if (element.id === 'v_proj_split') return {...element, inputs: [{name: 'input'}], outputs: [{name: 'value'}]};
+  if (element.id === 'softmax') return {...element, inputs: [{name: 'scores'}], outputs: [{name: 'weights'}]};
+  return {...element, inputs: [{name: 'input'}], outputs: [{name: 'output'}]};
+}), edges, layout: {}};
+graph.edges = graph.edges.map(edge => edge.source.element_id === 'softmax'
+  ? {...edge, source: {...edge.source, port: 'weights'}, target: {...edge.target, port: 'weights'}}
+  : edge.source.element_id === 'v_proj_split'
+    ? {...edge, source: {...edge.source, port: 'value'}, target: {...edge.target, port: 'value'}}
+    : edge);
+const layout = assignMetaPositions(graph, 1440, {});
+assert.equal(layout.verticalFlow, true);
+const p = layout.positions;
+assert.ok(p.q_proj.x < p.k_proj.x && p.k_proj.x < p.v_proj.x, 'Q/K/V siblings keep stable side-by-side lanes');
+assert.equal(p.q_proj.y, p.k_proj.y);
+assert.equal(p.k_proj.y, p.v_proj.y);
+assert.equal(p.q_proj.x, p.q_proj_split.x);
+assert.equal(p.k_proj.x, p.k_proj_split.x);
+assert.equal(p.qk_matmul.x, p.k_transpose.x, 'Q/K merge is aligned with the K lane and receives Q from the side');
+assert.equal(p.attention_value.x, p.v_proj_split.x, 'attention/value merge is aligned with V and receives weights from the side');
+assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'attention_value'), 0), 'left', 'the softmax branch enters its left socket');
+assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'attention_value'), 1), 'right', 'the value branch enters a right-side socket aligned with its source lane');
+assert.ok(edges.every(edge => p[edge.target.element_id].y > p[edge.source.element_id].y), 'every dependency advances downward');
+
+const chain = Array.from({length: 30}, (_, i) => ({id: `chain-${i}`}));
+const chainEdges = chain.slice(1).map((element, i) => ({
+  source: {element_id: chain[i].id}, target: {element_id: element.id},
+}));
+const chainLayout = assignMetaPositions({elements: chain, edges: chainEdges}, 1440, {});
+assert.equal(chainLayout.verticalFlow, false);
+assert.equal(chainLayout.wrapColumns, 5, 'deep simple chains retain compact multi-band layout');
+'''
+    subprocess.run([node, '--input-type=module'], input=script, text=True, check=True)

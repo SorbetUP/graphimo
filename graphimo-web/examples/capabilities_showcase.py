@@ -159,6 +159,17 @@ def train_masked_autoencoder(attention_model, x_train, sample_images, epochs: in
 
 
 # graphimo:node
+def collect_vision_results(multitask_report, multitask_figure, mae_report, mae_figure):
+    """Package the two Vision branches as one ordinary Python report bundle."""
+    return {
+        "vision": multitask_report,
+        "vision_figure": multitask_figure,
+        "mae": mae_report,
+        "mae_figure": mae_figure,
+    }
+
+
+# graphimo:node
 def train_tiny_language_model(model, epochs: int = 14, seed: int = 29):
     """Train a small real Llama MetaBlock on deterministic next-token sequences."""
     import torch
@@ -297,10 +308,10 @@ def prepare_gallery(vision, language, adversarial):
     language = language["report"]
     gan = adversarial["report"]
     rows = [
-        {"architecture": "Multi-head MLP", "task": "digits + FGSM", "score": vision_report["accuracy"], "secondary": vision_report["fgsm_accuracy"], "display_model": "MLP · FGSM", "display_result": f'Acc {vision_report["accuracy"]:.2f} / FGSM {vision_report["fgsm_accuracy"]:.2f} @ {vision_report["fgsm_epsilon"]:.2f}', "comparison_metrics": f'accuracy {vision_report["accuracy"]:.6f} · FGSM @ ε={vision_report["fgsm_epsilon"]:.2f} {vision_report["fgsm_accuracy"]:.6f}', "status": "trained"},
-        {"architecture": "Self-attention", "task": "masked reconstruction", "score": mae["final_masked_mse"], "secondary": mae["examples"], "display_model": "Attention · MAE", "display_result": f'MSE {mae["final_masked_mse"]:.3f} / {mae["examples"]} imgs', "comparison_metrics": f'masked MSE {mae["final_masked_mse"]:.6f} · images {mae["examples"]}', "status": "trained"},
-        {"architecture": "Tiny Llama", "task": "next token", "score": language["token_accuracy"], "secondary": language["perplexity"], "display_model": "Tiny Llama", "display_result": f'Acc {language["token_accuracy"]:.2f} / PPL {language["perplexity"]:.1f}', "comparison_metrics": f'token accuracy {language["token_accuracy"]:.6f} · perplexity {language["perplexity"]:.6f}', "status": "trained"},
-        {"architecture": "Generator / discriminator", "task": "digits · adversarial", "score": gan["generator_loss"], "secondary": gan["real_detection_accuracy"], "display_model": "GAN · digits", "display_result": f'G {gan["generator_loss"]:.2f} / real {gan["real_detection_accuracy"]:.2f}', "comparison_metrics": f'generator loss {gan["generator_loss"]:.6f} · real detection {gan["real_detection_accuracy"]:.6f}', "status": "trained"},
+        {"architecture": "Multi-head MLP", "task": "digits + FGSM", "score": vision_report["accuracy"], "secondary": vision_report["fgsm_accuracy"], "display_model": "MLP · FGSM", "display_result": f'Acc {vision_report["accuracy"]:.2f} / FGSM {vision_report["fgsm_accuracy"]:.2f} @ {vision_report["fgsm_epsilon"]:.2f}', "canvas_metrics": f'Acc {vision_report["accuracy"]:.4f} · FGSM {vision_report["fgsm_accuracy"]:.4f} @ {vision_report["fgsm_epsilon"]:.2f}', "comparison_metrics": f'accuracy {vision_report["accuracy"]:.6f} · FGSM @ ε={vision_report["fgsm_epsilon"]:.2f} {vision_report["fgsm_accuracy"]:.6f}', "status": "trained"},
+        {"architecture": "Self-attention", "task": "masked reconstruction", "score": mae["final_masked_mse"], "secondary": mae["examples"], "display_model": "Attention · MAE", "display_result": f'MSE {mae["final_masked_mse"]:.3f} / {mae["examples"]} imgs', "canvas_metrics": f'MSE {mae["final_masked_mse"]:.4f} · n={mae["examples"]}', "comparison_metrics": f'masked MSE {mae["final_masked_mse"]:.6f} · images {mae["examples"]}', "status": "trained"},
+        {"architecture": "Tiny Llama", "task": "next token", "score": language["token_accuracy"], "secondary": language["perplexity"], "display_model": "Tiny Llama", "display_result": f'Acc {language["token_accuracy"]:.2f} / PPL {language["perplexity"]:.1f}', "canvas_metrics": f'Tok {language["token_accuracy"]:.4f} · PPL {language["perplexity"]:.1f}', "comparison_metrics": f'token accuracy {language["token_accuracy"]:.6f} · perplexity {language["perplexity"]:.6f}', "status": "trained"},
+        {"architecture": "Generator / discriminator", "task": "digits · adversarial", "score": gan["generator_loss"], "secondary": gan["real_detection_accuracy"], "display_model": "GAN · digits", "display_result": f'G {gan["generator_loss"]:.2f} / real {gan["real_detection_accuracy"]:.2f}', "canvas_metrics": f'G {gan["generator_loss"]:.4f} · real {gan["real_detection_accuracy"]:.4f}', "comparison_metrics": f'generator loss {gan["generator_loss"]:.6f} · real detection {gan["real_detection_accuracy"]:.6f}', "status": "trained"},
     ]
     return {
         "rows": rows,
@@ -343,7 +354,6 @@ def interactive_gallery(gallery_data: dict):
     slider.observe(update_measurement, names="value")
     update_measurement({"new": slider.value})
     display(VBox([slider, label]))
-    display({"canvas_capabilities": ["rich MIME", "table", "interactive Plotly", "ipywidgets", "matplotlib", "scoped Groups", "nested Groups", "PyTorch MetaBlocks"]})
     return {
         "gallery": "ready",
         "control": "measured FGSM robustness slider",
@@ -367,7 +377,7 @@ def compare_labs(gallery: dict):
     """Show each model beside its named, full-precision measured metrics."""
     import pandas as pd
     return pd.DataFrame([
-        {"Model": row["display_model"], "Metrics": row["comparison_metrics"]}
+        {"Model": row["display_model"], "Metrics": row["canvas_metrics"]}
         for row in gallery["comparisons"]
     ])
 
@@ -436,7 +446,7 @@ def create(folder: str | Path) -> Path:
             (
                 vision,
                 "VisionResearch",
-                ["train_robust_multitask", "train_masked_autoencoder"],
+                ["train_robust_multitask", "train_masked_autoencoder", "collect_vision_results"],
                 "seed: int = 42",
             ),
             (language, "LanguageResearch", ["train_tiny_language_model"], "seed: int = 42"),
@@ -497,6 +507,7 @@ def create(folder: str | Path) -> Path:
         data_instance = data_group["instance"]
         train_mlp = _add(sm, vision["scope"], "train_robust_multitask", 770, 110)
         train_mae = _add(sm, vision["scope"], "train_masked_autoencoder", 770, 480)
+        collect_vision = _add(sm, vision["scope"], "collect_vision_results", 1050, 250)
         _connect(sm, vision["scope"], "group_inputs", data_instance, "seed", 0)
         _connect(sm, vision["scope"], "group_inputs", train_mlp, "seed", 0)
         _connect(sm, vision["scope"], "group_inputs", train_mae, "seed", 0)
@@ -506,17 +517,16 @@ def create(folder: str | Path) -> Path:
             _connect(sm, vision["scope"], data_instance, train_mlp, input_name, idx)
         _connect(sm, vision["scope"], data_instance, train_mae, "x_train", 0)
         _connect(sm, vision["scope"], data_instance, train_mae, "sample_images", 4)
+        _connect(sm, vision["scope"], train_mlp, collect_vision, "multitask_report", 0)
+        _connect(sm, vision["scope"], train_mlp, collect_vision, "multitask_figure", 1)
+        _connect(sm, vision["scope"], train_mae, collect_vision, "mae_report", 0)
+        _connect(sm, vision["scope"], train_mae, collect_vision, "mae_figure", 1)
         vview = sm.view(vision["scope"])
         vvars = {n["id"]: n["variable"] for n in vview["instances"]}
         sm.edit(
             vision["scope"],
             "return",
-            {
-                "expression": (
-                    f"{{'vision': {vvars[train_mlp]}[0], 'vision_figure': {vvars[train_mlp]}[1], "
-                    f"'mae': {vvars[train_mae]}[0], 'mae_figure': {vvars[train_mae]}[1]}}"
-                )
-            },
+            {"expression": vvars[collect_vision]},
         )
         _layout(
             sm,
@@ -526,10 +536,11 @@ def create(folder: str | Path) -> Path:
                 "group_inputs": (-300, 255),
                 data_instance: (30, 250),
                 mlp["instance"]: (390, 40),
-                train_mlp: (760, 20),
+                train_mlp: (700, 20),
                 attention["instance"]: (390, 480),
-                train_mae: (760, 460),
-                "group_outputs": (1130, 250),
+                train_mae: (700, 460),
+                collect_vision: (990, 250),
+                "group_outputs": (1280, 250),
             },
         )
 
@@ -656,10 +667,10 @@ def create(folder: str | Path) -> Path:
         )
         for item, x, y, w, h in [
             (vision["instance"], 40, 40, 260, 230),
-            (language["instance"], 40, 330, 260, 230),
-            (adversarial["instance"], 40, 620, 260, 230),
-            (gallery["instance"], 390, 330, 380, 430),
-            (compare, 850, 345, 360, 400),
+            (language["instance"], 320, 40, 260, 230),
+            (adversarial["instance"], 600, 40, 260, 230),
+            (gallery["instance"], 320, 310, 360, 520),
+            (compare, 700, 320, 330, 400),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:
@@ -691,6 +702,35 @@ language = LanguageResearch()
 gan = AdversarialResearch()
 gallery = NotebookGallery(vision=vision, language=language, adversarial=gan)
 print(compare_labs(gallery=gallery).to_string(index=False))
+""",
+        encoding="utf-8",
+    )
+    (folder / "requirements.txt").write_text(
+        "ipython==9.12.0\nmatplotlib==3.10.3\nnumpy==2.4.2\npandas==2.3.1\n"
+        "plotly==6.6.0\nscikit-learn==1.7.0\ntorch==2.7.1\n",
+        encoding="utf-8",
+    )
+    (folder / "README.md").write_text(
+        """# Graphimo capabilities showcase
+
+This project demonstrates ordinary Python functions, reusable Groups,
+PyTorch MetaBlocks, training runs, metrics, and rich notebook outputs.
+
+## Run outside Graphimo
+
+Create a Python environment, install `requirements.txt`, then run:
+
+```sh
+python run_showcase_python.py
+```
+
+The dependency versions are pinned to the environment used to validate this
+showcase (CPython 3.13).
+
+The entry point imports the same Group wrappers and model builders used by the
+canvas. All source modules are included in this project folder and in **More →
+Export portable Python project**. It uses the local scikit-learn digits dataset,
+so it does not download training data.
 """,
         encoding="utf-8",
     )
