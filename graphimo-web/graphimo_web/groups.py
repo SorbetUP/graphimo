@@ -148,16 +148,19 @@ class GroupSource:
     def output_expressions(self):
         e=expression(self.return_expr)
         return [ast.unparse(x) for x in e.elts] if isinstance(e, ast.Tuple) and e.elts else [ast.unparse(e)]
-    def view(self, layout=None, runtime=None):
+    def view(self, layout=None, runtime=None, group_inputs=None):
         m=self.model
         blocked=m.blocked()
         runtime=runtime or {}
         layout=layout or {}
+        group_inputs={item['name']: {k: v for k, v in item.items() if k != 'name'} for item in (group_inputs or []) if isinstance(item, dict) and isinstance(item.get('name'), str)}
         instances=[{**asdict(n), 'definition': asdict(m.definitions[n.function]), 'position': layout.get(i), 'runtime': runtime.get(i, {'status': 'disabled' if n.disabled else 'blocked' if i in blocked else 'idle', 'ports': [], 'outputs': [], 'reason': blocked.get(i)}), 'history': []} for i, n in m.instances.items()]
         # The boundary blocks are projections, not extra Python operations.
         values=self.output_expressions(); input_names=[p.name for p in self.definition.inputs]
         def boundary(ident, label, ins, outs, bindings, position):
-            return {'id': ident, 'function': label, 'variable': ident, 'bindings': bindings, 'disabled': False, 'definition': asdict(Definition(label, ins, outs, 'Group interface', kind='boundary')), 'runtime': {'status': 'idle', 'ports': [], 'outputs': []}, 'history': [], 'position': layout.get(ident, position)}
+            boundary_ports=[group_inputs.get(name, {}) for name in input_names] if ident == GROUP_IN else []
+            boundary_status='valid' if ident == GROUP_IN and group_inputs else 'idle'
+            return {'id': ident, 'function': label, 'variable': ident, 'bindings': bindings, 'disabled': False, 'definition': asdict(Definition(label, ins, outs, 'Group interface', kind='boundary')), 'runtime': {'status': boundary_status, 'ports': boundary_ports, 'outputs': []}, 'history': [], 'position': layout.get(ident, position)}
         instances.append(boundary(GROUP_IN, 'Group inputs', [], self.definition.inputs, {}, {'x': -320, 'y': 0}))
         output_names = public_output_names(len(values), self.fn.name)
         instances.append(boundary(GROUP_OUT, 'Group outputs', [Port(name) for name in output_names], [], {name: v for name, v in zip(output_names, values)}, {'x': max(340, len(m.instances)*325), 'y': 0}))

@@ -103,6 +103,57 @@ def test_undoing_imported_block_copy_removes_only_the_fork(tmp_path):
         project.close()
 
 
+def test_imported_group_can_be_copied_without_changing_original(tmp_path):
+    project_file, original_block = make_project(tmp_path)
+    groups = tmp_path / "groups"
+    groups.mkdir()
+    (groups / "__init__.py").write_text("")
+    original_group = groups / "demo.py"
+    original_group.write_text(
+        "# graphimo:node\nfrom components.blocks.math_nodes import twice\n\n"
+        "# graphimo:group\ndef demo(value: int) -> int:\n"
+        "    # graphimo:run\n    # graphimo:instance b1111111\n"
+        "    g_twice = twice(value=value)\n    pass\n"
+        "    # graphimo:end\n    return g_twice\n"
+    )
+    project_file.write_text(
+        "# graphimo:node\nfrom groups.demo import demo\n\n"
+        "if __name__ == '__main__':\n    # graphimo:run\n"
+        "    # graphimo:instance c1111111\n    g_demo = demo(value=3)\n"
+        "    pass\n    # graphimo:end\n"
+    )
+    project = Project(project_file)
+    try:
+        original_source = original_group.read_text()
+        result = project.edit("fork", {"id": "c1111111"})
+        copy_path = tmp_path / result["source_path"]
+        assert copy_path.is_file()
+        assert original_group.read_text() == original_source
+        assert "# graphimo:group" in copy_path.read_text()
+        assert "# graphimo:editable-copy" in copy_path.read_text()
+        copied_definition = project.model.definitions[result["function"]]
+        assert copied_definition.kind == "group"
+        assert copied_definition.editable_copy
+        assert copied_definition.source_path == result["source_path"]
+
+        scope = copied_definition.scope
+        manager = ScopeManager(project)
+        view = manager.view(scope)
+        assert view["group"]["inputs"][0]["name"] == "value"
+        assert any(node["function"] == "twice" for node in view["instances"])
+
+        run_plain_python(project_file, "g_demo", 6)
+        project.edit("undo", {})
+        assert not copy_path.exists()
+        assert original_group.read_text() == original_source
+        project.edit("redo", {})
+        assert copy_path.exists()
+        run_plain_python(project_file, "g_demo", 6)
+        assert original_block.read_text() == "# graphimo:node\ndef twice(value: int) -> int:\n    return value * 2\n"
+    finally:
+        project.close()
+
+
 def test_invalid_edit_to_imported_copy_rolls_back_file(tmp_path):
     project_file, _ = make_project(tmp_path)
     project = Project(project_file)

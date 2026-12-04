@@ -744,10 +744,22 @@ function renderInspector(force = false) {
     }
     if (n.definition.imported) {
         if (n.definition.kind === 'group' && n.definition.source) {
-            c.append(el('p', 'hint code-message', `Python source from ${n.definition.scope || 'an imported module'}. Edit the graph with Open group.`));
+            const copyMessage = n.definition.editable_copy
+                ? `Project-local Group copy from ${n.definition.source_path || 'an imported module'}. The original module is unchanged.`
+                : `This Group comes from ${n.definition.source_path || 'an imported module'}. Create a project-local copy to edit it without changing the original.`;
+            c.append(el('p', 'hint code-message', copyMessage));
             const source = el('pre', 'imported-code-source', n.definition.source);
             source.setAttribute('aria-label', `Python source for ${n.function}`);
             c.append(source);
+            if (!n.definition.editable_copy) {
+                c.append(button('Create editable copy', async () => {
+                    try {
+                        codeTarget = n.id;
+                        await action('edit/fork', { id: n.id });
+                        renderInspector(true);
+                    } catch { /* action already reports the diagnostic */ }
+                }, state.busy, 'primary'));
+            }
             c.append(button('Open group', () => openNested(n), false, 'primary'));
             return;
         }

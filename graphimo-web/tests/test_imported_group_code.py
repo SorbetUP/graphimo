@@ -38,7 +38,9 @@ from blocks import preprocessing
 
 
 def test_imported_group_open_code_displays_source(tmp_path):
-    (tmp_path / 'blocks.py').write_text(new_group_source('preprocessing'))
+    original_module = tmp_path / 'blocks.py'
+    original_module.write_text(new_group_source('preprocessing'))
+    original_source = original_module.read_text()
     project = tmp_path / 'demo.py'
     project.write_text('''# graphimo:node
 from blocks import preprocessing
@@ -79,7 +81,17 @@ if __name__ == '__main__':
             expect(source).to_be_visible()
             expect(source).to_contain_text('def preprocessing(value):')
             expect(source).to_contain_text('# graphimo:run')
-            page.locator('#inspector-content button.primary').click()
+            page.get_by_role('button', name='Create editable copy', exact=True).click()
+            expect(page.locator('#inspector-content')).to_contain_text('Project-local Group copy')
+            inspector = page.locator('#inspector-content')
+            expect(inspector.get_by_role('button', name='Open group', exact=True)).to_be_visible()
+            assert original_module.read_text() == original_source
+            copied_modules = list(tmp_path.glob('blocks_graphimo_copy_*.py'))
+            assert len(copied_modules) == 1
+            copied_source = copied_modules[0].read_text()
+            assert '# graphimo:editable-copy' in copied_source
+            assert 'def preprocessing(value):' in copied_source
+            inspector.get_by_role('button', name='Open group', exact=True).click()
             expect(page.locator('#scope-back')).to_be_visible()
             expect(page.locator('#nodes')).to_contain_text('identity')
             browser.close()

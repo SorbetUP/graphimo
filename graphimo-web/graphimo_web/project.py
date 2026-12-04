@@ -262,11 +262,11 @@ class Project:
         self.persist('layout.json', self.layout)
 
     def copy_imported_instance(self, model, ident):
-        """Create a project-local editable sibling module for one imported node instance."""
+        """Create a project-local editable sibling module for one imported block."""
         instance=model.instances.get(ident)
         definition=model.definitions.get(instance.function) if instance else None
-        if not definition or not definition.imported or definition.kind != 'node':
-            raise GraphError('Only an ordinary imported Python block can be copied for editing')
+        if not definition or not definition.imported or definition.kind not in {'node', 'group'}:
+            raise GraphError('Only an imported Python block or Group can be copied for editing')
         if not definition.source_path or not definition.entry:
             raise GraphError('The imported block source path is unavailable')
         original_path=(self.root/definition.source_path).resolve()
@@ -532,7 +532,7 @@ class Project:
                 n=self.model.instances[i]
                 d=self.model.definitions[n.function]
                 filename=Path(temp)/(i+'.pkl')
-                context={'ports': [], 'buffer': OutputBuffer(), 'inner': {}, 'checkpoint': {}, 'started': time.time(), 'filename': filename}
+                context={'ports': [], 'buffer': OutputBuffer(), 'inner': {}, 'group_inputs': [], 'checkpoint': {}, 'started': time.time(), 'filename': filename}
                 records[i]=context
                 with self.lock:
                     self.invalidate(self.model.descendants({i}))
@@ -550,7 +550,10 @@ class Project:
                         data=c.get('data', {})
                         custom=data.get('application/vnd.graphimo.result+json')
                         inner=data.get('application/vnd.graphimo.inner+json')
-                        if custom:
+                        group_inputs=data.get('application/vnd.graphimo.group-inputs+json')
+                        if group_inputs:
+                            ctx['group_inputs']=group_inputs.get('ports', [])
+                        elif custom:
                             ctx['ports']=custom.get('ports', [])
                             ctx['checkpoint']=custom.get('checkpoint', {})
                         elif inner:
@@ -560,7 +563,7 @@ class Project:
                             scope.setdefault(inner['path'][-1], {}).update({k: v for k, v in inner.items() if k != 'path'})
                         else:
                             ctx['buffer'].event(kind, c)
-                        self.state[i].update(ports=copy.deepcopy(ctx['ports']), outputs=copy.deepcopy(ctx['buffer'].items), inner=copy.deepcopy(ctx['inner']))
+                        self.state[i].update(ports=copy.deepcopy(ctx['ports']), outputs=copy.deepcopy(ctx['buffer'].items), inner=copy.deepcopy(ctx['inner']), group_inputs=copy.deepcopy(ctx['group_inputs']))
                 code=f'__g_run(__g_ns, __g_results, {n.variable!r}, {n.function!r}, {n.bindings!r}, {len(d.outputs)}, {str(filename)!r}, {self.snapshot_limit})'
                 jobs.append((i, code, event))
             outcomes=self.kernel.execute_batch(jobs)

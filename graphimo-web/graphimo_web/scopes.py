@@ -254,10 +254,14 @@ class ScopeManager:
         # Owner is the outer root instance. Nested groups are addressed by call-site path.
         owner_parts = (owner or "").split("/")
         runtime = self.p.state.get(owner_parts[0], {}).get("inner", {})
-        for part in owner_parts[1:]:
-            runtime = runtime.get(part, {}).get("inner", {})
+        group_inputs = self.p.state.get(owner_parts[0], {}).get("group_inputs", [])
+        for index, part in enumerate(owner_parts[1:], start=1):
+            group_runtime = runtime.get(part, {})
+            if index == len(owner_parts) - 1:
+                group_inputs = group_runtime.get("input_ports", [])
+            runtime = group_runtime.get("inner", {})
         return {
-            **g.view(layouts.get(scope, {}), runtime),
+            **g.view(layouts.get(scope, {}), runtime, group_inputs),
             "scope": scope,
             "owner": owner,
             "viewport_id": root.get("viewport_id"),

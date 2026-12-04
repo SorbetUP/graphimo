@@ -72,6 +72,34 @@ def describe(value):
     return info
 
 
+def describe_port(value):
+    """Return a small, JSON-safe port summary without serializing rich values."""
+    info={'type': type(value).__name__}
+    if type(value) in (str, int, float, bool, type(None)):
+        info['text']=str(value)[: 4000]
+    else:
+        info['text']=type(value).__module__+'.'+type(value).__name__
+    try:
+        info['shape']=[int(size) for size in value.shape]
+    except Exception:
+        pass
+    try:
+        info['dtype']=str(value.dtype)
+    except Exception:
+        pass
+    if type(value) is dict:
+        keys=[]
+        for key in value:
+            if type(key) in (str, int, float, bool):
+                keys.append(str(key)[:48])
+            if len(keys) == 4:
+                break
+        info['summary']=f"dict · {len(value)} keys" + (" · "+", ".join(keys) if keys else "")
+    elif type(value) in (list, tuple, set, frozenset):
+        info['summary']=f"{type(value).__name__} · {len(value)} items"
+    return info
+
+
 def run_call(ns, results, ident, function, bindings, output_count, snapshot_path, limit):
     import inspect
     from IPython import get_ipython
@@ -89,7 +117,21 @@ def run_call(ns, results, ident, function, bindings, output_count, snapshot_path
             return original_publish(*publish_args, **publish_kwargs)
         publisher.publish=capture_publish
     try:
-        value=ns[function](**args)
+        fn=ns[function]
+        if getattr(fn, '__graphimo_output_count__', None) is not None:
+            # Group boundary previews must include Python defaults as well as
+            # explicit Graphimo bindings. The function call itself already
+            # applies these defaults; mirror that resolved call at the UI
+            # boundary without changing the execution arguments.
+            bound=inspect.signature(fn).bind_partial(**args)
+            bound.apply_defaults()
+            display({'application/vnd.graphimo.group-inputs+json': {
+                'ports': [
+                    {'name': name, **describe_port(value)}
+                    for name, value in bound.arguments.items()
+                ],
+            }}, raw=True)
+        value=fn(**args)
     finally:
         if original_publish:
             publisher.publish=original_publish
@@ -163,7 +205,8 @@ _group_path=ContextVar('graphimo_group_path', default=())
 def group_call(ident, fn, **kwargs):
     path=_group_path.get()+(ident,)
     token=_group_path.set(path)
-    display({'application/vnd.graphimo.inner+json': {'path': list(path), 'status': 'running'}}, raw=True)
+    inputs=[{'name': name, **describe_port(value)} for name, value in kwargs.items()]
+    display({'application/vnd.graphimo.inner+json': {'path': list(path), 'status': 'running', 'input_ports': inputs}}, raw=True)
     try:
         value=fn(**kwargs)
         # preserve the declared port count, including single tuple-valued outputs
