@@ -23,8 +23,33 @@ def test_visual_browser(tmp_path):
     project = Project(file)
     try:
         extension = ExtensionManager(project)
-        created = extension.create('pytorch.model', 'Demo', {})
+        created = extension.create(
+            'pytorch.model',
+            'Demo',
+            {
+                'template': 'multihead_mlp',
+                'model_spec': {
+                    'input_size': 64,
+                    'hidden_size': 48,
+                    'head_sizes': {'logits': 10, 'reconstruction': 64, 'embedding': 16},
+                },
+            },
+        )
         model = extension.view(created['id'])
+        # A deep deterministic graph exercises fit and zoom at a realistic scale.
+        previous = {'element_id': model['elements'][-1]['id'], 'port': model['elements'][-1]['outputs'][0]['name']}
+        for index in range(30):
+            element_id = f'long-layer-{index}'
+            model['elements'].append({
+                'id': element_id, 'name': f'decoder_{index}', 'kind': 'linear',
+                'inputs': [{'name': 'input'}], 'outputs': [{'name': 'output'}],
+                'parameters': [], 'output_shape': {'shape': ['batch', 48], 'dtype': 'torch.float32'},
+            })
+            model['edges'].append({
+                'id': f'long-edge-{index}', 'source': previous,
+                'target': {'element_id': element_id, 'port': 'input'},
+            })
+            previous = {'element_id': element_id, 'port': 'output'}
         state = project.view()
     finally:
         project.close()
@@ -49,6 +74,7 @@ def test_visual_browser(tmp_path):
     ]
     edit_actions = []
     layout_actions = []
+    meta_layout_actions = []
 
     def route_request(route):
         path = route.request.url.split('graphimo.invalid', 1)[-1].split('?', 1)[0]
@@ -62,6 +88,9 @@ def test_visual_browser(tmp_path):
             layout_actions.append(payload)
             node = next(n for n in state['instances'] if n['id'] == payload['id'])
             node['position'] = {k: payload[k] for k in ('x', 'y', 'width', 'height') if k in payload}
+            route.fulfill(json={'ok': True})
+        elif path == '/api/meta/layout':
+            meta_layout_actions.append(json.loads(route.request.post_data))
             route.fulfill(json={'ok': True})
         elif path == '/api/addons':
             route.fulfill(json=[{'id': 'pytorch.model', 'title': 'PyTorch model', 'templates': ['multihead_mlp', 'self_attention']}])
@@ -270,18 +299,52 @@ def test_visual_browser(tmp_path):
             if screenshot_dir:
                 page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-dark.png'))
             meta = page.locator('.node[data-kind="meta"]')
+            page.set_viewport_size({'width': 1024, 'height': 768})
             meta.locator('.node-header strong').dblclick()
             expect(page.locator('#meta-dialog')).to_be_visible()
             expect(page.locator('.meta-layer')).to_have_count(len(model['elements']))
+            assert len(model['elements']) >= 36
+            fitted_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
+            assert fitted_zoom < 12, fitted_zoom
+            layer_bounds = page.evaluate("""() => {
+                const work = document.querySelector('.meta-work').getBoundingClientRect();
+                return [...document.querySelectorAll('.meta-layer')].map(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.left >= work.left - 1 && r.right <= work.right + 1
+                        && r.top >= work.top - 1 && r.bottom <= work.bottom + 1;
+                });
+            }""")
+            assert all(layer_bounds), layer_bounds
+            assert page.locator('.meta-layer .layer-shape').first.inner_text().startswith('shape ')
+            page.locator('.meta-layer').nth(1).click()
+            expect(page.locator('#meta-right')).to_contain_text('Inferred shape')
+            expect(page.locator('#meta-right')).to_contain_text('shape batch × 48 · float32')
+            page.locator('#meta-inspector').click()
+            pan_before = page.locator('#meta-world').get_attribute('style')
+            work_box = page.locator('#meta-work').bounding_box()
+            page.mouse.move(work_box['x'] + 12, work_box['y'] + 130)
+            page.mouse.down()
+            page.mouse.move(work_box['x'] + 62, work_box['y'] + 160, steps=3)
+            page.mouse.up()
+            assert page.locator('#meta-world').get_attribute('style') != pan_before
+            page.locator('#meta-fit').click()
+            page.locator('#meta-zoom-out').click()
+            zoomed_out = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
+            assert zoomed_out < fitted_zoom, (fitted_zoom, zoomed_out)
+            page.locator('#meta-zoom-in').click()
+            assert float(page.locator('#meta-zoom-level').inner_text().removesuffix('%')) > zoomed_out
+            page.locator('#meta-fit').click()
+            assert float(page.locator('#meta-zoom-level').inner_text().removesuffix('%')) == fitted_zoom
             glyph = page.locator('.meta-layer .role-mark .icon').first
             assert glyph.evaluate('(el) => getComputedStyle(el).position') != 'absolute'
-            assert glyph.bounding_box()['width'] == 16
+            assert glyph.evaluate('(el) => getComputedStyle(el).width') == '16px'
             page.locator('#meta-library').click()
             expect(page.locator('#meta-left')).to_be_visible()
             page.locator('#meta-library').click()
             if screenshot_dir:
                 page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-metablock.png'))
             page.locator('#meta-close').click()
+            page.set_viewport_size({'width': 1440, 'height': 900})
             size_before = node.bounding_box()
             handle = node.locator('.node-resize')
             handle_box = handle.bounding_box()

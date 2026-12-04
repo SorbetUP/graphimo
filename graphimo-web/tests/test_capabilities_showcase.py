@@ -1,5 +1,8 @@
 """Structural regression checks for the real, user-facing ML showcase."""
 
+import subprocess
+import sys
+
 from graphimo_web.extensions import ExtensionManager
 from graphimo_web.project import Project
 from graphimo_web.scopes import ScopeManager
@@ -19,7 +22,7 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             if item["definition"]["kind"] == "group"
         }
         assert set(groups) == {"VisionResearch", "LanguageResearch", "NotebookGallery"}
-        assert len(root["edges"]) == 7
+        assert len(root["edges"]) == 4
 
         vision = scopes.view(groups["VisionResearch"]["definition"]["scope"])
         nested_groups = [
@@ -60,12 +63,43 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
         }
         assert all(extensions.view(item["id"])["materialized"] for item in records)
 
+        vision_training = [
+            item
+            for item in vision["instances"]
+            if item["function"] in {"train_robust_multitask", "train_masked_autoencoder"}
+        ]
+        language_training = [
+            item
+            for item in language["instances"]
+            if item["function"] == "train_tiny_language_model"
+        ]
+        assert len(vision_training) == 2 and len(language_training) == 1
+        assert all(
+            item["bindings"].get("seed") == "seed"
+            for item in [*vision_training, *language_training]
+        )
+
         comparison = next(item for item in root["instances"] if item["function"] == "compare_labs")
-        assert {item["name"] for item in comparison["definition"]["inputs"]} == {
-            "vision",
-            "mae",
-            "language",
-            "gallery",
-        }
+        assert {item["name"] for item in comparison["definition"]["inputs"]} == {"gallery"}
     finally:
         project.close()
+
+
+def test_capabilities_showcase_ordinary_python_runs_are_deterministic(tmp_path):
+    script = create(tmp_path / "deterministic-showcase")
+    outputs = [
+        subprocess.run(
+            [sys.executable, str(script)],
+            cwd=script.parent,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout
+        for _ in range(2)
+    ]
+    assert outputs[0] == outputs[1]
+    assert "0.913889" in outputs[0]
+    assert "0.675000" in outputs[0]
+    assert "0.168687" in outputs[0]
+    assert "0.281250" in outputs[0]

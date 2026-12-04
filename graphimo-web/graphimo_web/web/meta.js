@@ -7,14 +7,52 @@ function button(text, fn, disabled = false) {
     b.onclick = fn;
     return b;
 }
-let model = null, selected = null, pending = null, owner = null, positions = {}, gesture = null, onChange = () => {
+let model = null, selected = null, pending = null, owner = null, positions = {}, gesture = null, cameraScale = 1, cameraX = 0, cameraY = 0, panGesture = null, onChange = () => {
 }, refreshRoot = () => {
 };
+function applyCamera() {
+    const world = $('meta-world'), work = $('meta-work');
+    world.style.transformOrigin = 'top left';
+    world.style.transform = `translate(${cameraX}px, ${cameraY}px) scale(${cameraScale})`;
+    $('meta-zoom-level').textContent = Math.round(cameraScale * 100) + '%';
+    work.style.overflow = 'hidden';
+    requestAnimationFrame(redrawEdges);
+}
+function setCameraScale(nextScale) {
+    const work = $('meta-work');
+    const next = Math.max(.03, Math.min(1.5, nextScale));
+    const centerX = work.clientWidth / 2, centerY = work.clientHeight / 2;
+    const worldX = (centerX - cameraX) / cameraScale, worldY = (centerY - cameraY) / cameraScale;
+    cameraScale = next;
+    cameraX = centerX - worldX * next;
+    cameraY = centerY - worldY * next;
+    applyCamera();
+}
+function fitLayers() {
+    if (!model) return;
+    const work = $('meta-work'), world = $('meta-world');
+    const width = Number.parseFloat(world.style.width) || 500;
+    const height = Number.parseFloat(world.style.height) || 400;
+    const availableWidth = Math.max(1, work.clientWidth - 48);
+    const availableHeight = Math.max(1, work.clientHeight - 80);
+    const scale = Math.min(1, availableWidth / width, availableHeight / height);
+    const renderedWidth = width * scale, renderedHeight = height * scale;
+    const x = Math.max(16, (work.clientWidth - renderedWidth) / 2);
+    const y = Math.max(16, (work.clientHeight - renderedHeight) / 2);
+    cameraScale = scale;
+    cameraX = x;
+    cameraY = y;
+    work.scrollLeft = 0;
+    work.scrollTop = 0;
+    applyCamera();
+    requestAnimationFrame(redrawEdges);
+}
 function showMetaDrawer(name) {
     for (const [id, button, kind] of [['meta-left', 'meta-library', 'library'], ['meta-right', 'meta-inspector', 'inspector']]) {
         $(id).classList.toggle('hidden', name !== kind);
         $(button).setAttribute('aria-expanded', String(name === kind));
     }
+    requestAnimationFrame(fitLayers);
 }
 function toggleMetaDrawer(name, id) {
     showMetaDrawer($(id).classList.contains('hidden') ? name : null);
@@ -26,6 +64,10 @@ export async function openMeta(id, instance, notify, refresh) {
     selected = null;
     pending = null;
     model = await request('meta/view', { id });
+    cameraScale = 1;
+    cameraX = 0;
+    cameraY = 0;
+    panGesture = null;
     $('meta-dialog').showModal();
     showMetaDrawer(null);
     render();
@@ -124,7 +166,8 @@ function redrawEdges() {
         if (!a || !b)
             continue;
         const ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
-        const ax = ar.x + ar.width / 2 - wr.x, ay = ar.y + ar.height / 2 - wr.y, bx = br.x + br.width / 2 - wr.x, by = br.y + br.height / 2 - wr.y;
+        const ax = (ar.x + ar.width / 2 - wr.x) / cameraScale, ay = (ar.y + ar.height / 2 - wr.y) / cameraScale;
+        const bx = (br.x + br.width / 2 - wr.x) / cameraScale, by = (br.y + br.height / 2 - wr.y) / cameraScale;
         const {curve: d, arrow} = wireGeometry(ax, ay, bx, by);
         edgePath(svg, d, 'edge-halo');
         edgePath(svg, arrow);
@@ -217,7 +260,7 @@ function render() {
         head.onpointermove = ev => {
             if (gesture?.id !== e.id)
                 return;
-            const q = { x: Math.max(0, gesture.origin.x + ev.clientX - gesture.x), y: Math.max(0, gesture.origin.y + ev.clientY - gesture.y) };
+            const q = { x: Math.max(0, gesture.origin.x + (ev.clientX - gesture.x) / cameraScale), y: Math.max(0, gesture.origin.y + (ev.clientY - gesture.y) / cameraScale) };
             pos[e.id] = q;
             card.style.left = q.x + 'px';
             card.style.top = q.y + 'px';
@@ -264,7 +307,7 @@ function render() {
             card.append(ports);
         }
         if (e.output_shape)
-            card.append(el('div', 'layer-shape', JSON.stringify(e.output_shape)));
+            card.append(el('div', 'layer-shape', shapeLabel(e.output_shape)));
         if (e.group_id)
             card.append(button('Open group ↗', ev => {
                 ev?.stopPropagation?.();
@@ -276,8 +319,16 @@ function render() {
     world.style.height = maxY + 'px';
     $('meta-edges').setAttribute('width', maxX);
     $('meta-edges').setAttribute('height', maxY);
-    requestAnimationFrame(redrawEdges);
+    requestAnimationFrame(fitLayers);
     renderInspector(right);
+}
+function shapeLabel(value) {
+    if (!value) return '';
+    const shape = Array.isArray(value) ? value : value.shape;
+    if (!Array.isArray(shape)) return String(value);
+    const dimensions = shape.map(item => typeof item === 'object' && item !== null ? item.expr ?? '?' : item);
+    const dtype = !Array.isArray(value) && value.dtype ? ` · ${String(value.dtype).replace(/^torch\./, '')}` : '';
+    return `shape ${dimensions.join(' × ')}${dtype}`;
 }
 function renderInspector(right) {
     right.replaceChildren();
@@ -288,7 +339,7 @@ function renderInspector(right) {
             parameter(right, p.name + (p.binding ? ' → ' + p.binding : ''), p.value, value => e.group_id ? intent('set_group_repeat', { instance_id: e.id, repeat: value }) : intent('set_element_parameter', { element_id: e.id, parameter: p.name, value }), !!p.binding);
         }
         if (e.output_shape)
-            right.append(el('h4', '', 'Inferred shape'), el('pre', '', JSON.stringify(e.output_shape, null, 2)));
+            right.append(el('h4', '', 'Inferred shape'), el('p', 'meta-small', shapeLabel(e.output_shape)));
         if (!e.group_id) {
             right.append(button('Rename', () => {
                 const name = prompt('Layer name', e.name);
@@ -359,7 +410,37 @@ $('meta-close').onclick = () => $('meta-dialog').close();
 $('meta-undo').onclick = () => edit('undo');
 $('meta-redo').onclick = () => edit('redo');
 $('meta-materialize').onclick = () => edit('materialize');
+$('meta-fit').onclick = fitLayers;
+$('meta-zoom-out').onclick = () => setCameraScale(cameraScale / 1.2);
+$('meta-zoom-in').onclick = () => setCameraScale(cameraScale * 1.2);
 $('meta-code-close').onclick = () => $('meta-code-dialog').close();
+
+const metaWork = $('meta-work');
+metaWork.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.target.closest('.meta-layer, #meta-edges, .meta-left, .meta-right, .meta-toolbar, .meta-dock, .dialog-head'))
+        return;
+    panGesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, cameraX, cameraY };
+    metaWork.setPointerCapture(event.pointerId);
+    metaWork.classList.add('panning');
+    event.preventDefault();
+});
+metaWork.addEventListener('pointermove', event => {
+    if (panGesture?.pointerId !== event.pointerId)
+        return;
+    cameraX = panGesture.cameraX + event.clientX - panGesture.x;
+    cameraY = panGesture.cameraY + event.clientY - panGesture.y;
+    applyCamera();
+});
+function finishMetaPan(event) {
+    if (panGesture?.pointerId !== event.pointerId)
+        return;
+    panGesture = null;
+    metaWork.classList.remove('panning');
+}
+metaWork.addEventListener('pointerup', finishMetaPan);
+metaWork.addEventListener('pointercancel', finishMetaPan);
+
+window.addEventListener('resize', () => requestAnimationFrame(fitLayers));
 
 $('meta-library').onclick = () => toggleMetaDrawer('library', 'meta-left');
 $('meta-inspector').onclick = () => toggleMetaDrawer('inspector', 'meta-right');

@@ -35,14 +35,18 @@ def load_digits(seed: int = 42):
 
 
 # graphimo:node
-def train_robust_multitask(model, x_train, x_test, y_train, y_test, epochs: int = 12):
+def train_robust_multitask(model, x_train, x_test, y_train, y_test, epochs: int = 12, seed: int = 19):
     """Train a multi-head classifier/reconstructor and evaluate FGSM robustness."""
     import numpy as np
     import torch
     import torch.nn.functional as F
     import matplotlib.pyplot as plt
     torch.set_num_threads(1)
-    torch.manual_seed(19)
+    torch.manual_seed(seed)
+    for module in model.modules():
+        reset_parameters = getattr(module, "reset_parameters", None)
+        if callable(reset_parameters):
+            reset_parameters()
     xtr = torch.as_tensor(np.asarray(x_train), dtype=torch.float32)
     xte = torch.as_tensor(np.asarray(x_test), dtype=torch.float32)
     ytr = torch.as_tensor(np.asarray(y_train), dtype=torch.long)
@@ -105,7 +109,7 @@ def train_robust_multitask(model, x_train, x_test, y_train, y_test, epochs: int 
 
 
 # graphimo:node
-def train_masked_autoencoder(attention_model, x_train, sample_images, epochs: int = 10):
+def train_masked_autoencoder(attention_model, x_train, sample_images, epochs: int = 10, seed: int = 23):
     """Train a row-patch masked reconstruction task through a real attention MetaBlock."""
     import numpy as np
     import torch
@@ -113,7 +117,11 @@ def train_masked_autoencoder(attention_model, x_train, sample_images, epochs: in
     import torch.nn.functional as F
     import matplotlib.pyplot as plt
     torch.set_num_threads(1)
-    torch.manual_seed(23)
+    torch.manual_seed(seed)
+    for module in attention_model.modules():
+        reset_parameters = getattr(module, "reset_parameters", None)
+        if callable(reset_parameters):
+            reset_parameters()
     x = torch.as_tensor(np.asarray(x_train), dtype=torch.float32).reshape(-1, 8, 8)
     sample = torch.as_tensor(np.asarray(sample_images), dtype=torch.float32).reshape(-1, 8, 8)
     embed = nn.Linear(8, 32)
@@ -151,13 +159,17 @@ def train_masked_autoencoder(attention_model, x_train, sample_images, epochs: in
 
 
 # graphimo:node
-def train_tiny_language_model(model, epochs: int = 14):
+def train_tiny_language_model(model, epochs: int = 14, seed: int = 29):
     """Train a small real Llama MetaBlock on deterministic next-token sequences."""
     import torch
     import torch.nn.functional as F
     import matplotlib.pyplot as plt
     torch.set_num_threads(1)
-    torch.manual_seed(29)
+    torch.manual_seed(seed)
+    for module in model.modules():
+        reset_parameters = getattr(module, "reset_parameters", None)
+        if callable(reset_parameters):
+            reset_parameters()
     vocab, seq = 128, 8
     starts = torch.arange(64).unsqueeze(1)
     offsets = torch.arange(seq).unsqueeze(0)
@@ -237,17 +249,16 @@ def interactive_gallery(vision, mae, language):
         "control": "measured FGSM robustness slider",
         "source_experiments": [vision["experiment"], mae["experiment"], language["experiment"]],
         "plot": "measured Plotly FGSM robustness curve",
+        "comparisons": rows,
     }
 
 
-def compare_labs(vision, mae, language, gallery):
-    """Compact root-level index; detailed reports and plots live in their Groups."""
+def compare_labs(gallery):
+    """Compare measurements already gathered by NotebookGallery."""
     import pandas as pd
     return pd.DataFrame([
-        {"lab": vision["experiment"], "score": vision["accuracy"], "secondary": vision["fgsm_accuracy"], "unit": "accuracy / robust accuracy"},
-        {"lab": mae["experiment"], "score": mae["final_masked_mse"], "secondary": mae["examples"], "unit": "masked MSE / examples"},
-        {"lab": language["experiment"], "score": language["token_accuracy"], "secondary": language["perplexity"], "unit": "token accuracy / perplexity"},
-        {"lab": "Notebook outputs + live control", "score": 1.0, "secondary": 1.0, "unit": gallery["gallery"]},
+        {"lab": row["architecture"], "score": row["score"], "secondary": row["secondary"], "unit": row["task"]}
+        for row in gallery["comparisons"]
     ])
 
 '''
@@ -365,6 +376,8 @@ def create(folder: str | Path) -> Path:
         train_mlp = _add(sm, vision["scope"], "train_robust_multitask", 770, 110)
         train_mae = _add(sm, vision["scope"], "train_masked_autoencoder", 770, 480)
         _connect(sm, vision["scope"], "group_inputs", data_instance, "seed", 0)
+        _connect(sm, vision["scope"], "group_inputs", train_mlp, "seed", 0)
+        _connect(sm, vision["scope"], "group_inputs", train_mae, "seed", 0)
         _connect(sm, vision["scope"], mlp["instance"], train_mlp, "model")
         _connect(sm, vision["scope"], attention["instance"], train_mae, "attention_model")
         for idx, input_name in enumerate(["x_train", "x_test", "y_train", "y_test"]):
@@ -403,6 +416,7 @@ def create(folder: str | Path) -> Path:
             parent=language["scope"],
         )
         train_lm = _add(sm, language["scope"], "train_tiny_language_model", 500, 140)
+        _connect(sm, language["scope"], "group_inputs", train_lm, "seed", 0)
         _connect(sm, language["scope"], llama["instance"], train_lm, "model")
         lvars = {n["id"]: n["variable"] for n in sm.view(language["scope"])["instances"]}
         sm.edit(
@@ -450,10 +464,6 @@ def create(folder: str | Path) -> Path:
         ]:
             _connect_root(
                 "connect",
-                {"source": group_id, "target": compare, "input": input_name, "output": output},
-            )
-            _connect_root(
-                "connect",
                 {
                     "source": group_id,
                     "target": gallery["instance"],
@@ -466,10 +476,10 @@ def create(folder: str | Path) -> Path:
             {"source": gallery["instance"], "target": compare, "input": "gallery", "output": 0},
         )
         for item, x, y, w, h in [
-            (vision["instance"], 70, 110, 430, 280),
-            (language["instance"], 70, 490, 430, 250),
-            (gallery["instance"], 70, 840, 430, 250),
-            (compare, 650, 505, 520, 300),
+            (vision["instance"], 60, 70, 440, 310),
+            (language["instance"], 60, 430, 440, 260),
+            (gallery["instance"], 650, 175, 450, 320),
+            (compare, 1250, 205, 470, 300),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:
