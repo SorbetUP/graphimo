@@ -28,6 +28,21 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             "NotebookGallery",
         }
         assert len(root["edges"]) == 4
+        root_positions = {item["function"]: item["position"] for item in root["instances"]}
+        assert root_positions["VisionResearch"]["x"] == root_positions["LanguageResearch"]["x"]
+        assert root_positions["LanguageResearch"]["x"] == root_positions["AdversarialResearch"]["x"]
+        assert (
+            root_positions["VisionResearch"]["y"]
+            < root_positions["NotebookGallery"]["y"]
+            < root_positions["AdversarialResearch"]["y"]
+        )
+        rectangles = [
+            (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
+            for p in root_positions.values()
+        ]
+        for i, a in enumerate(rectangles):
+            for b in rectangles[i + 1 :]:
+                assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
 
         vision = scopes.view(groups["VisionResearch"]["definition"]["scope"])
         nested_groups = [
