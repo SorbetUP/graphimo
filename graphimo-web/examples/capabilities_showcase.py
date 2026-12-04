@@ -669,7 +669,7 @@ def create(folder: str | Path) -> Path:
             (vision["instance"], 40, 40, 260, 230),
             (language["instance"], 320, 40, 260, 230),
             (adversarial["instance"], 600, 40, 260, 230),
-            (gallery["instance"], 320, 310, 360, 520),
+            (gallery["instance"], 320, 310, 360, 680),
             (compare, 700, 320, 330, 400),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
