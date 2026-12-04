@@ -297,13 +297,20 @@ function render(fit = false) {
     const palette = el('div', 'meta-palette');
     function renderPalette() {
         palette.replaceChildren();
+        const items = [];
         for (const item of model.palette || []) {
             if (!item.kind.toLowerCase().includes(search.value.toLowerCase()))
                 continue;
-            palette.append(button(item.kind, () => intent('add_element', { kind: item.kind })));
+            items.push(button(item.kind, () => intent('add_element', { kind: item.kind })));
         }
         for (const g of model.group_templates || []) {
-            palette.append(button('Group · ' + g.name, () => intent('add_group_instance', { group_id: g.id })));
+            items.push(button('Group · ' + g.name, () => intent('add_group_instance', { group_id: g.id })));
+        }
+        for (let index = 0; index < items.length; index += 2) {
+            const row = el('div', 'meta-palette-row');
+            row.append(items[index]);
+            if (items[index + 1]) row.append(items[index + 1]);
+            palette.append(row);
         }
     }
     search.oninput = renderPalette;

@@ -387,11 +387,21 @@ def test_visual_browser(tmp_path):
             library_bounds = page.evaluate("""() => ({
                 libraryRight: document.querySelector('#meta-left').getBoundingClientRect().right,
                 workLeft: document.querySelector('#meta-work').getBoundingClientRect().left,
-            })""")
+                })""")
             assert library_bounds['libraryRight'] <= library_bounds['workLeft'], library_bounds
-            palette_layout = page.locator('#meta-left .meta-palette').evaluate("""el => ({
+            palette_layout = page.locator('#meta-left .meta-palette').evaluate("""async el => {
+                el.scrollTop = Math.min(155, el.scrollHeight - el.clientHeight - 80);
+                await new Promise(resolve => setTimeout(resolve, 180));
+                const partialRowsAfterMiddleScroll = [...el.querySelectorAll('.meta-palette-row')].filter(row => {
+                    const r = row.getBoundingClientRect(), box = el.getBoundingClientRect();
+                    return r.bottom > box.top && r.top < box.bottom && (r.top < box.top + 1 || r.bottom > box.bottom - 1);
+                }).length;
+                el.scrollTop = el.scrollHeight;
+                await new Promise(resolve => setTimeout(resolve, 180));
+                return ({
                 display: getComputedStyle(el).display,
-                columns: getComputedStyle(el).gridTemplateColumns.split(' ').length,
+                columns: getComputedStyle(el.querySelector('.meta-palette-row')).gridTemplateColumns.split(' ').length,
+                scrollSnapType: getComputedStyle(el).scrollSnapType,
                 buttonHeight: el.querySelector('button')?.getBoundingClientRect().height ?? 0,
                 maxHeight: el.getBoundingClientRect().height,
                 overflowX: getComputedStyle(el).overflowX,
@@ -400,15 +410,14 @@ def test_visual_browser(tmp_path):
                 clientHeight: el.clientHeight,
                 parametersTop: document.querySelector('.meta-parameters-heading').getBoundingClientRect().top,
                 paletteBottom: el.getBoundingClientRect().bottom,
-                lastButtonBottomAfterScroll: (() => {
-                    el.scrollTop = el.scrollHeight;
-                    return el.lastElementChild.getBoundingClientRect().bottom;
-                })(),
+                lastButtonBottomAfterScroll: el.lastElementChild.lastElementChild.getBoundingClientRect().bottom,
                 paletteTopAfterScroll: el.getBoundingClientRect().top,
                 paletteBottomAfterScroll: el.getBoundingClientRect().bottom,
-            })""")
-            assert palette_layout['display'] == 'grid', palette_layout
+                partialRowsAfterMiddleScroll,
+                })}""")
+            assert palette_layout['display'] == 'flex', palette_layout
             assert palette_layout['columns'] >= 2, palette_layout
+            assert palette_layout['scrollSnapType'].startswith('y'), palette_layout
             assert palette_layout['buttonHeight'] <= 40, palette_layout
             assert palette_layout['maxHeight'] <= 340, palette_layout
             assert palette_layout['overflowX'] == 'hidden', palette_layout
@@ -417,6 +426,7 @@ def test_visual_browser(tmp_path):
             assert palette_layout['parametersTop'] >= palette_layout['paletteBottom'] + 8, palette_layout
             assert palette_layout['lastButtonBottomAfterScroll'] <= palette_layout['paletteBottomAfterScroll'] + 1, palette_layout
             assert palette_layout['lastButtonBottomAfterScroll'] >= palette_layout['paletteTopAfterScroll'], palette_layout
+            assert palette_layout['partialRowsAfterMiddleScroll'] == 0, palette_layout
             page.locator('#meta-library').click()
             if screenshot_dir:
                 page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-metablock.png'))

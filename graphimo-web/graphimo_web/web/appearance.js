@@ -53,14 +53,14 @@ export function routeWireAroundBoxes(ax, ay, bx, by, boxes = [], arrowSize = 6.5
     if (!blockers.length) return { ...wireGeometry(ax, ay, bx, by, arrowSize), lane: null };
 
     const startX = ax + 22, endX = bx - 22;
-    const bounds = boxes.length ? boxes : blockers;
+    const bounds = blockers;
     const top = Math.min(...bounds.map(box => box.top)), bottom = Math.max(...bounds.map(box => box.bottom));
     const candidates = new Set([top - 18, bottom + 18, (ay + by) / 2]);
     for (const box of blockers) {
         candidates.add(box.top - 14);
         candidates.add(box.bottom + 14);
     }
-    const intervals = boxes.map(box => [box.top, box.bottom]).sort((a, b) => a[0] - b[0]);
+    const intervals = blockers.map(box => [box.top, box.bottom]).sort((a, b) => a[0] - b[0]);
     const merged = [];
     for (const interval of intervals) {
         const previous = merged.at(-1);
@@ -89,6 +89,11 @@ export function routeWireAroundBoxes(ax, ay, bx, by, boxes = [], arrowSize = 6.5
         if (!best || score < best.score) best = { lane, points, score };
     }
     const points = best.points;
+    const routeLength = points.slice(1).reduce((total, point, index) => total + Math.abs(point[0] - points[index][0]) + Math.abs(point[1] - points[index][1]), 0);
+    const straightLength = Math.hypot(bx - ax, by - ay);
+    if (best.score >= 100000 || routeLength > straightLength * 1.65) {
+        return { ...wireGeometry(ax, ay, bx, by, arrowSize), lane: null, points: null };
+    }
     const curve = 'M ' + points.map(point => point.join(' ')).join(' L ');
     const previous = points[points.length - 2];
     const angle = Math.atan2(by - previous[1], bx - previous[0]);
