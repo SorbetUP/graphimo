@@ -62,7 +62,7 @@ def test_upstream_preview_and_edge_geometry():
     node = shutil.which('node')
     if not node:
         pytest.skip('Node.js unavailable')
-    script = (WEB / 'appearance.js').read_text() + '''
+    script = (WEB / 'appearance.js').read_text() + r'''
 import assert from 'node:assert/strict';
 const edge = {source: 'a', target: 'b', output: 1};
 const instances = [{id: 'a', runtime: {status: 'valid', ports: [{text: 'first'}, {text: '0'}]}}];
@@ -80,5 +80,8 @@ assert.equal(upstreamPreview(instances, {...edge, output: 0}), 'Tensor·2×4');
 assert.equal(displayFunctionName('build_DemoMLP_db35f5'), 'build_DemoMLP');
 assert.equal(displayFunctionName('model_prediction'), 'model_prediction');
 assert.equal(wireGeometry(0, 0, 100, 30).curve, 'M 0 0 C 52 0, 48 30, 100 30');
+const reverseWire = wireGeometry(100, 0, 0, 0);
+assert.equal(reverseWire.curve, 'M 100 0 C 48 0, 52 0, 0 0');
+assert.ok(Number(reverseWire.arrow.match(/^M ([\d.-]+)/)[1]) > 0, 'reverse edge arrow points back toward its source');
 '''
     subprocess.run([node, '--input-type=module'], input=script, text=True, check=True)

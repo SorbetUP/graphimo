@@ -305,7 +305,15 @@ def test_visual_browser(tmp_path):
             expect(page.locator('.meta-layer')).to_have_count(len(model['elements']))
             assert len(model['elements']) >= 36
             fitted_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
-            assert fitted_zoom < 12, fitted_zoom
+            assert 25 < fitted_zoom < 70, fitted_zoom
+            deep_positions = page.locator('.meta-layer[data-element^="long-layer-"]').evaluate_all(
+                "els => els.map(el => ({x: parseFloat(el.style.left), y: parseFloat(el.style.top)}))"
+            )
+            assert any(
+                abs(deep_positions[index + 1]['y'] - deep_positions[index]['y']) > 100
+                and abs(deep_positions[index + 1]['x'] - deep_positions[index]['x']) < 1
+                for index in range(len(deep_positions) - 1)
+            ), deep_positions
             layer_bounds = page.evaluate("""() => {
                 const work = document.querySelector('.meta-work').getBoundingClientRect();
                 return [...document.querySelectorAll('.meta-layer')].map(el => {
@@ -329,6 +337,10 @@ def test_visual_browser(tmp_path):
             page.get_by_role('button', name='Focus layer').click()
             focused_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             assert focused_zoom >= 45, focused_zoom
+            toolbar_tops = page.locator('.meta-toolbar button').evaluate_all(
+                "els => els.map(el => el.getBoundingClientRect().top)"
+            )
+            assert max(toolbar_tops) - min(toolbar_tops) < 3, toolbar_tops
             focused_bounds = page.evaluate("""() => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
                 const card = document.querySelector('.meta-layer.active').getBoundingClientRect();

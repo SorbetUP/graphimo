@@ -335,6 +335,14 @@
     flex-wrap: wrap;
 }
 
+.meta-dialog .meta-toolbar {
+    flex-wrap: nowrap;
+    flex: 0 0 auto;
+    max-width: min(56vw, 760px);
+    overflow-x: auto;
+    white-space: nowrap;
+}
+
 .meta-toolbar button {
     font-size: 11px;
     padding: 6px;

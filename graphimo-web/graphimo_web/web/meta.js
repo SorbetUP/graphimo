@@ -158,14 +158,35 @@ function depthPositions() {
         if (!updated)
             break;
     }
-    const rows = {};
+    const rows = {}, counts = {}, bandRows = {}, bandTop = {};
     const key = model.id + ':' + model.scope;
     positions[key] ??= {};
     const pos = positions[key];
+    const maxDepth = Math.max(0, ...Object.values(depths));
+    const wrapColumns = maxDepth >= 10 ? 6 : 0;
+    if (wrapColumns) {
+        for (const e of elements)
+            counts[depths[e.id]] = (counts[depths[e.id]] || 0) + 1;
+        for (const [depth, count] of Object.entries(counts)) {
+            const band = Math.floor(Number(depth) / wrapColumns);
+            bandRows[band] = Math.max(bandRows[band] || 0, count);
+        }
+        let y = 25;
+        for (let band = 0; band <= Math.floor(maxDepth / wrapColumns); band++) {
+            bandTop[band] = y;
+            y += (bandRows[band] || 1) * 175 + 60;
+        }
+    }
     for (const e of elements) {
         let d = depths[e.id], row = rows[d] || 0;
         rows[d] = row + 1;
-        pos[e.id] ??= model.layout?.[e.id] || { x: 22 + d * 302, y: 25 + row * 175 };
+        let automatic = { x: 22 + d * 302, y: 25 + row * 175 };
+        if (wrapColumns) {
+            const band = Math.floor(d / wrapColumns), slot = d % wrapColumns;
+            const column = band % 2 ? wrapColumns - 1 - slot : slot;
+            automatic = { x: 22 + column * 302, y: bandTop[band] + row * 175 };
+        }
+        pos[e.id] ??= model.layout?.[e.id] || automatic;
     }
     return pos;
 }

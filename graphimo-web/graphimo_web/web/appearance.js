@@ -28,8 +28,15 @@ export function displayFunctionName(name) {
 
 // Shared wire geometry for root and nested graphs.
 export function wireGeometry(ax, ay, bx, by) {
+    const direction = bx < ax ? -1 : 1;
     const bend = Math.max(52, Math.abs(bx - ax) * .42);
-    return {curve: `M ${ax} ${ay} C ${ax + bend} ${ay}, ${bx - bend} ${by}, ${bx} ${by}`, arrow: `M ${bx - 6.5} ${by - 3.5} L ${bx} ${by} L ${bx - 6.5} ${by + 3.5}`};
+    const controlX = bx - direction * bend;
+    const angle = Math.atan2(by - ay, bx - controlX);
+    const wing = (side) => `${bx - 6.5 * Math.cos(angle + side * .5)} ${by - 6.5 * Math.sin(angle + side * .5)}`;
+    return {
+        curve: `M ${ax} ${ay} C ${ax + direction * bend} ${ay}, ${controlX} ${by}, ${bx} ${by}`,
+        arrow: `M ${wing(-1)} L ${bx} ${by} L ${wing(1)}`,
+    };
 }
 export function edgePath(svg, d, className = '') {
     const path = document.createElementNS(svg.namespaceURI, 'path');
