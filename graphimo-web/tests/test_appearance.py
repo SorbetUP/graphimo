@@ -83,5 +83,8 @@ assert.equal(wireGeometry(0, 0, 100, 30).curve, 'M 0 0 C 52 0, 48 30, 100 30');
 const reverseWire = wireGeometry(100, 0, 0, 0);
 assert.equal(reverseWire.curve, 'M 100 0 C 48 0, 52 0, 0 0');
 assert.ok(Number(reverseWire.arrow.match(/^M ([\d.-]+)/)[1]) > 0, 'reverse edge arrow points back toward its source');
+const verticalWire = wireGeometry(10, 0, 10, 200, 12);
+assert.equal(verticalWire.curve, 'M 10 0 C 10 52, 10 148, 10 200');
+assert.ok(Number(verticalWire.arrow.match(/^M [\d.-]+ ([\d.-]+)/)[1]) < 200, 'down edge arrow points toward its target');
 '''
     subprocess.run([node, '--input-type=module'], input=script, text=True, check=True)

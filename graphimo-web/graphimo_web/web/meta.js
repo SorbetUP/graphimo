@@ -10,6 +10,7 @@ function button(text, fn, disabled = false) {
 let model = null, selected = null, pending = null, owner = null, positions = {}, gesture = null, cameraScale = 1, cameraX = 0, cameraY = 0, panGesture = null, onChange = () => {
 }, refreshRoot = () => {
 };
+const META_TOP_INSET = 60;
 function applyCamera() {
     const world = $('meta-world'), work = $('meta-work');
     world.style.transformOrigin = 'top left';
@@ -22,10 +23,11 @@ function setCameraScale(nextScale) {
     const work = $('meta-work');
     const next = Math.max(.03, Math.min(1.5, nextScale));
     const centerX = work.clientWidth / 2, centerY = work.clientHeight / 2;
-    const worldX = (centerX - cameraX) / cameraScale, worldY = (centerY - cameraY) / cameraScale;
+    const worldX = (centerX - cameraX) / cameraScale;
+    const worldY = (centerY - META_TOP_INSET - cameraY) / cameraScale;
     cameraScale = next;
     cameraX = centerX - worldX * next;
-    cameraY = centerY - worldY * next;
+    cameraY = centerY - META_TOP_INSET - worldY * next;
     applyCamera();
 }
 function fitLayers() {
@@ -38,7 +40,7 @@ function fitLayers() {
     const scale = Math.min(1, availableWidth / width, availableHeight / height);
     const renderedWidth = width * scale, renderedHeight = height * scale;
     const x = Math.max(16, (work.clientWidth - renderedWidth) / 2);
-    const y = Math.max(16, (work.clientHeight - renderedHeight) / 2);
+    const y = Math.max(16, work.clientHeight / 2 - META_TOP_INSET - renderedHeight / 2);
     cameraScale = scale;
     cameraX = x;
     cameraY = y;
@@ -47,14 +49,25 @@ function fitLayers() {
     applyCamera();
     requestAnimationFrame(redrawEdges);
 }
-function showMetaDrawer(name) {
+function showMetaDrawer(name, preserveCamera = true) {
+    const work = $('meta-work');
+    const centerX = (work.clientWidth / 2 - cameraX) / cameraScale;
+    const centerY = (work.clientHeight / 2 - META_TOP_INSET - cameraY) / cameraScale;
     $('meta-work').classList.toggle('has-left-drawer', name === 'library');
     $('meta-work').classList.toggle('has-right-drawer', name === 'inspector');
     for (const [id, button, kind] of [['meta-left', 'meta-library', 'library'], ['meta-right', 'meta-inspector', 'inspector']]) {
         $(id).classList.toggle('hidden', name !== kind);
         $(button).setAttribute('aria-expanded', String(name === kind));
     }
-    requestAnimationFrame(fitLayers);
+    requestAnimationFrame(() => {
+        if (!preserveCamera) {
+            fitLayers();
+            return;
+        }
+        cameraX = work.clientWidth / 2 - centerX * cameraScale;
+        cameraY = work.clientHeight / 2 - META_TOP_INSET - centerY * cameraScale;
+        applyCamera();
+    });
 }
 function focusSelected() {
     if (!selected || !model)
@@ -68,7 +81,7 @@ function focusSelected() {
     const worldY = (cardRect.top + cardRect.height / 2 - worldRect.top) / cameraScale;
     cameraScale = Math.min(1, Math.max(.45, cameraScale));
     cameraX = work.clientWidth / 2 - worldX * cameraScale;
-    cameraY = work.clientHeight / 2 - worldY * cameraScale;
+    cameraY = work.clientHeight / 2 - META_TOP_INSET - worldY * cameraScale;
     applyCamera();
 }
 function toggleMetaDrawer(name, id) {
@@ -86,9 +99,8 @@ export async function openMeta(id, instance, notify, refresh) {
     cameraY = 0;
     panGesture = null;
     $('meta-dialog').showModal();
-    showMetaDrawer(null);
-    render();
-    if (model.unavailable) showMetaDrawer('library');
+    showMetaDrawer(model.unavailable ? 'library' : null, false);
+    render(true);
 }
 async function edit(op, data = {}) {
     try {
@@ -110,7 +122,7 @@ async function openScope(scope) {
         model = await request('meta/view', { id: model.id, scope });
         selected = null;
         pending = null;
-        render();
+        render(true);
     }
     catch (e) {
         onChange(e.message, true);
@@ -206,9 +218,13 @@ function redrawEdges() {
         const ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
         const ax = (ar.x + ar.width / 2 - wr.x) / cameraScale, ay = (ar.y + ar.height / 2 - wr.y) / cameraScale;
         const bx = (br.x + br.width / 2 - wr.x) / cameraScale, by = (br.y + br.height / 2 - wr.y) / cameraScale;
-        const {curve: d, arrow} = wireGeometry(ax, ay, bx, by);
-        edgePath(svg, d, 'edge-halo');
-        edgePath(svg, arrow);
+        const {curve: d, arrow} = wireGeometry(ax, ay, bx, by, 8 / cameraScale);
+        const halo = edgePath(svg, d, 'edge-halo');
+        halo.style.strokeWidth = `${6 / cameraScale}px`;
+        const wire = edgePath(svg, d, 'meta-wire');
+        wire.style.strokeWidth = `${1.8 / cameraScale}px`;
+        const head = edgePath(svg, arrow, 'meta-arrow');
+        head.style.strokeWidth = `${2.5 / cameraScale}px`;
         for (const hit of [false, true]) {
             const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             p.setAttribute('d', d);
@@ -223,7 +239,7 @@ function redrawEdges() {
         }
     }
 }
-function render() {
+function render(fit = false) {
     const left = $('meta-left'), right = $('meta-right'), world = $('meta-world'), nodes = $('meta-nodes');
     left.replaceChildren();
     right.replaceChildren();
@@ -357,7 +373,7 @@ function render() {
     world.style.height = maxY + 'px';
     $('meta-edges').setAttribute('width', maxX);
     $('meta-edges').setAttribute('height', maxY);
-    requestAnimationFrame(fitLayers);
+    requestAnimationFrame(fit ? fitLayers : redrawEdges);
     renderInspector(right);
 }
 function shapeLabel(value) {

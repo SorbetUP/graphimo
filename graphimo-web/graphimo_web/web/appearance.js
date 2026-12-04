@@ -27,14 +27,19 @@ export function displayFunctionName(name) {
 
 
 // Shared wire geometry for root and nested graphs.
-export function wireGeometry(ax, ay, bx, by) {
+export function wireGeometry(ax, ay, bx, by, arrowSize = 6.5) {
+    const vertical = Math.abs(bx - ax) < 80 && Math.abs(by - ay) >= 80;
     const direction = bx < ax ? -1 : 1;
+    const verticalDirection = by < ay ? -1 : 1;
     const bend = Math.max(52, Math.abs(bx - ax) * .42);
-    const controlX = bx - direction * bend;
-    const angle = Math.atan2(by - ay, bx - controlX);
-    const wing = (side) => `${bx - 6.5 * Math.cos(angle + side * .5)} ${by - 6.5 * Math.sin(angle + side * .5)}`;
+    const controlX = vertical ? bx : bx - direction * bend;
+    const controlY = vertical ? by - verticalDirection * bend : by;
+    const startControlX = vertical ? ax : ax + direction * bend;
+    const startControlY = vertical ? ay + verticalDirection * bend : ay;
+    const angle = Math.atan2(by - controlY, bx - controlX);
+    const wing = (side) => `${bx - arrowSize * Math.cos(angle + side * .5)} ${by - arrowSize * Math.sin(angle + side * .5)}`;
     return {
-        curve: `M ${ax} ${ay} C ${ax + direction * bend} ${ay}, ${controlX} ${by}, ${bx} ${by}`,
+        curve: `M ${ax} ${ay} C ${startControlX} ${startControlY}, ${controlX} ${controlY}, ${bx} ${by}`,
         arrow: `M ${wing(-1)} L ${bx} ${by} L ${wing(1)}`,
     };
 }

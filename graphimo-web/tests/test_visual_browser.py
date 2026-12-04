@@ -328,6 +328,8 @@ def test_visual_browser(tmp_path):
             expect(page.locator('#meta-right')).to_contain_text('Inferred shape')
             expect(page.locator('#meta-right')).to_contain_text('shape batch × 48 · float32')
             expect(page.locator('#meta-right')).to_be_visible()
+            panel_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
+            assert panel_zoom == fitted_zoom, (fitted_zoom, panel_zoom)
             reserved = page.evaluate("""() => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
                 const inspector = document.querySelector('#meta-right').getBoundingClientRect();
@@ -349,7 +351,10 @@ def test_visual_browser(tmp_path):
                     x, y, work: {left: work.left, right: work.right, top: work.top, bottom: work.bottom}};
             }""")
             assert focused_bounds['inside'], focused_bounds
+            assert abs(focused_bounds['x'] - (focused_bounds['work']['left'] + focused_bounds['work']['right']) / 2) <= 2, focused_bounds
+            assert abs(focused_bounds['y'] - (focused_bounds['work']['top'] + focused_bounds['work']['bottom']) / 2) <= 2, focused_bounds
             page.locator('#meta-inspector').click()
+            assert float(page.locator('#meta-zoom-level').inner_text().removesuffix('%')) == focused_zoom
             pan_before = page.locator('#meta-world').get_attribute('style')
             work_box = page.locator('#meta-work').bounding_box()
             page.mouse.move(work_box['x'] + 12, work_box['y'] + 130)

@@ -281,6 +281,12 @@
     fill: none;
 }
 
+#meta-edges path.meta-arrow {
+    stroke: var(--primary);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
 #meta-edges path.edge-hit {
     stroke: transparent;
     stroke-width: 14;
