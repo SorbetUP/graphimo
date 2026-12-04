@@ -4,7 +4,7 @@ import { syncCustomWidgets, standardWidgets } from './custom-widgets.js';
 import { icon, iconButton, roleIcon, wireGeometry, edgePath, upstreamPreview, displayFunctionName } from './appearance.js';
 import { openMeta } from './meta.js';
 import { byId as $, element as el } from './dom.js';
-let state = null, selected = null, pending = null, positions = {}, nodeSizes = {}, serverLayoutKeys = {}, pan = { x: 250, y: 100 }, zoom = .95, gesture = null, updating = false, dragging = false, lastGraph = '', lastInspector = '', lastRev = -1, noticeTimer, parallel = false;
+let state = null, selected = null, selectedIds = new Set(), pending = null, positions = {}, nodeSizes = {}, serverLayoutKeys = {}, pan = { x: 250, y: 100 }, zoom = .95, gesture = null, updating = false, dragging = false, lastGraph = '', lastInspector = '', lastRev = -1, noticeTimer, parallel = false;
 let codeTarget = null, codeSaved = '', codeSaveTimer = null, codeSaveGeneration = 0;
 let scopes = [], resultId = null, customPending = 0;
 let drawer = null, category = 'nodes', tool = 'select', grid = true, wirePoint = null, artifactExpanded = null;
@@ -30,8 +30,6 @@ function showDrawer(name) {
     else delete document.body.dataset.drawer;
     for (const id of ['library', 'inspector', 'logs'])
         $(id).classList.toggle('hidden', id !== name);
-    $('library-btn').setAttribute('aria-expanded', String(name === 'library'));
-    $('library-btn').classList.toggle('lit', name === 'library');
     for (const id of ['panel-tab-code', 'logs-tab-code']) {
         const tab = $(id);
         tab?.setAttribute('aria-pressed', String(name === 'inspector'));
@@ -81,6 +79,11 @@ function setCategory(value) {
 function openLibrary() {
     showDrawer('library');
     $('search').focus();
+}
+function toggleLibrary() {
+    setCategory('nodes');
+    if (drawer === 'library') showDrawer(null);
+    else openLibrary();
 }
 
 async function customWidgetAction(payload) {
@@ -267,7 +270,7 @@ function drawEdges() {
         const ax = (ar.x + ar.width / 2 - wr.x) / zoom, ay = (ar.y + ar.height / 2 - wr.y) / zoom, bx = (br.x + br.width / 2 - wr.x) / zoom, by = (br.y + br.height / 2 - wr.y) / zoom;
         const {curve, arrow} = wireGeometry(ax, ay, bx, by);
         const classes = [];
-        if (selected === e.source || selected === e.target) classes.push('highlight');
+        if (selectedIds.has(e.source) || selectedIds.has(e.target)) classes.push('highlight');
         if (state.instances.find(n => n.id === e.source)?.runtime.status !== 'valid') classes.push('stale');
         const style = classes.join(' ');
         edgePath(svg, curve, 'edge-halo');
@@ -400,6 +403,7 @@ async function switchScope() {
     positions = {};
     pending = null;
     selected = null;
+    selectedIds = new Set();
     lastGraph = '';
     lastRev = -1;
     lastInspector = '';
@@ -443,6 +447,16 @@ $('new-group').onclick = async () => {
     catch {
     }
 };
+async function groupSelection() {
+    if (selectedIds.size < 2 || currentScope()) return;
+    const name = prompt('Group function name', 'research_pipeline');
+    if (!name) return;
+    try {
+        const result = await action('group/from-selection', { name, ids: [...selectedIds] });
+        select(result.instance);
+        toast(`Created Group Block from ${result.grouped.length} blocks`);
+    } catch { /* action already reports the diagnostic */ }
+}
 $('new-meta').onclick = async () => {
     await createMeta();
 };
@@ -530,13 +544,13 @@ function renderNodes() {
         const inputPreviews = incoming.map(e => upstreamPreview(state.instances, e));
         const cardKey = JSON.stringify([inputPreviews, currentScope()?.owner, n.position, n.definition, n.bindings, n.runtime, n.history.length, state.edges.filter(e => e.target === n.id), pending, standardWidgets(state.widgets), !n.runtime.outputs?.some(o => o['application/vnd.jupyter.widget-view+json'] && state.widgets?.[o['application/vnd.jupyter.widget-view+json'].model_id]?._esm) && state.busy]);
         if (existing?.dataset.renderKey === cardKey) {
-            existing.classList.toggle('selected', selected === n.id);
+            existing.classList.toggle('selected', selectedIds.has(n.id));
             existing.style.left = p.x + 'px';
             existing.style.top = p.y + 'px';
             existing.querySelectorAll('.node-run,.port-input-control').forEach(e => e.disabled = state.busy || (e.classList.contains('node-run') && ['blocked', 'disabled'].includes(r.status)));
             continue;
         }
-        const card = el('article', 'node' + (selected === n.id ? ' selected' : ''));
+        const card = el('article', 'node' + (selectedIds.has(n.id) ? ' selected' : ''));
         card.id = 'node-' + n.id;
         card.dataset.renderKey = cardKey;
         card.dataset.status = r.status;
@@ -593,14 +607,19 @@ function renderNodes() {
             if (e.button !== 0 || e.target.closest('button') || tool === 'pan')
                 return;
             e.stopPropagation();
-            select(n.id, false);
-            gesture = { kind: 'node', id: n.id, x: e.clientX, y: e.clientY, origin: { ...positions[n.id] }, moved: false };
+            if (e.shiftKey) return;
+            if (!selectedIds.has(n.id)) select(n.id, false);
+            const ids = selectedIds.has(n.id) ? [...selectedIds] : [n.id];
+            const origins = Object.fromEntries(ids.map(id => [id, { ...positions[id] }]));
+            gesture = { kind: 'nodes', ids, x: e.clientX, y: e.clientY, origins, moved: false };
             dragging = true;
             head.setPointerCapture(e.pointerId);
         });
         card.addEventListener('click', e => {
-            if (tool !== 'pan' && !e.target.closest('input,button,select,textarea,.node-result'))
-                select(n.id);
+            if (tool !== 'pan' && !e.target.closest('input,button,select,textarea,.node-result')) {
+                if (e.shiftKey) select(n.id, true, true);
+                else if (!selectedIds.has(n.id)) select(n.id);
+            }
         });
         card.addEventListener('dblclick', e => {
             if (!e.target.closest('.node-header')) return;
@@ -672,15 +691,22 @@ function renderNodes() {
         c.remove();
     requestAnimationFrame(drawEdges);
 }
-function select(id, render = true) {
-    selected = id;
-    if (!id && drawer === 'inspector') showDrawer(null);
+function select(id, render = true, additive = false) {
+    if (additive) {
+        if (selectedIds.has(id)) selectedIds.delete(id);
+        else if (id) selectedIds.add(id);
+    } else {
+        selectedIds = new Set(id ? [id] : []);
+    }
+    selected = selectedIds.values().next().value || null;
+    $('group-selection').disabled = selectedIds.size < 2 || !!currentScope() || state?.busy;
+    if (!selected && drawer === 'inspector') showDrawer(null);
     lastInspector = '';
     if (render)
         renderNodes();
     else
         for (const c of nodes.children)
-            c.classList.toggle('selected', c.id === 'node-' + id);
+            c.classList.toggle('selected', selectedIds.has(c.id.slice(5)));
     if (drawer === 'inspector') renderInspector(true);
 }
 function button(text, handler, disabled = false, cls = '') {
@@ -845,6 +871,7 @@ function openBlockCode(id) {
     const n = state?.instances.find(x => x.id === id);
     if (!n) return;
     selected = id;
+    selectedIds = new Set([id]);
     codeTarget = id;
     lastInspector = '';
     renderNodes();
@@ -1097,10 +1124,13 @@ async function refresh(force = false) {
         $('reset').disabled = state.busy;
         if (state.notice && state.notice !== prev?.notice)
             toast(state.notice, true);
-        if (!state.instances.some(n => n.id === selected)) {
-            selected = null;
+        const activeIds = new Set(state.instances.map(n => n.id));
+        selectedIds = new Set([...selectedIds].filter(id => activeIds.has(id)));
+        if (!activeIds.has(selected)) {
+            selected = selectedIds.values().next().value || null;
             if (drawer === 'inspector') showDrawer(null);
         }
+        $('group-selection').disabled = selectedIds.size < 2 || !!scope || state.busy;
         const key = JSON.stringify([scope?.path, state.revision, state.busy, state.instances.map(n => [n.id, n.runtime, n.position, n.history.length]), state.edges, standardWidgets(state.widgets)]);
         syncCustomWidgets(state.widgets, state.busy);
         if (customPending)
@@ -1185,11 +1215,16 @@ function renderLogs() {
     $('logs-filter-events').setAttribute('aria-pressed', 'false');
 }
 canvas.addEventListener('pointerdown', e => {
-    if ((e.target.closest('.node') && (tool !== 'pan' || e.target.closest('button,input,textarea,select,.node-result'))) || e.button !== 0 && e.button !== 1)
-        return;
+    if (e.target.closest('.node, .drawer, .popup-menu, button, input, textarea, select, dialog') || (e.button !== 0 && e.button !== 1)) return;
     e.preventDefault();
-    gesture = { kind: 'pan', x: e.clientX, y: e.clientY, origin: { ...pan }, moved: false };
-    canvas.classList.add('panning');
+    if (tool === 'select' && e.button === 0) {
+        const box = el('div', 'selection-marquee');
+        document.body.append(box);
+        gesture = { kind: 'marquee', x: e.clientX, y: e.clientY, additive: e.shiftKey, box, moved: false };
+    } else {
+        gesture = { kind: 'pan', x: e.clientX, y: e.clientY, origin: { ...pan }, moved: false };
+        canvas.classList.add('panning');
+    }
     canvas.setPointerCapture(e.pointerId);
 });
 window.addEventListener('pointermove', e => {
@@ -1203,11 +1238,20 @@ window.addEventListener('pointermove', e => {
         pan = { x: gesture.origin.x + dx, y: gesture.origin.y + dy };
         transform();
     }
-    else if (gesture.kind === 'node') {
-        const p = { x: gesture.origin.x + dx / zoom, y: gesture.origin.y + dy / zoom };
-        positions[gesture.id] = p;
-        const card = $('node-' + gesture.id);
-        if (card) { card.style.left = p.x + 'px'; card.style.top = p.y + 'px'; drawEdges(); }
+    else if (gesture.kind === 'nodes') {
+        for (const id of gesture.ids) {
+            const origin = gesture.origins[id];
+            const p = { x: origin.x + dx / zoom, y: origin.y + dy / zoom };
+            positions[id] = p;
+            const card = $('node-' + id);
+            if (card) { card.style.left = p.x + 'px'; card.style.top = p.y + 'px'; }
+        }
+        drawEdges();
+    }
+    else if (gesture.kind === 'marquee') {
+        const left = Math.min(gesture.x, e.clientX), top = Math.min(gesture.y, e.clientY);
+        const width = Math.abs(e.clientX - gesture.x), height = Math.abs(e.clientY - gesture.y);
+        Object.assign(gesture.box.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
     }
     else if (gesture.kind === 'resize') {
         const size = { width: Math.max(260, Math.min(1600, gesture.origin.width + dx / zoom)), height: Math.max(150, Math.min(1600, gesture.origin.height + dy / zoom)) };
@@ -1222,15 +1266,27 @@ window.addEventListener('pointerup', e => {
     const g = gesture;
     gesture = null;
     canvas.classList.remove('panning');
-    if (g.kind === 'node') {
+    if (g.kind === 'nodes') {
         dragging = false;
         if (g.moved) {
             fitWithDrawer = false;
-            const p = positions[g.id];
-            safeAction('layout', { id: g.id, ...p });
+            void (async () => { for (const id of g.ids) await action('layout', { id, ...positions[id] }); })();
         }
         else
             renderNodes();
+    }
+    else if (g.kind === 'marquee') {
+        g.box.remove();
+        const rect = { left: Math.min(g.x, e.clientX), right: Math.max(g.x, e.clientX), top: Math.min(g.y, e.clientY), bottom: Math.max(g.y, e.clientY) };
+        const next = g.additive ? new Set(selectedIds) : new Set();
+        if (g.moved) for (const card of nodes.children) {
+            const r = card.getBoundingClientRect();
+            if (r.right >= rect.left && r.left <= rect.right && r.bottom >= rect.top && r.top <= rect.bottom) next.add(card.id.slice(5));
+        }
+        selectedIds = next;
+        selected = selectedIds.values().next().value || null;
+        $('group-selection').disabled = selectedIds.size < 2 || !!currentScope() || state?.busy;
+        renderNodes();
     }
     else if (g.kind === 'resize') {
         if (g.moved) {
@@ -1245,6 +1301,7 @@ window.addEventListener('pointerup', e => {
     if (g.kind === 'pan' && g.moved) { fitWithDrawer = false; drawerCameraRestore = null; saveViewport(); }
 });
 window.addEventListener('pointercancel', () => {
+    gesture?.box?.remove();
     gesture = null;
     dragging = false;
     canvas.classList.remove('panning');
@@ -1271,10 +1328,9 @@ window.addEventListener('resize', drawEdges);
 $('search').addEventListener('input', renderLibrary);
 $('refresh-library').onclick = () => refresh(true);
 $('collapse-library').onclick = () => showDrawer(null);
-$('library-btn').onclick = () => drawer === 'library' ? showDrawer(null) : openLibrary();
 $('select-tool').onclick = () => setTool('select');
 $('pan-tool').onclick = () => setTool('pan');
-$('add-tool').onclick = () => { setCategory('nodes'); openLibrary(); };
+$('add-tool').onclick = toggleLibrary;
 $('close-inspector').onclick = () => showDrawer(null);
 document.querySelectorAll('[data-category]').forEach(b => b.onclick = () => setCategory(b.dataset.category));
 function showMenu(open) {
@@ -1286,6 +1342,14 @@ document.addEventListener('pointerdown', e => {
     if (!e.target.closest('#more-menu,#more-btn')) showMenu(false);
 });
 $('more-menu').addEventListener('click', e => { if (e.target.closest('button')) showMenu(false); });
+$('group-selection').onclick = () => void groupSelection();
+canvas.addEventListener('contextmenu', e => {
+    if (selectedIds.size >= 2 && !currentScope()) {
+        e.preventDefault();
+        $('group-selection').disabled = !!state?.busy;
+        showMenu(true);
+    }
+});
 $('grid-toggle').onclick = () => {
     grid = !grid;
     canvas.classList.toggle('no-grid', !grid);
@@ -1313,7 +1377,7 @@ $('theme-toggle').onclick = () => {
 };
 for (const [id, glyph, label] of [
     ['select-tool','select','Select (V)'], ['pan-tool','hand','Pan (H)'], ['add-tool','plus','Add block (B)'],
-    ['library-btn','panel','Library (A)'], ['refresh-library','reload','Refresh library'], ['more-btn','more','More actions'],
+    ['refresh-library','reload','Refresh library'], ['more-btn','more','More actions'],
     ['logs-btn','terminal','Logs'],
     ['run-all','play','Run graph'], ['stop','stop','Interrupt kernel'], ['collapse-library','close','Close library'], ['close-inspector','close','Close code'], ['code-run','play','Run block'],
     ['close-logs','close','Close logs'], ['close-source','close','Close code'], ['close-settings','close','Close settings'],
@@ -1406,8 +1470,8 @@ window.addEventListener('keydown', e => {
     const key = e.key.toLowerCase();
     if (key === 'v') { e.preventDefault(); setTool('select'); }
     if (key === 'h') { e.preventDefault(); setTool('pan'); }
-    if (key === 'a') { e.preventDefault(); $('library-btn').click(); }
-    if (key === 'b') { e.preventDefault(); $('add-tool').click(); }
+    if (key === 'a') { e.preventDefault(); toggleLibrary(); }
+    if (key === 'b') { e.preventDefault(); toggleLibrary(); }
     if (key === 'enter' && selected) { e.preventDefault(); openBlockCode(selected); }
     if (e.shiftKey && e.code === 'Digit1') fit();
     if (e.shiftKey && e.code === 'Digit2') setZoom(1);

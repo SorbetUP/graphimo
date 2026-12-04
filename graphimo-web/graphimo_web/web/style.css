@@ -233,6 +233,7 @@ small, .hint { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .node[data-kind=boundary] { border-style: dashed; }
 .node.resized { display: flex; flex-direction: column; }
 .node.selected { border-color: var(--primary); outline: 1px solid var(--primary); }
+.selection-marquee { position: fixed; z-index: 20; pointer-events: none; border: 1px solid var(--primary); background: color-mix(in srgb, var(--primary) 12%, transparent); border-radius: 3px; }
 .node[data-status=error] { border-color: var(--red); }
 .node[data-status=disabled] { opacity: .64; }
 .node-header { height: var(--header-height); display: flex; align-items: center; gap: 8px; padding: 10px 11px 10px 13px; cursor: grab; touch-action: none; }
