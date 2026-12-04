@@ -392,6 +392,16 @@ def test_visual_browser(tmp_path):
             zoom_before_library = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             page.locator('#meta-library').click()
             expect(page.locator('#meta-left')).to_be_visible()
+            # Opening the drawer may schedule an auto-fit on the next animation
+            # frame. Wait for the settled camera before asserting card bounds.
+            page.wait_for_function("""() => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                return [...document.querySelectorAll('.meta-layer')].every(card => {
+                    const r = card.getBoundingClientRect();
+                    return r.left >= work.left - 1 && r.right <= work.right + 1
+                        && r.top >= work.top + 59 && r.bottom <= work.bottom - 55;
+                });
+            }""")
             zoom_with_library = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             library_bounds = page.evaluate("""() => ({
                 libraryRight: document.querySelector('#meta-left').getBoundingClientRect().right,
