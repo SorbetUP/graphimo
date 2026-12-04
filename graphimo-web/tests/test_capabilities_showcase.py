@@ -40,7 +40,7 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
             for p in root_positions.values()
         ]
-        assert max(rect[2] for rect in rectangles) <= 1160
+        assert max(rect[2] for rect in rectangles) <= 900
         for i, a in enumerate(rectangles):
             for b in rectangles[i + 1 :]:
                 assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
@@ -155,5 +155,5 @@ def test_capabilities_showcase_ordinary_python_runs_are_deterministic(tmp_path):
     assert "0.675000" in plain_python
     assert "0.168687" in plain_python
     assert "0.281250" in plain_python
-    assert "Generator / discriminator" in plain_python
+    assert "GAN · digits" in plain_python
     assert "<IPython.core.display" not in plain_python

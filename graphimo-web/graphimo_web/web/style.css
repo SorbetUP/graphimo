@@ -327,8 +327,9 @@ dialog::backdrop { background: #10101555; }
 .meta-work.panning { cursor: grabbing; }
 .meta-left, .meta-right { position: absolute; z-index: 3; right: 8px; top: 68px; bottom: 56px; width: var(--drawer-width); border: 1px solid var(--line); border-radius: 11px; box-shadow: var(--shadow); }
 .meta-left { left: 8px; right: auto; }
-.meta-left .meta-palette { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: 100%; min-width: 0; padding: 2px 6px 12px 0; scroll-padding-bottom: 12px; max-height: min(34vh, 300px); overflow-x: hidden; overflow-y: auto; align-content: start; }
+.meta-left .meta-palette { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(34px, auto); gap: 6px; width: 100%; min-width: 0; height: min(42vh, 340px); min-height: 150px; max-height: none; flex: none; padding: 2px 8px 14px 0; scroll-padding-bottom: 14px; overscroll-behavior: contain; scrollbar-gutter: stable; overflow-x: hidden; overflow-y: auto; align-content: start; }
 .meta-left .meta-palette button { width: 100%; min-width: 0; max-width: 100%; min-height: 34px; margin: 0; padding: 6px 8px; line-height: 1.2; text-align: left; justify-content: flex-start; }
+.meta-left .meta-parameters-heading { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
 .meta-dock { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); z-index: 4; padding: 4px; display: flex; align-items: center; gap: 3px; }
 .meta-layer { width: var(--card-width); padding-bottom: 10px; }
 .meta-layer .layer-head { height: var(--header-height); padding: 10px 12px; }

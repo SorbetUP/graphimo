@@ -345,11 +345,11 @@ def interactive_gallery(vision, language, adversarial):
 
 
 def compare_labs(gallery):
-    """Compare measurements already gathered by NotebookGallery."""
+    """Show a compact at-a-glance comparison; detailed rows remain in the Gallery."""
     import pandas as pd
     return pd.DataFrame([
-        {"lab": row["architecture"], "score": row["score"], "secondary": row["secondary"], "unit": row["task"]}
-        for row in gallery["comparisons"]
+        {"Model": model, "Results": f'{row["score"]:.6f} · {row["secondary"]:.6f}'}
+        for row, model in zip(gallery["comparisons"], ["MLP · FGSM", "Masked AE", "Tiny Llama", "GAN · digits"])
     ])
 
 '''
@@ -629,11 +629,11 @@ def create(folder: str | Path) -> Path:
             {"source": gallery["instance"], "target": compare, "input": "gallery", "output": 0},
         )
         for item, x, y, w, h in [
-            (vision["instance"], 40, 50, 340, 250),
-            (language["instance"], 40, 320, 340, 240),
-            (adversarial["instance"], 40, 580, 340, 250),
-            (gallery["instance"], 420, 310, 360, 310),
-            (compare, 820, 310, 330, 280),
+            (vision["instance"], 40, 40, 260, 230),
+            (language["instance"], 40, 290, 260, 230),
+            (adversarial["instance"], 40, 540, 260, 230),
+            (gallery["instance"], 340, 280, 260, 280),
+            (compare, 640, 280, 260, 280),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:

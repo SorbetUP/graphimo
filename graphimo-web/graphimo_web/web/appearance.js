@@ -60,6 +60,17 @@ export function routeWireAroundBoxes(ax, ay, bx, by, boxes = [], arrowSize = 6.5
         candidates.add(box.top - 14);
         candidates.add(box.bottom + 14);
     }
+    const intervals = boxes.map(box => [box.top, box.bottom]).sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const interval of intervals) {
+        const previous = merged.at(-1);
+        if (previous && interval[0] <= previous[1]) previous[1] = Math.max(previous[1], interval[1]);
+        else merged.push([...interval]);
+    }
+    for (let i = 1; i < merged.length; i++) {
+        const gap = merged[i][0] - merged[i - 1][1];
+        if (gap >= 10) candidates.add((merged[i][0] + merged[i - 1][1]) / 2);
+    }
     const pointsFor = lane => [[ax, ay], [startX, ay], [startX, lane], [endX, lane], [endX, by], [bx, by]];
     const intersects = (a, b, box) => {
         if (a[1] === b[1]) return a[1] >= box.top && a[1] <= box.bottom && Math.max(Math.min(a[0], b[0]), box.left) < Math.min(Math.max(a[0], b[0]), box.right);

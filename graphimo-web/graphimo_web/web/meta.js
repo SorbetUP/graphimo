@@ -288,7 +288,9 @@ function render(fit = false) {
         scope.append(option);
     }
     scope.onchange = () => openScope(scope.value);
-    left.append(el('h4', '', 'Scope'), scope, el('h4', '', 'Layer palette'));
+    left.append(el('h4', '', 'Scope'), scope);
+    const paletteCount = (model.palette || []).length + (model.group_templates || []).length;
+    left.append(el('h4', 'meta-palette-heading', `Layer palette · ${paletteCount}`));
     const search = el('input');
     search.placeholder = 'Filter layers';
     left.append(search);
@@ -306,7 +308,7 @@ function render(fit = false) {
     }
     search.oninput = renderPalette;
     renderPalette();
-    left.append(palette, el('h4', '', 'Model parameters'));
+    left.append(palette, el('h4', 'meta-parameters-heading', 'Model parameters'));
     for (const p of model.external_parameters || [])
         parameter(left, p.name, p.default, value => intent('set_model_parameter', { name: p.id, value }));
     const pos = depthPositions();
