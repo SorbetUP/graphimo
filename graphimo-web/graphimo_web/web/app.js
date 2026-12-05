@@ -412,7 +412,15 @@ function inlineInput(n, p) {
 async function openNested(n) {
     if (n.definition.kind === 'meta') {
         try {
-            await openMeta(n.definition.scope, currentScope() ? null : n.id, toast, () => refresh(true));
+            const scope = currentScope();
+            const owner = scope ? {
+                kind: 'nested',
+                owner: scope.owner.split('/')[0],
+                groups: scope.owner.split('/').slice(1),
+                scope: scope.path,
+                instance: n.id,
+            } : n.id;
+            await openMeta(n.definition.scope, owner, toast, () => refresh(true));
         }
         catch (e) {
             toast(e.message, true);
@@ -505,7 +513,15 @@ async function createMeta(dialectId = null) {
             return;
         const r = await action('meta/create', { dialect: dialect.id, name, options: { template }, parent: currentScope()?.path });
         select(r.instance);
-        await openMeta(r.id, currentScope() ? null : r.instance, toast, () => refresh(true));
+        const scope = currentScope();
+        const owner = scope ? {
+            kind: 'nested',
+            owner: scope.owner.split('/')[0],
+            groups: scope.owner.split('/').slice(1),
+            scope: scope.path,
+            instance: r.instance,
+        } : r.instance;
+        await openMeta(r.id, owner, toast, () => refresh(true));
     }
     catch (e) {
         toast(e.message, true);

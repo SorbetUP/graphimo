@@ -755,7 +755,8 @@ function renderInspector(right) {
     if (owner) {
         right.append(el('h4', '', 'Runtime'), button('Run outer model block', async () => {
             try {
-                await request('run', { id: owner, force: true });
+                const rootOwner = typeof owner === 'string' ? owner.split('/')[0] : owner.owner;
+                await request('run', { id: rootOwner, force: true });
                 $('meta-dialog').close();
                 await refreshRoot();
             }

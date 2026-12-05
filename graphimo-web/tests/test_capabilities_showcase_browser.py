@@ -98,6 +98,11 @@ def test_showcase_root_fit_keeps_three_incoming_wires_ordered(tmp_path):
                 return {
                     zoom: Number(document.querySelector('#zoom-label').textContent.replace('%', '')),
                     nodes,
+                    portNames: [...document.querySelectorAll('.port.input .port-name')].map(name => ({
+                        text: name.textContent,
+                        width: name.clientWidth,
+                        contentWidth: name.scrollWidth,
+                    })),
                     fit: {width: (right - left) / canvas.width, height: (bottom - top) / canvas.height},
                     contained: nodes.every(node => node.rect.left >= canvas.left - 1
                         && node.rect.right <= canvas.right + 1
@@ -112,6 +117,7 @@ def test_showcase_root_fit_keeps_three_incoming_wires_ordered(tmp_path):
             assert metrics["zoom"] >= 75, metrics
             assert metrics["fit"]["height"] >= .75, metrics
             assert metrics["fit"]["width"] >= .5, metrics
+            assert all(item["width"] == item["contentWidth"] for item in metrics["portNames"]), metrics
             assert not metrics["crossings"], metrics
             assert not errors, errors
             browser.close()

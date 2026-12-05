@@ -262,3 +262,115 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_nested_meta_runtime_actions_keep_the_root_group_owner(tmp_path):
+    """Nested MetaBlocks inspect their inner instance but run their root Group."""
+    from graphimo_web.scopes import ScopeManager
+
+    notebook = tmp_path / 'nested-meta-owner.py'
+    shutil.copy(ROOT / 'examples' / 'demo.py', notebook)
+    project = Project(notebook)
+    try:
+        group = ScopeManager(project).create('NestedRuntimeOwner')
+        model = ExtensionManager(project).create(
+            'pytorch.model',
+            'NestedRuntimeAttention',
+            {'template': 'self_attention'},
+            parent=group['scope'],
+        )
+        project.edit('binding', {
+            'id': group['instance'],
+            'input': 'value',
+            'expression': '1',
+        })
+    finally:
+        project.close()
+
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    process = subprocess.Popen(
+        [sys.executable, '-m', 'graphimo_web', str(notebook), '--port', str(port), '--no-browser'],
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    url = f'http://127.0.0.1:{port}'
+    try:
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(url, timeout=.5).close()
+                break
+            except OSError:
+                time.sleep(.1)
+        else:
+            pytest.fail('Graphimo Web server did not start')
+
+        with sync_playwright() as playwright:
+            binary = os.environ.get('CHROMIUM_PATH') or shutil.which('chromium')
+            browser = playwright.chromium.launch(
+                executable_path=binary,
+                headless=True,
+                args=['--no-sandbox'] if binary else [],
+            )
+            page = browser.new_page(viewport={'width': 1440, 'height': 900})
+            try:
+                page.goto(url)
+            except PlaywrightError as exc:
+                if 'ERR_BLOCKED_BY_ADMINISTRATOR' in str(exc):
+                    pytest.skip('Browser environment policy blocks localhost navigation; run on desktop.')
+                raise
+
+            outer_run_requests = []
+            inspections = []
+            page.route('**/api/run', lambda route: (
+                outer_run_requests.append(json.loads(route.request.post_data)),
+                route.fulfill(json={'ok': True}),
+            ))
+
+            def inspect_route(route):
+                inspections.append(json.loads(route.request.post_data))
+                route.fulfill(json={'engine': 'fake response for UI routing test', 'layers': []})
+
+            page.route('**/api/meta/inspect', inspect_route)
+            group_node = page.locator(f'#node-{group["instance"]}')
+            expect(group_node).to_be_visible()
+            group_node.locator('.node-header').dblclick()
+            meta_node = page.locator(f'#node-{model["instance"]}')
+            expect(meta_node).to_be_visible()
+            meta_node.hover()
+            meta_node.locator('.node-open').click()
+            page.locator('#meta-inspector').click()
+
+            prompts = []
+
+            def accept_prompts(dialog):
+                if dialog.type == 'prompt':
+                    prompts.append(dialog.default_value)
+                    dialog.accept(dialog.default_value)
+                else:
+                    dialog.dismiss()
+
+            page.on('dialog', accept_prompts)
+            page.get_by_role('button', name='Inspect live model').click()
+            expect(page.locator('#meta-code-title')).to_have_text('Live model inspection')
+            assert inspections[0]['id'] == model['id'], inspections
+            assert inspections[0]['instance'] == {
+                'kind': 'nested',
+                'owner': group['instance'],
+                'groups': [],
+                'scope': group['scope'],
+                'instance': model['instance'],
+            }, inspections
+            page.locator('#meta-code-close').click()
+            page.get_by_role('button', name='Run outer model block').click()
+            assert outer_run_requests == [{'id': group['instance'], 'force': True}], outer_run_requests
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)

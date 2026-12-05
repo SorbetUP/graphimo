@@ -131,21 +131,100 @@ class ExtensionManager:
         values=self.project.read_json('meta_layout.json', {})
         values.setdefault(ident, {}).setdefault(scope, {})[element]={'x': x, 'y': y}
         self.project.persist('meta_layout.json', values)
+
+    def _nested_inspection_target(self, ident, reference):
+        """Validate a nested MetaBlock path and return its kernel-only result key."""
+        p=self.project
+        if not isinstance(reference, dict) or reference.get('kind') != 'nested':
+            raise GraphError('Invalid nested runtime reference')
+        owner=reference.get('owner')
+        groups=reference.get('groups')
+        instance=reference.get('instance')
+        scope=reference.get('scope')
+        if (not isinstance(owner, str) or '/' in owner or not isinstance(groups, list)
+                or len(groups) > 30 or any(not isinstance(x, str) or not x or '/' in x for x in groups)
+                or not isinstance(instance, str) or not instance or '/' in instance
+                or not isinstance(scope, str)):
+            raise GraphError('Invalid nested runtime reference')
+
+        root_node=p.model.instances.get(owner)
+        root_definition=p.model.definitions.get(root_node.function) if root_node else None
+        if not root_definition or root_definition.kind != 'group' or not root_definition.scope:
+            raise GraphError('Nested inspection must start at a root Group instance')
+        root_state=p.state.get(owner, {})
+        if root_state.get('status') != 'valid':
+            raise GraphError('Run the containing Group before inspecting its MetaBlock')
+
+        from .scopes import ScopeManager
+        scopes=ScopeManager(p)
+        current_scope=root_definition.scope
+        runtime=root_state.get('inner', {})
+        for group_id in groups:
+            _, parent_group=scopes.get(current_scope)
+            nested_node=parent_group.model.instances.get(group_id)
+            nested_definition=parent_group.model.definitions.get(nested_node.function) if nested_node else None
+            if not nested_definition or nested_definition.kind != 'group' or not nested_definition.scope:
+                raise GraphError('Nested runtime path does not traverse a Group instance')
+            runtime_group=runtime.get(group_id, {})
+            if runtime_group.get('status') != 'valid':
+                raise GraphError('Nested Group runtime is stale; rerun its owner')
+            runtime=runtime_group.get('inner', {})
+            current_scope=nested_definition.scope
+
+        requested_path, current_group=scopes.get(scope)
+        expected_path=(p.root/current_scope).resolve()
+        if requested_path != expected_path:
+            raise GraphError('Nested runtime scope does not match the Group path')
+        meta_node=current_group.model.instances.get(instance)
+        meta_definition=current_group.model.definitions.get(meta_node.function) if meta_node else None
+        if not meta_definition or meta_definition.kind != 'meta' or meta_definition.scope != ident:
+            raise GraphError('Nested instance is not this MetaBlock')
+        if runtime.get(instance, {}).get('status') != 'valid':
+            raise GraphError('MetaBlock runtime is stale; rerun its containing Group')
+
+        # run_call receives the generated Python variable name as its ident;
+        # map the validated root cell ID to that runtime-only owner component.
+        path_parts=[root_node.variable, *groups, instance]
+        if len(path_parts) > 32 or any(not isinstance(part, str) or not part or '/' in part for part in path_parts):
+            raise GraphError('Nested runtime path exceeds the supported limit')
+        key='__graphimo_nested__:' + '/'.join(path_parts)
+        if len(key) > 512:
+            raise GraphError('Nested runtime path exceeds the supported limit')
+        return key
+
     def inspect(self, ident, instance, options):
         p=self.project
         with p.lock:
+            p.reconcile_kernel()
             p.check_idle()
             p.check_disk()
             r=self.load(ident)
             plugin=self.plugin(r)
-            if instance not in p.model.instances or p.model.definitions[p.model.instances[instance].function].scope != ident:
-                raise GraphError('Select a root instance of this MetaBlock')
-            if p.state[instance]['status'] != 'valid':
-                raise GraphError('Run the model block first')
+            nested_key=None
+            if isinstance(instance, str):
+                if instance not in p.model.instances or p.model.definitions[p.model.instances[instance].function].scope != ident:
+                    raise GraphError('Select a root instance of this MetaBlock')
+                if p.state[instance]['status'] != 'valid':
+                    raise GraphError('Run the model block first')
+                variable=p.model.instances[instance].variable
+            else:
+                nested_key=self._nested_inspection_target(ident, instance)
+                variable='__graphimo_nested_inspect__:' + uuid.uuid4().hex
+            if r.get('materialized') != self.revision(r['state']):
+                raise GraphError('MetaBlock source is stale; materialize and rerun it before inspection')
             if not hasattr(plugin, 'inspection_code'):
                 raise GraphError('This addon does not provide runtime inspection')
-            variable=p.model.instances[instance].variable
             code=plugin.inspection_code(variable, options, r['state'])
+            if nested_key is not None:
+                indented='\n'.join('    '+line for line in code.splitlines())
+                code=(
+                    'from graphimo_web.kernel_support import nested_runtime_object as __g_nested_runtime_object\n'
+                    'try:\n'
+                    f'    __g_results[{variable!r}] = __g_nested_runtime_object({nested_key!r})\n'
+                    f'{indented}\n'
+                    'finally:\n'
+                    f'    __g_results.pop({variable!r}, None)\n'
+                )
             p.busy=True
         try:
             events=p.kernel.execute(code, timeout=120)

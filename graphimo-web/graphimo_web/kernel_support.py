@@ -131,7 +131,23 @@ def run_call(ns, results, ident, function, bindings, output_count, snapshot_path
                     for name, value in bound.arguments.items()
                 ],
             }}, raw=True)
-        value=fn(**args)
+        is_group=bool(getattr(fn, '__graphimo_is_group__', False))
+        owner_token=None
+        if is_group:
+            # A Group rerun invalidates every runtime object captured from its
+            # previous execution. These values remain inside the live kernel;
+            # the service only ever receives the path used to look one up.
+            _purge_nested_results(ident)
+            owner_token=_runtime_owner.set(ident)
+        try:
+            value=fn(**args)
+        except BaseException:
+            if is_group:
+                _purge_nested_results(ident)
+            raise
+        finally:
+            if is_group:
+                _runtime_owner.reset(owner_token)
     finally:
         if original_publish:
             publisher.publish=original_publish
@@ -201,6 +217,46 @@ def restore(results, variable, filename):
 # Runtime-only instrumentation. The on-disk group functions remain standard Python.
 from contextvars import ContextVar
 _group_path=ContextVar('graphimo_group_path', default=())
+_runtime_owner=ContextVar('graphimo_runtime_owner', default=None)
+_NESTED_RESULT_PREFIX='__graphimo_nested__:'
+_MAX_NESTED_PATH=32
+_MAX_NESTED_RESULTS_PER_OWNER=2048
+_MAX_NESTED_RESULTS_TOTAL=8192
+_nested_results={}
+
+def nested_result_key(path):
+    """Return a non-Python-identifier key for a bounded nested runtime path."""
+    if not isinstance(path, tuple) or not path or len(path) > _MAX_NESTED_PATH:
+        return None
+    if any(not isinstance(part, str) or not part or '/' in part for part in path):
+        return None
+    return _NESTED_RESULT_PREFIX + '/'.join(path)
+
+def _purge_nested_results(owner):
+    prefix=_NESTED_RESULT_PREFIX + owner + '/'
+    for key in tuple(_nested_results):
+        if key.startswith(prefix):
+            del _nested_results[key]
+
+def _store_nested_result(path, value):
+    key=nested_result_key(path)
+    if key is None:
+        return False
+    owner_prefix=_NESTED_RESULT_PREFIX + path[0] + '/'
+    count=sum(1 for item in _nested_results if item.startswith(owner_prefix))
+    if count >= _MAX_NESTED_RESULTS_PER_OWNER or (key not in _nested_results and len(_nested_results) >= _MAX_NESTED_RESULTS_TOTAL):
+        return False
+    _nested_results[key]=value
+    return True
+
+def nested_runtime_object(key):
+    """Resolve an opaque runtime key inside the kernel, never in the service."""
+    if not isinstance(key, str) or not key.startswith(_NESTED_RESULT_PREFIX) or len(key) > 512:
+        raise KeyError('Invalid nested runtime reference')
+    try:
+        return _nested_results[key]
+    except KeyError as exc:
+        raise KeyError('Nested runtime reference expired; rerun its containing Group') from exc
 
 def group_call(ident, fn, **kwargs):
     path=_group_path.get()+(ident,)
@@ -209,6 +265,12 @@ def group_call(ident, fn, **kwargs):
     display({'application/vnd.graphimo.inner+json': {'path': list(path), 'status': 'running', 'input_ports': inputs}}, raw=True)
     try:
         value=fn(**kwargs)
+        # Keep the actual Python object in this kernel process. A bounded path
+        # is the only handle exposed to the service; the object is never copied
+        # or serialized to the HTTP server.
+        owner=_runtime_owner.get()
+        if owner and getattr(fn, '__graphimo_meta_scope__', None):
+            _store_nested_result((owner, *path), value)
         # preserve the declared port count, including single tuple-valued outputs
         count=getattr(fn, '__graphimo_output_count__', None)
         parts=list(value) if count and count > 1 and isinstance(value, tuple) else [value] if value is not None else []
@@ -250,6 +312,8 @@ def instrument_groups(ns, root):
             if callable(obj):
                 try:
                     obj.__graphimo_output_count__=len(d.outputs)
+                    if d.kind == 'meta' and isinstance(d.scope, str):
+                        obj.__graphimo_meta_scope__=d.scope
                 except Exception:
                     pass
         for stmt in fn.body:
@@ -261,6 +325,7 @@ def instrument_groups(ns, root):
         exec(compile(ast.fix_missing_locations(ast.Module(body=[fn], type_ignores=[])), str(path), 'exec'), module.__dict__)
         new=getattr(module, fn.name)
         new.__graphimo_output_count__=len(contract(text, fn).outputs)
+        new.__graphimo_is_group__=True
         # Update existing aliases in other local modules and the project namespace.
         for space in [ns]+[m.__dict__ for m in list(sys.modules.values()) if isinstance(m, types.ModuleType) and getattr(m, '__file__', None) and str(getattr(m, '__file__', '')).startswith(str(root))]:
             for k, v in list(space.items()):
