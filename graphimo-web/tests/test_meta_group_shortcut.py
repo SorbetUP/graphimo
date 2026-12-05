@@ -305,6 +305,31 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             }""")
             assert panel_layout['zoom'] >= 50, panel_layout
             assert panel_layout['selectedFits'], panel_layout
+            drawer_open_wire_collisions = page.evaluate("""() => {
+                const cards = [...document.querySelectorAll('.meta-layer:not(.focus-hidden)')].map(card => ({
+                    id: card.dataset.element,
+                    rect: card.getBoundingClientRect().toJSON(),
+                }));
+                const collisions = [];
+                for (const path of document.querySelectorAll('#meta-edges .meta-wire')) {
+                    const source = path.dataset.source.slice(0, path.dataset.source.lastIndexOf('.'));
+                    const target = path.dataset.target.slice(0, path.dataset.target.lastIndexOf('.'));
+                    const length = path.getTotalLength(), matrix = path.getScreenCTM();
+                    for (let index = 1; index < 256; index++) {
+                        const point = path.getPointAtLength(length * index / 256);
+                        const screen = new DOMPoint(point.x, point.y).matrixTransform(matrix);
+                        const card = cards.find(item => item.id !== source && item.id !== target
+                            && screen.x > item.rect.left + 2 && screen.x < item.rect.right - 2
+                            && screen.y > item.rect.top + 2 && screen.y < item.rect.bottom - 2);
+                        if (card) {
+                            collisions.push({edge: path.dataset.edgeId, source, target, card: card.id});
+                            break;
+                        }
+                    }
+                }
+                return collisions;
+            }""")
+            assert not drawer_open_wire_collisions, f"Layer cables cross cards with Library open: {drawer_open_wire_collisions}"
             page.locator('#meta-fit').click()
             page.wait_for_function("""() => [...document.querySelectorAll('.meta-layer:not(.focus-hidden)')].every(card => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
@@ -312,6 +337,35 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
                 return rect.left >= work.left - 1 && rect.right <= work.right + 1
                     && rect.top >= work.top + 59 && rect.bottom <= work.bottom - 55;
             })""")
+            drawer_wire_collisions = page.evaluate("""() => {
+                const cards = [...document.querySelectorAll('.meta-layer:not(.focus-hidden)')].map(card => ({
+                    id: card.dataset.element,
+                    rect: card.getBoundingClientRect().toJSON(),
+                }));
+                const collisions = [];
+                for (const path of document.querySelectorAll('#meta-edges .meta-wire')) {
+                    const source = path.dataset.source.slice(0, path.dataset.source.lastIndexOf('.'));
+                    const target = path.dataset.target.slice(0, path.dataset.target.lastIndexOf('.'));
+                    const length = path.getTotalLength(), matrix = path.getScreenCTM();
+                    for (let index = 1; index < 256; index++) {
+                        const point = path.getPointAtLength(length * index / 256);
+                        const screen = new DOMPoint(point.x, point.y).matrixTransform(matrix);
+                        const card = cards.find(item => item.id !== source && item.id !== target
+                            && screen.x > item.rect.left + 2 && screen.x < item.rect.right - 2
+                            && screen.y > item.rect.top + 2 && screen.y < item.rect.bottom - 2);
+                        if (card) {
+                            collisions.push({edge: path.dataset.edgeId, source, target, card: card.id});
+                            break;
+                        }
+                    }
+                }
+                return collisions;
+            }""")
+            assert not drawer_wire_collisions, f"Layer cables cross cards with Library open: {drawer_wire_collisions}"
+            screenshot_dir = os.environ.get('GRAPHIMO_META_SCREENSHOTS')
+            if screenshot_dir:
+                Path(screenshot_dir).mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(Path(screenshot_dir) / 'attention-library-fit.png'))
             expect(page.get_by_role('tab', name='Layers · 25')).to_have_attribute('aria-selected', 'true')
             page.get_by_role('tab', name='Parameters · 9').click()
             expect(page.get_by_role('tabpanel', name='Parameters · 9')).to_be_visible()
