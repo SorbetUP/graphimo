@@ -1,5 +1,6 @@
 """Structural regression checks for the real, user-facing ML showcase."""
 
+import ast
 import subprocess
 import sys
 
@@ -64,6 +65,29 @@ def test_gallery_rows_keep_measured_metrics_and_compact_labels():
         "mae": "mae",
         "mae_figure": "mae-plot",
     }
+
+
+def test_gallery_shows_interactive_curve_and_control_before_long_gan_figure():
+    function = next(
+        item for item in ast.parse(NODE_SOURCE).body
+        if isinstance(item, ast.FunctionDef) and item.name == "interactive_gallery"
+    )
+
+    class DisplayCalls(ast.NodeVisitor):
+        def __init__(self):
+            self.arguments = []
+
+        def visit_Call(self, node):
+            if isinstance(node.func, ast.Name) and node.func.id == "display" and node.args:
+                self.arguments.append(ast.unparse(node.args[0]))
+            self.generic_visit(node)
+
+    visitor = DisplayCalls()
+    visitor.visit(function)
+    display_arguments = visitor.arguments
+    assert display_arguments.index("fig") < display_arguments.index("VBox([slider, label])")
+    assert display_arguments.index("VBox([slider, label])") < display_arguments.index("gallery_data['gan_figure']")
+    assert 'label.value = f"Live test accuracy at ε=' in NODE_SOURCE
 
 
 def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path):

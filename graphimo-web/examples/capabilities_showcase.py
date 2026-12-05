@@ -328,11 +328,9 @@ def interactive_gallery(gallery_data: dict):
     from ipywidgets import FloatSlider, VBox, HTML as WidgetHTML
     rows = gallery_data["rows"]
     curve = gallery_data["robustness_curve"]
-    display(Markdown("## Live output gallery\n**Graphimo keeps notebook outputs attached to their real block.**"))
+    display(Markdown("## Interactive experiment gallery\n**Real outputs and a live FGSM control from connected research runs.**"))
     display(HTML('<div style="padding:8px;border-left:3px solid #67d3b3">HTML MIME · local and sanitized by the renderer</div>'))
     display(Latex(r"\mathcal{L}=\mathcal{L}_{task}+\lambda\mathcal{L}_{reconstruction}"))
-    display(Markdown("### Adversarial experiment\nGenerator and discriminator are independently editable PyTorch MetaBlocks; samples and loss curves come from the connected training Group."))
-    display(gallery_data["gan_figure"])
     try:
         import plotly.graph_objects as go
         fig = go.Figure(go.Scatter(
@@ -350,10 +348,12 @@ def interactive_gallery(gallery_data: dict):
     label = WidgetHTML()
     def update_measurement(change):
         nearest = min(curve, key=lambda point: abs(point["epsilon"] - change["new"]))
-        label.value = f"Measured test accuracy at ε={nearest['epsilon']:.2f}: <b>{nearest['accuracy']:.1%}</b>"
+        label.value = f"Live test accuracy at ε={nearest['epsilon']:.2f}: <b>{nearest['accuracy']:.1%}</b>"
     slider.observe(update_measurement, names="value")
     update_measurement({"new": slider.value})
     display(VBox([slider, label]))
+    display(Markdown("### Adversarial experiment\nGenerator and discriminator are independently editable PyTorch MetaBlocks; samples and loss curves come from the connected training Group."))
+    display(gallery_data["gan_figure"])
     return {
         "gallery": "ready",
         "control": "measured FGSM robustness slider",
