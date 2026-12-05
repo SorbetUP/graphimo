@@ -382,6 +382,20 @@
 .meta-layer .meta-bottom-socket .handle.out:hover:not(:disabled) {
     transform: translateX(-50%) scale(1.35);
 }
+.meta-layer .meta-bottom-socket .port-name {
+    position: absolute;
+    bottom: 11px;
+    left: 50%;
+    max-width: 108px;
+    padding: 1px 3px;
+    transform: translateX(-50%);
+    border-radius: 3px;
+    background: var(--surface);
+    color: var(--muted);
+    font: 10px ui-monospace, SFMono-Regular, Consolas, monospace;
+    text-align: center;
+    pointer-events: none;
+}
 
 .meta-layer .meta-top-socket {
     position: absolute;

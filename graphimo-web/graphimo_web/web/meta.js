@@ -421,7 +421,6 @@ function render(fit = false) {
     let maxX = 500, maxY = 400;
     for (const e of model.elements || []) {
         const p = pos[e.id], card = el('article', 'meta-layer' + (selected === e.id ? ' active' : ''));
-        const topInputIndices = e.inputs.map((_, inputIndex) => inputPortSide(model, pos, e, inputIndex) === 'top' ? inputIndex : -1).filter(index => index >= 0);
         card.dataset.element = e.id;
         card.classList.toggle('focus-hidden', !!focusIds && !focusIds.has(e.id));
         card.style.left = p.x + 'px';
@@ -460,52 +459,47 @@ function render(fit = false) {
             renderInspector(right);
             showMetaDrawer('inspector');
         };
-        const topInputs = [];
+        const topInputs = [], bottomOutputs = [];
         for (let index = 0; index < Math.max(1, e.inputs.length, e.outputs.length); index++) {
             const inputPort = e.inputs[index], outputPort = e.outputs[index];
             // If a terminal input is fed from a branch on the right, put its
             // socket on the right edge too. This lets a value branch enter its
             // merge vertically without routing around the whole operator graph.
-            const inputSide = inputPortSide(model, pos, e, index);
+            const inputSide = inputPort ? inputPortSide(model, pos, e, index) : 'left';
             const inputFromRight = inputSide === 'right';
+            const inputVisible = !!inputPort && inputSide !== 'top';
+            const outputAtBottom = !!outputPort && outputPortSide(model, pos, e, index) === 'bottom';
+            const outputVisible = !!outputPort && !outputAtBottom;
+            if (inputPort && inputSide === 'top') topInputs.push({ port: inputPort });
+            if (outputAtBottom) bottomOutputs.push({ port: outputPort });
+            if (!inputVisible && !outputVisible) continue;
             const ports = el('div', 'port-row' + (inputFromRight ? ' incoming-right' : ''));
             for (const k of ['in', 'out']) {
                 const port = (k === 'in' ? e.inputs : e.outputs)[index];
-                if (!port) {
+                const visible = k === 'in' ? inputVisible : outputVisible;
+                if (!port || !visible) {
                     if (!(inputFromRight && k === 'out')) ports.append(el('div', 'port'));
-                    continue;
-                }
-                if (k === 'in' && inputSide === 'top') {
-                    topInputs.push({ index, port });
-                    ports.append(el('div', 'port input incoming-top'));
-                    continue;
-                }
-                if (k === 'out' && outputPortSide(model, pos, e, index) === 'bottom') {
-                    const row = el('div', 'port output outgoing-bottom');
-                    row.append(el('span', 'port-name', port.name));
-                    ports.append(row);
                     continue;
                 }
                 const row = el('div', 'port ' + (k === 'in' ? 'input' : 'output')
                     + (inputFromRight && k === 'in' ? ' incoming-right' : '')
-                    + (inputSide === 'top' && k === 'in' ? ' incoming-top' : ''));
+                );
                 const h = portHandle(e, k, port);
-                if (k === 'in' && inputSide === 'top') {
-                    const slot = topInputIndices.indexOf(index);
-                    h.style.left = `calc(var(--card-width) * ${(slot + 1) / (topInputIndices.length + 1)})`;
-                    h.style.top = `${-index * 22}px`;
-                    h.style.transform = 'translate(-50%, -50%)';
-                }
                 row.append(el('span', 'port-name', port.name), h);
                 ports.append(row);
             }
             card.append(ports);
         }
-        for (const [slot, { index, port }] of topInputs.entries()) {
+        for (const [slot, { port }] of topInputs.entries()) {
             const socket = el('div', 'meta-top-socket');
             socket.style.left = `calc(var(--card-width) * ${(slot + 1) / (topInputs.length + 1)})`;
             socket.append(el('span', 'port-name', port.name), portHandle(e, 'in', port));
             card.append(socket);
+        }
+        for (const { port } of bottomOutputs) {
+            const outlet = el('div', 'meta-bottom-socket');
+            outlet.append(el('span', 'port-name', port.name), portHandle(e, 'out', port));
+            card.append(outlet);
         }
         if (e.output_shape)
             card.append(el('div', 'layer-shape', shapeLabel(e.output_shape)));
@@ -514,12 +508,6 @@ function render(fit = false) {
                 ev?.stopPropagation?.();
                 openScope('group:' + e.group_id);
             }));
-        const bottomOutput = e.outputs?.length === 1 && outputPortSide(model, pos, e, 0) === 'bottom' ? e.outputs[0] : null;
-        if (bottomOutput) {
-            const outlet = el('div', 'meta-bottom-socket');
-            outlet.append(portHandle(e, 'out', bottomOutput));
-            card.append(outlet);
-        }
         nodes.append(card);
         maxX = Math.max(maxX, p.x + card.offsetWidth);
         maxY = Math.max(maxY, p.y + card.offsetHeight);

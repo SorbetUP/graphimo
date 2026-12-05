@@ -398,9 +398,14 @@ def test_visual_browser(tmp_path):
                     const inputLabelCenter = inputLabelElement?.getBoundingClientRect().left + inputLabelElement?.getBoundingClientRect().width / 2;
                     const inputHandleCenter = input?.getBoundingClientRect().left + input.getBoundingClientRect().width / 2;
                     const outputSocket = output?.closest('.meta-bottom-socket');
+                    const outputLabelElement = outputSocket?.querySelector('.port-name');
+                    const outputLabelCenter = outputLabelElement?.getBoundingClientRect().left + outputLabelElement?.getBoundingClientRect().width / 2;
+                    const outputHandleCenter = output?.getBoundingClientRect().left + output.getBoundingClientRect().width / 2;
                     if (output?.closest('.meta-bottom-socket') && inputSocket && inputLabel === edge.target.port)
                         return {sourceBottom: true, sourceSocketHeight: outputSocket.getBoundingClientRect().height,
-                            labelDelta: Math.abs(inputLabelCenter - inputHandleCenter), inputLabel, target: edge.target.port,
+                            labelDelta: Math.abs(inputLabelCenter - inputHandleCenter), outputLabel: outputLabelElement?.textContent,
+                            outputLabelDelta: Math.abs(outputLabelCenter - outputHandleCenter), outputPort: edge.source.port,
+                            inputLabel, target: edge.target.port,
                             source: edge.source.element_id, targetId: edge.target.element_id};
                 }
                 return null;
@@ -408,6 +413,8 @@ def test_visual_browser(tmp_path):
             assert aligned_ports and aligned_ports['sourceBottom'], aligned_ports
             assert aligned_ports['sourceSocketHeight'] == 0, aligned_ports
             assert aligned_ports['labelDelta'] <= 1, aligned_ports
+            assert aligned_ports['outputLabel'] == aligned_ports['outputPort'], aligned_ports
+            assert aligned_ports['outputLabelDelta'] <= 1, aligned_ports
             meta_overlaps = page.evaluate("""() => {
                 const cards = [...document.querySelectorAll('.meta-layer')].map(el => ({
                     id: el.dataset.element, x: parseFloat(el.style.left), y: parseFloat(el.style.top),
