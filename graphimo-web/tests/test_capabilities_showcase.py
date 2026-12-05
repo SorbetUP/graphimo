@@ -127,28 +127,33 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
         }
         assert len(root["edges"]) == 3
         root_positions = {item["function"]: item["position"] for item in root["instances"]}
-        assert root_positions["VisionResearch"]["y"] == root_positions["LanguageResearch"]["y"]
-        assert root_positions["LanguageResearch"]["y"] == root_positions["AdversarialResearch"]["y"]
-        assert root_positions["VisionResearch"]["x"] < root_positions["LanguageResearch"]["x"]
-        assert root_positions["LanguageResearch"]["x"] < root_positions["AdversarialResearch"]["x"]
-        assert root_positions["NotebookGallery"]["y"] > root_positions["VisionResearch"]["y"]
-        assert abs(
-            root_positions["NotebookGallery"]["x"]
-            - root_positions["LanguageResearch"]["x"]
-            - root_positions["LanguageResearch"]["width"]
-        ) <= 40, "the Gallery input rail is centered under the three source outputs"
-        assert root_positions["NotebookGallery"]["y"] == 320
-        assert root_positions["NotebookGallery"]["width"] == 680
+        assert root_positions["VisionResearch"]["x"] == root_positions["LanguageResearch"]["x"]
+        assert root_positions["LanguageResearch"]["x"] == root_positions["AdversarialResearch"]["x"]
+        assert root_positions["VisionResearch"]["y"] < root_positions["LanguageResearch"]["y"]
+        assert root_positions["LanguageResearch"]["y"] < root_positions["AdversarialResearch"]["y"]
+        assert root_positions["AdversarialResearch"]["y"] - root_positions["LanguageResearch"]["y"] == 270
+        assert root_positions["NotebookGallery"]["x"] > root_positions["VisionResearch"]["x"]
+        assert root_positions["NotebookGallery"]["y"] == 270, "the Gallery is centered beside the source column"
+        assert root_positions["NotebookGallery"]["x"] - (
+            root_positions["VisionResearch"]["x"]
+            + root_positions["VisionResearch"]["width"]
+        ) == 100, "the Gallery follows the source column with a clear gutter"
+        assert root_positions["NotebookGallery"]["width"] == 560
         assert root_positions["NotebookGallery"]["height"] == 400
         rectangles = [
             (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
             for p in root_positions.values()
         ]
-        assert max(rect[2] for rect in rectangles) <= 1320
-        assert max(rect[3] for rect in rectangles) <= 820
+        assert max(rect[2] for rect in rectangles) <= 1000
+        assert max(rect[3] for rect in rectangles) <= 850
         for i, a in enumerate(rectangles):
             for b in rectangles[i + 1 :]:
                 assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+        assert len(root["edges"]) == 3
+        for edge in root["edges"]:
+            source = next(item for item in root["instances"] if item["id"] == edge["source"])
+            target = next(item for item in root["instances"] if item["id"] == edge["target"])
+            assert source["position"]["x"] + source["position"]["width"] <= target["position"]["x"]
 
         vision = scopes.view(groups["VisionResearch"]["definition"]["scope"])
         nested_groups = [

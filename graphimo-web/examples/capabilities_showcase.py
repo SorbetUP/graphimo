@@ -673,18 +673,16 @@ def create(folder: str | Path) -> Path:
                 },
             )
         for item, x, y, w, h in [
-            # Keep the three experiments as peer branches, with the Gallery
-            # beneath them. This makes provenance legible at a glance and
-            # avoids letting a tall output card dominate the root canvas.
-            # The Gallery remains wide enough for its real table and plots;
-            # its bounded preview can scroll and expand to the full result.
-            (vision["instance"], 30, 35, 260, 230),
-            (language["instance"], 320, 35, 260, 230),
-            (adversarial["instance"], 610, 35, 260, 230),
-            # Center the Gallery input rail under the three source Groups.
-            # Its bounded preview can scroll and expand, so a shorter card
-            # keeps the root canvas balanced without hiding its full outputs.
-            (gallery["instance"], 610, 320, 680, 400),
+            # Read the root graph as a parallel research column feeding one
+            # Gallery column. Preserve the source/port order so the three
+            # incoming provenance cables fan without crossing.
+            (vision["instance"], 30, 50, 260, 230),
+            (language["instance"], 30, 320, 260, 230),
+            (adversarial["instance"], 30, 590, 260, 230),
+            # Center the output card beside the three branches. Its bounded
+            # preview stays scrollable/expandable while the taller overall
+            # composition uses more of the available canvas height.
+            (gallery["instance"], 390, 270, 560, 400),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:
