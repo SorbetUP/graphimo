@@ -76,6 +76,22 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             expect(page.locator('#meta-title')).to_contain_text('group:self_attention')
             expect(page.locator('.meta-layer')).to_have_count(17)
             expect(page.locator('#meta-materialized')).to_have_text('Python synchronized')
+            page.locator('#meta-fit').click()
+            page.wait_for_function("() => new Set([...document.querySelectorAll('.meta-layer')].map(card => card.style.left)).size === 5")
+            page.locator('#meta-library').click()
+            expect(page.locator('#meta-left')).to_be_visible()
+            page.wait_for_function("() => new Set([...document.querySelectorAll('.meta-layer')].map(card => card.style.left)).size === 4")
+            panel_layout = page.evaluate("""() => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const cards = [...document.querySelectorAll('.meta-layer')].map(card => card.getBoundingClientRect());
+                return {zoom: Number(document.querySelector('#meta-zoom-level').textContent.replace('%','')),
+                    cardsFit: cards.every(card => card.left >= work.left - 1 && card.right <= work.right + 1
+                        && card.top >= work.top + 59 && card.bottom <= work.bottom - 55)};
+            }""")
+            assert panel_layout['zoom'] >= 50, panel_layout
+            assert panel_layout['cardsFit'], panel_layout
+            page.locator('#meta-library').click()
+            page.wait_for_function("() => document.querySelector('#meta-left').classList.contains('hidden') && new Set([...document.querySelectorAll('.meta-layer')].map(card => card.style.left)).size === 5")
             expect(page.locator('#meta-group-shortcut')).to_be_hidden()
             assert not errors, errors
             browser.close()

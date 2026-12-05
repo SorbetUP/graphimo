@@ -577,16 +577,32 @@ def test_visual_browser(tmp_path):
                 "els => els.map(el => el.getBoundingClientRect().top)"
             )
             assert max(toolbar_tops) - min(toolbar_tops) < 3, toolbar_tops
-            focused_bounds = page.evaluate("""() => {
+            focused_bounds = page.evaluate("""model => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
                 const card = document.querySelector('.meta-layer.active').getBoundingClientRect();
                 const x = card.left + card.width / 2, y = card.top + card.height / 2;
+                const selected = document.querySelector('.meta-layer.active');
+                const ids = new Set([selected.dataset.element]);
+                for (const edge of model.edges || []) {
+                    if (edge.source.element_id === selected.dataset.element) ids.add(edge.target.element_id);
+                    if (edge.target.element_id === selected.dataset.element) ids.add(edge.source.element_id);
+                }
+                const bounds = [...ids].map(id => document.querySelector(`.meta-layer[data-element="${id}"]`))
+                    .filter(Boolean).map(el => el.getBoundingClientRect());
+                const neighborhood = {
+                    left: Math.min(...bounds.map(rect => rect.left)),
+                    right: Math.max(...bounds.map(rect => rect.right)),
+                    top: Math.min(...bounds.map(rect => rect.top)),
+                    bottom: Math.max(...bounds.map(rect => rect.bottom)),
+                };
                 return {inside: x >= work.left && x <= work.right && y >= work.top && y <= work.bottom,
-                    x, y, work: {left: work.left, right: work.right, top: work.top, bottom: work.bottom}};
-            }""")
+                    x, y, neighborhood,
+                    neighborhoodCenter: {x: (neighborhood.left + neighborhood.right) / 2, y: (neighborhood.top + neighborhood.bottom) / 2},
+                    work: {left: work.left, right: work.right, top: work.top, bottom: work.bottom}};
+            }""", model)
             assert focused_bounds['inside'], focused_bounds
-            assert abs(focused_bounds['x'] - (focused_bounds['work']['left'] + focused_bounds['work']['right']) / 2) <= 2, focused_bounds
-            assert abs(focused_bounds['y'] - (focused_bounds['work']['top'] + focused_bounds['work']['bottom']) / 2) <= 2, focused_bounds
+            assert abs(focused_bounds['neighborhoodCenter']['x'] - (focused_bounds['work']['left'] + focused_bounds['work']['right']) / 2) <= 2, focused_bounds
+            assert abs(focused_bounds['neighborhoodCenter']['y'] - (focused_bounds['work']['top'] + focused_bounds['work']['bottom']) / 2) <= 2, focused_bounds
             page.locator('#meta-inspector').click()
             assert float(page.locator('#meta-zoom-level').inner_text().removesuffix('%')) == focused_zoom
             pan_before = page.locator('#meta-world').get_attribute('style')
@@ -605,7 +621,23 @@ def test_visual_browser(tmp_path):
             page.locator('#meta-zoom-in').click()
             assert float(page.locator('#meta-zoom-level').inner_text().removesuffix('%')) > zoomed_out
             page.locator('#meta-fit').click()
-            assert float(page.locator('#meta-zoom-level').inner_text().removesuffix('%')) == fitted_zoom
+            refit_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
+            assert refit_zoom >= panel_zoom, (panel_zoom, refit_zoom)
+            refit_bounds = page.evaluate("""() => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const world = document.querySelector('#meta-world');
+                const bad = [...document.querySelectorAll('.meta-layer')].map(card => {
+                    const r = card.getBoundingClientRect();
+                    return {id: card.dataset.element, left:r.left, right:r.right, top:r.top, bottom:r.bottom,
+                        workBottom: work.bottom, worldHeight: world.style.height, transform: world.style.transform,
+                        localTop: card.style.top, localHeight: card.offsetHeight,
+                        fit:r.left >= work.left - 1 && r.right <= work.right + 1
+                            && r.top >= work.top + 59 && r.bottom <= work.bottom - 55};
+                }).filter(card => !card.fit);
+                return {bad, workTop: work.top, workBottom: work.bottom, workHeight: document.querySelector('#meta-work').clientHeight,
+                    worldTop: world.offsetTop, worldHeight: world.style.height, worldTransform: world.style.transform};
+            }""")
+            assert not refit_bounds['bad'], json.dumps(refit_bounds)
             glyph = page.locator('.meta-layer .role-mark .icon').first
             assert glyph.evaluate('(el) => getComputedStyle(el).position') != 'absolute'
             assert glyph.evaluate('(el) => getComputedStyle(el).width') == '16px'

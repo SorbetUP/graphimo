@@ -49,6 +49,7 @@ function fitLayers() {
     if (!model) return;
     // Fit is the explicit return from a local layer focus to the full graph.
     clearLayerFocus();
+    syncMetaWorldBounds();
     const work = $('meta-work'), world = $('meta-world');
     const width = Number.parseFloat(world.style.width) || 500;
     const height = Number.parseFloat(world.style.height) || 400;
@@ -100,12 +101,42 @@ function showMetaDrawer(name, preserveCamera = true) {
     requestAnimationFrame(() => {
         if (generation !== drawerGeneration)
             return;
+        const reflowed = reflowMetaLayout();
         if (!preserveCamera) {
             fitLayers();
             return;
         }
-        if (currentName === name)
+        if (currentName === name && !reflowed)
             return;
+        if (reflowed) {
+            if (name) {
+                if (!currentName && !drawerCameraRestore) {
+                    drawerCameraRestore = {
+                        scale: cameraScale,
+                        x: cameraX,
+                        y: cameraY,
+                        interaction: cameraInteraction,
+                    };
+                }
+                fitLayers();
+                return;
+            }
+            if (drawerCameraRestore) {
+                const restore = drawerCameraRestore;
+                drawerCameraRestore = null;
+                if (restore.interaction === cameraInteraction) {
+                    cameraScale = restore.scale;
+                    cameraX = restore.x;
+                    cameraY = restore.y;
+                    applyCamera();
+                } else {
+                    fitLayers();
+                }
+                return;
+            }
+            fitLayers();
+            return;
+        }
         // A drawer reduces the usable canvas. Keep the current camera when the
         // layers still fit; otherwise refit so opening the panel never strands
         // operators outside the visible work area.
@@ -258,9 +289,48 @@ function parameter(parent, label, value, handler, disabled = false) {
 }
 function depthPositions() {
     const key = model.id + ':' + model.scope;
-    const result = assignMetaPositions(model, window.innerWidth, positions[key] || {});
+    const workWidth = $('meta-work').clientWidth || window.innerWidth;
+    const result = assignMetaPositions(model, workWidth, model.layout || {});
     positions[key] = result.positions;
     return positions[key];
+}
+function syncMetaWorldBounds() {
+    const world = $('meta-world'), nodes = $('meta-nodes');
+    if (!world || !nodes)
+        return false;
+    let maxX = 500, maxY = 400;
+    for (const card of nodes.children) {
+        const x = Number.parseFloat(card.style.left) || 0;
+        const y = Number.parseFloat(card.style.top) || 0;
+        maxX = Math.max(maxX, x + card.offsetWidth);
+        maxY = Math.max(maxY, y + card.offsetHeight);
+    }
+    const width = maxX + 'px', height = maxY + 'px';
+    const changed = world.style.width !== width || world.style.height !== height;
+    world.style.width = width;
+    world.style.height = height;
+    $('meta-edges').setAttribute('width', maxX);
+    $('meta-edges').setAttribute('height', maxY);
+    return changed;
+}
+function reflowMetaLayout() {
+    if (!model)
+        return false;
+    const pos = depthPositions(), nodes = $('meta-nodes');
+    let changed = false;
+    for (const card of nodes.children) {
+        const next = pos[card.dataset.element];
+        if (!next)
+            continue;
+        const left = next.x + 'px', top = next.y + 'px';
+        changed ||= card.style.left !== left || card.style.top !== top;
+        card.style.left = left;
+        card.style.top = top;
+    }
+    changed = syncMetaWorldBounds() || changed;
+    if (changed)
+        requestAnimationFrame(redrawEdges);
+    return changed;
 }
 function portId(e, k, p) {
     return `meta-${e}-${k}-${p}`;
@@ -474,6 +544,7 @@ function render(fit = false) {
         };
         head.onpointerup = () => {
             gesture = null;
+            model.layout = { ...(model.layout || {}), [e.id]: { ...pos[e.id] } };
             request('meta/layout', { id: model.id, scope: model.scope, element: e.id, ...pos[e.id] }).catch(err => onChange(err.message, true));
         };
         card.onclick = () => {
@@ -674,7 +745,10 @@ function finishMetaPan(event) {
 metaWork.addEventListener('pointerup', finishMetaPan);
 metaWork.addEventListener('pointercancel', finishMetaPan);
 
-window.addEventListener('resize', () => requestAnimationFrame(fitLayers));
+window.addEventListener('resize', () => requestAnimationFrame(() => {
+    reflowMetaLayout();
+    fitLayers();
+}));
 
 $('meta-library').onclick = () => toggleMetaDrawer('library', 'meta-left');
 $('meta-inspector').onclick = () => toggleMetaDrawer('inspector', 'meta-right');

@@ -37,7 +37,9 @@ export function assignMetaPositions(model, viewportWidth, cache = {}) {
     // changes. The edge renderer handles the row turns and residual routes.
     const compactBranchedFlow = maxDepth >= 10 && maxDepth <= 18 && widestStage >= 3;
     const verticalFlow = false;
-    const wrapColumns = maxDepth >= 10 ? (viewportWidth < 900 ? 3 : 5) : 0;
+    const wrapColumns = maxDepth >= 10
+        ? viewportWidth < 480 ? 2 : viewportWidth < 900 ? 3 : viewportWidth < 1240 ? 4 : 5
+        : 0;
     const bandRows = {}, bandTop = {};
     if (wrapColumns) {
         for (const [depth, count] of Object.entries(counts)) {

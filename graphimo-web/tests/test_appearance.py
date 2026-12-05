@@ -270,6 +270,25 @@ const narrowBounds = {
 };
 assert.ok(narrowBounds.width <= 850, 'narrow layout bounds stay close to the viewport width');
 assert.ok(narrowBounds.height < 1800, 'folded attention graph remains a finite, fit-able canvas');
+const sidePanel = assignMetaPositions(graph, 500, {});
+assert.equal(sidePanel.wrapColumns, 3, 'a desktop canvas narrowed by a side panel keeps three columns to avoid excess graph height');
+const phone = assignMetaPositions(graph, 420, {});
+assert.equal(phone.wrapColumns, 2, 'very narrow canvases still use two-column bands');
+const medium = assignMetaPositions(graph, 1100, {});
+assert.equal(medium.wrapColumns, 4, 'a side-panel-width canvas folds into four columns');
+const mediumCards = elements.map(({id}) => ({id, ...medium.positions[id]}));
+for (let i = 0; i < mediumCards.length; i++) for (let j = i + 1; j < mediumCards.length; j++) {
+  const a = mediumCards[i], b = mediumCards[j];
+  assert.ok(a.x + 260 <= b.x || b.x + 260 <= a.x || a.y + 150 <= b.y || b.y + 150 <= a.y,
+    `four-column layout keeps ${a.id} and ${b.id} separated`);
+}
+const mediumBounds = {
+  width: Math.max(...mediumCards.map(card => card.x + 260)) - Math.min(...mediumCards.map(card => card.x)),
+  height: Math.max(...mediumCards.map(card => card.y + 150)) - Math.min(...mediumCards.map(card => card.y)),
+};
+assert.ok(mediumBounds.width < 1200 && mediumBounds.height < 1600, 'drawer layout balances total canvas width and height');
+const movedMedium = assignMetaPositions(graph, 1100, {q_proj: {x: 1200, y: 1100}});
+assert.deepEqual(movedMedium.positions.q_proj, {x: 1200, y: 1100}, 'responsive layout preserves explicitly saved card positions');
 
 const chain = Array.from({length: 30}, (_, i) => ({id: `chain-${i}`}));
 const chainEdges = chain.slice(1).map((element, i) => ({
