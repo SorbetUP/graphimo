@@ -549,7 +549,7 @@ def test_visual_browser(tmp_path):
             }""")
             assert all(layer_bounds), layer_bounds
             assert page.locator('.meta-layer .layer-shape').first.inner_text().startswith('shape ')
-            page.locator('.meta-layer').nth(1).click()
+            page.locator('.meta-layer[data-element="long-layer-15"]').click()
             expect(page.locator('#meta-focus-toggle')).to_be_visible()
             assert page.locator('#meta-focus-toggle').evaluate("el => el.parentElement.classList.contains('meta-toolbar')")
             expect(page.locator('#meta-right')).to_contain_text('Inferred shape')
@@ -587,8 +587,11 @@ def test_visual_browser(tmp_path):
             }""")
             assert reserved['workRight'] <= reserved['inspectorLeft'], reserved
             page.locator('#meta-focus-toggle').click()
+            expect(page.locator('#meta-right')).to_be_hidden()
+            expect(page.locator('#meta-inspector')).to_have_attribute('aria-expanded', 'false')
+            expect(page.locator('#meta-focus-toggle')).to_have_attribute('aria-pressed', 'true')
             focused_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
-            assert focused_zoom >= 45, focused_zoom
+            assert focused_zoom > fitted_zoom, (focused_zoom, fitted_zoom)
             focused_context = page.evaluate("""model => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
                 const selected = document.querySelector('.meta-layer.active');
@@ -610,6 +613,8 @@ def test_visual_browser(tmp_path):
                         ids.has(edge.source.element_id) && ids.has(edge.target.element_id)).length;
             }""", model)
             assert focused_context, 'Focus should show only the selected layer and direct neighbors, with the full neighborhood in the safe work area'
+            page.locator('#meta-inspector').click()
+            expect(page.locator('#meta-right')).to_be_visible()
             page.get_by_role('button', name='View generated Python').click()
             expect(page.locator('#meta-code-dialog')).to_be_visible()
             code_dialog_width = page.evaluate("""() => ({dialog: document.querySelector('#meta-code-dialog').clientWidth, viewport: innerWidth})""")

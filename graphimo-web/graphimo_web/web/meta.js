@@ -220,6 +220,15 @@ function showMetaDrawer(name, preserveCamera = true) {
 function focusSelected() {
     if (!selected || !model)
         return;
+    // Focus is a canvas-reading mode. Close floating side panels first so the
+    // neighborhood gets the full work area instead of competing with the
+    // Inspector or Layer library for width.
+    showMetaDrawer(null);
+    requestAnimationFrame(applySelectedLayerFocus);
+}
+function applySelectedLayerFocus() {
+    if (!selected || !model)
+        return;
     const work = $('meta-work');
     const cards = new Map([...document.querySelectorAll('.meta-layer')].map(card => [card.dataset.element, card]));
     const nextFocusIds = new Set([selected]);
