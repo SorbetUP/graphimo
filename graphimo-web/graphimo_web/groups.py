@@ -1,21 +1,62 @@
 """Editable reusable Python subgraphs. The module itself is ordinary Python."""
 from __future__ import annotations
-import ast, re, uuid
-from pathlib import Path
+import ast
+import json
+import keyword
+import re
+import uuid
 from dataclasses import asdict
-from .source import ProjectSource, GraphError, contract, NODE_MARK, MARK, END, expression, Definition, Port
+
+from .source import (
+    END,
+    MARK,
+    NODE_MARK,
+    Definition,
+    GraphError,
+    Port,
+    ProjectSource,
+    contract,
+    expression,
+)
 
 GROUP_MARK = '# graphimo:group'
 GROUP_IN='group_inputs'
 GROUP_OUT='group_outputs'
+GROUP_OUTPUTS_PREFIX = "# graphimo:outputs "
 
-def public_output_names(count, group_name):
-    """Name the Group boundary from its public name, never its Python temp."""
+def public_output_names(count, group_name, source=None):
+    """Return persisted semantic names, falling back to legacy public names."""
+    if source:
+        marker = re.compile(
+            rf"^{re.escape(GROUP_OUTPUTS_PREFIX)}([A-Za-z_]\w*) (.+)$"
+        )
+        matches = [
+            match.group(2)
+            for line in source.splitlines()
+            if (match := marker.fullmatch(line.strip()))
+            and match.group(1) == group_name
+        ]
+        if len(matches) > 1:
+            raise GraphError(f'Multiple output-name declarations for Group {group_name!r}')
+        if matches:
+            try:
+                names = json.loads(matches[0])
+            except json.JSONDecodeError as exc:
+                raise GraphError(f'Invalid output-name declaration for Group {group_name!r}') from exc
+            if (
+                not isinstance(names, list)
+                or len(names) != count
+                or any(not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name) for name in names)
+                or len(set(names)) != len(names)
+            ):
+                raise GraphError(f'Invalid output-name declaration for Group {group_name!r}')
+            return names
+
     base = re.sub(r'(?<!^)(?=[A-Z])', '_', group_name).lower().strip('_') or 'group'
     if count == 1:
-        if base.endswith('_research'):
-            base = base.removesuffix('_research') or 'research'
-            return [f'{base}_bundle']
+        if base.endswith("_research"):
+            base = base.removesuffix("_research") or "research"
+            return [f"{base}_bundle"]
         return [base]
     return [f'{base}_{i + 1}' for i in range(count)]
 
@@ -54,7 +95,7 @@ def local_imports(source, root):
                 d.kind='group'
                 d.scope=str(file.relative_to(root))
                 d.entry=alias.name
-                names = public_output_names(len(d.outputs), d.name)
+                names = public_output_names(len(d.outputs), fn.name, s)
                 d.outputs = [Port(name, port.annotation) for name, port in zip(names, d.outputs)]
             if fn.lineno > 1 and s.splitlines()[fn.lineno-2].strip().startswith('# graphimo:meta '):
                 d.kind='meta'
@@ -71,10 +112,10 @@ class GroupSource:
         if not self.fn:
             raise GraphError('No marked group entry function')
         self.definition=contract(source, self.fn)
-        names = public_output_names(len(self.definition.outputs), self.fn.name)
+        names = public_output_names(len(self.definition.outputs), self.fn.name, source)
         self.definition.outputs = [Port(name, port.annotation) for name, port in zip(names, self.definition.outputs)]
-        self.start=next((i for i, l in enumerate(self.lines) if l.strip() == MARK), -1)
-        self.end=next((i for i, l in enumerate(self.lines) if l.strip() == END), -1)
+        self.start = next((i for i, line in enumerate(self.lines) if line.strip() == MARK), -1)
+        self.end = next((i for i, line in enumerate(self.lines) if line.strip() == END), -1)
         if not self.fn.lineno <= self.start < self.end < self.fn.end_lineno:
             raise GraphError('Group requires a managed section and return after it')
         if self.fn.lineno != self.start or self.fn.decorator_list:
@@ -99,8 +140,8 @@ class GroupSource:
         self.validate_return()
         rendered=self.model.render()
         lines=rendered.splitlines(keepends=True)
-        a=next(i for i, l in enumerate(lines) if l.strip() == MARK)
-        b=next(i for i, l in enumerate(lines) if l.strip() == END)
+        a = next(i for i, line in enumerate(lines) if line.strip() == MARK)
+        b = next(i for i, line in enumerate(lines) if line.strip() == END)
         out=self.prefix+self.header+''.join(lines[a: b+1])+f'    return {self.return_expr}\n'+self.suffix
         ast.parse(out)
         return out
@@ -124,7 +165,7 @@ class GroupSource:
             if target == GROUP_OUT:
                 values = self.output_expressions()
                 # Accept old result_N callers while exposing value/value_N in the UI.
-                names = public_output_names(len(values), self.fn.name)
+                names = public_output_names(len(values), self.fn.name, self.source)
                 ix = names.index(port) if port in names else int(port.removeprefix('result_'))
                 if not 0 <= ix < len(values):
                     raise GraphError('Invalid group output')
@@ -156,13 +197,14 @@ class GroupSource:
         group_inputs={item['name']: {k: v for k, v in item.items() if k != 'name'} for item in (group_inputs or []) if isinstance(item, dict) and isinstance(item.get('name'), str)}
         instances=[{**asdict(n), 'definition': asdict(m.definitions[n.function]), 'position': layout.get(i), 'runtime': runtime.get(i, {'status': 'disabled' if n.disabled else 'blocked' if i in blocked else 'idle', 'ports': [], 'outputs': [], 'reason': blocked.get(i)}), 'history': []} for i, n in m.instances.items()]
         # The boundary blocks are projections, not extra Python operations.
-        values=self.output_expressions(); input_names=[p.name for p in self.definition.inputs]
+        values = self.output_expressions()
+        input_names = [p.name for p in self.definition.inputs]
         def boundary(ident, label, ins, outs, bindings, position):
             boundary_ports=[group_inputs.get(name, {}) for name in input_names] if ident == GROUP_IN else []
             boundary_status='valid' if ident == GROUP_IN and group_inputs else 'idle'
             return {'id': ident, 'function': label, 'variable': ident, 'bindings': bindings, 'disabled': False, 'definition': asdict(Definition(label, ins, outs, 'Group interface', kind='boundary')), 'runtime': {'status': boundary_status, 'ports': boundary_ports, 'outputs': []}, 'history': [], 'position': layout.get(ident, position)}
         instances.append(boundary(GROUP_IN, 'Group inputs', [], self.definition.inputs, {}, {'x': -320, 'y': 0}))
-        output_names = public_output_names(len(values), self.fn.name)
+        output_names = public_output_names(len(values), self.fn.name, self.source)
         instances.append(boundary(GROUP_OUT, 'Group outputs', [Port(name) for name in output_names], [], {name: v for name, v in zip(output_names, values)}, {'x': max(340, len(m.instances)*325), 'y': 0}))
         edges=m.edges()
         result_names={n.variable: (i, len(m.definitions[n.function].outputs)) for i, n in m.instances.items()}
@@ -173,9 +215,9 @@ class GroupSource:
                     return GROUP_IN, input_names.index(e.id)
                 if e.id in result_names and result_names[e.id][1] == 1:
                     return result_names[e.id][0], 0
-            if isinstance(e, ast.Subscript) and isinstance(e.value, ast.Name) and e.value.id in result_names and isinstance(e.slice, ast.Constant) and type(e.slice.value) == int:
+            if isinstance(e, ast.Subscript) and isinstance(e.value, ast.Name) and e.value.id in result_names and isinstance(e.slice, ast.Constant) and isinstance(e.slice.value, int) and not isinstance(e.slice.value, bool):
                 ident, count=result_names[e.value.id]
-                if 0 <= e.slice.value < count:
+                if isinstance(e.slice.value, int) and not isinstance(e.slice.value, bool) and 0 <= e.slice.value < count:
                     return ident, e.slice.value
             return None
         for i, n in m.instances.items():

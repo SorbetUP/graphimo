@@ -6,9 +6,11 @@ import time
 import urllib.request
 from pathlib import Path
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from graphimo_web.groups import local_imports, new_group_source, public_output_names
+from graphimo_web.source import GraphError
 
 
 ROOT = Path(__file__).parents[1]
@@ -35,6 +37,37 @@ from blocks import preprocessing
 ''', tmp_path)
     assert definitions['preprocessing'].kind == 'group'
     assert [port.name for port in definitions['preprocessing'].outputs] == ['preprocessing']
+
+
+def test_imported_group_uses_persisted_output_names_even_when_aliased(tmp_path):
+    (tmp_path / 'blocks.py').write_text('''# graphimo:node
+def identity(value):
+    return value
+
+# graphimo:group
+def preprocessing(value):
+    # graphimo:run
+    # graphimo:instance 1a2b3c4d
+    g_identity = identity(value=value)
+    pass
+    # graphimo:end
+    return g_identity
+
+# graphimo:outputs preprocessing ["features"]
+''')
+    definitions = local_imports('''# graphimo:node
+from blocks import preprocessing as prepare
+''', tmp_path)
+    assert [port.name for port in definitions['prepare'].outputs] == ['features']
+
+
+def test_imported_group_rejects_malformed_persisted_output_names():
+    with pytest.raises(GraphError, match='Invalid output-name declaration'):
+        public_output_names(
+            2,
+            'prepare',
+            '# graphimo:outputs prepare ["only_one"]',
+        )
 
 
 def test_imported_group_open_code_displays_source(tmp_path):

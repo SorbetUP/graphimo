@@ -1,9 +1,17 @@
 from __future__ import annotations
 import ast
+import json
+import keyword
 import re
 import uuid
 from pathlib import Path
-from .groups import GroupSource, new_group_source, GROUP_IN, GROUP_OUT
+from .groups import (
+    GROUP_IN,
+    GROUP_OUT,
+    GROUP_OUTPUTS_PREFIX,
+    GroupSource,
+    new_group_source,
+)
 from .source import GraphError
 from .project import atomic_text, position, dimension
 
@@ -130,6 +138,28 @@ class ScopeManager:
             if key not in output_keys:
                 output_keys.append(key)
 
+        # A Group's public output names describe what the downstream graph
+        # consumes. Persist them as a Python comment so the module stays
+        # executable and the names survive reloads and project imports.
+        output_names = []
+        for key in output_keys:
+            consumer = next(
+                edge for edge in outgoing
+                if (edge["source"], edge["output"]) == key
+            )
+            requested = consumer["input"]
+            output_name = re.sub(r"\W+", "_", requested).strip("_") or "value"
+            if output_name[0].isdigit():
+                output_name = "value_" + output_name
+            if keyword.iskeyword(output_name):
+                output_name += "_value"
+            base = output_name
+            suffix = 2
+            while output_name in output_names:
+                output_name = f"{base}_{suffix}"
+                suffix += 1
+            output_names.append(output_name)
+
         stem = f"{name}_{uuid.uuid4().hex[:6]}"
         folder = p.root / "groups"
         folder.mkdir(exist_ok=True)
@@ -169,6 +199,7 @@ class ScopeManager:
             + "".join(body)
             + "    # graphimo:end\n"
             + f"    return {return_expr}\n"
+            + f"\n{GROUP_OUTPUTS_PREFIX}{group_fn} {json.dumps(output_names)}\n"
         )
         GroupSource(group_source, p.root)
 
