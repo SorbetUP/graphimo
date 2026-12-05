@@ -185,7 +185,14 @@ function showMetaDrawer(name, preserveCamera = true) {
                     interaction: cameraInteraction,
                 };
             }
-            fitLayers();
+            // The reflow branch above handles coordinate changes. If the
+            // existing layout is unchanged, still keep the reading zoom and
+            // move the selected card out from under the drawer.
+            if (!centerLayerInWork(selected)) {
+                cameraX = work.clientWidth / 2 - centerX * cameraScale;
+                cameraY = work.clientHeight / 2 - META_TOP_INSET - centerY * cameraScale;
+                applyCamera();
+            }
             return;
         }
         if (!name && drawerCameraRestore) {

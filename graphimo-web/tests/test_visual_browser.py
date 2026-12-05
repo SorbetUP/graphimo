@@ -766,6 +766,36 @@ def test_visual_browser(tmp_path):
             }""", arg=zoom_before_library)
             restored_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             assert abs(restored_zoom - zoom_before_library) < 0.1, (zoom_before_library, restored_zoom)
+            # At this width the automatic layer layout keeps the same two
+            # columns before and after the drawer opens. This exercises the
+            # no-reflow path where cameraNeedsFit used to force a tiny zoom.
+            page.set_viewport_size({'width': 800, 'height': 900})
+            page.wait_for_timeout(100)
+            for _ in range(3):
+                page.locator('#meta-zoom-in').click()
+            narrow_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
+            page.locator('#meta-library').click()
+            expect(page.locator('#meta-left')).to_be_visible()
+            page.wait_for_function("""() => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const selected = document.querySelector('.meta-layer.active');
+                if (!selected) return false;
+                const rect = selected.getBoundingClientRect();
+                return rect.left >= work.left - 1 && rect.right <= work.right + 1
+                    && rect.top >= work.top + 59 && rect.bottom <= work.bottom - 55;
+            }""")
+            narrow_zoom_with_library = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
+            assert abs(narrow_zoom_with_library - narrow_zoom) < 0.1, (narrow_zoom, narrow_zoom_with_library)
+            page.locator('#meta-fit').click()
+            page.wait_for_function("""() => [...document.querySelectorAll('.meta-layer:not(.focus-hidden)')].every(card => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const rect = card.getBoundingClientRect();
+                return rect.left >= work.left - 1 && rect.right <= work.right + 1
+                    && rect.top >= work.top + 59 && rect.bottom <= work.bottom - 55;
+            })""")
+            page.locator('#meta-library').click()
+            page.wait_for_function("""() => document.querySelector('#meta-left').classList.contains('hidden')""")
+            page.set_viewport_size({'width': 1440, 'height': 900})
             if screenshot_dir:
                 page.screenshot(path=str(Path(screenshot_dir) / 'graphimo-rc5-metablock.png'))
             page.locator('#meta-close').click()
