@@ -146,7 +146,15 @@ function showMetaDrawer(name, preserveCamera = true) {
                         interaction: cameraInteraction,
                     };
                 }
-                fitLayers();
+                // A side panel should not shrink a deep model graph to a
+                // thumbnail. Keep the current scale and bring the selected
+                // layer into the usable canvas area; users can explicitly Fit
+                // when they want the entire scope visible at once.
+                if (!centerLayerInWork(selected)) {
+                    cameraX = work.clientWidth / 2 - centerX * cameraScale;
+                    cameraY = work.clientHeight / 2 - META_TOP_INSET - centerY * cameraScale;
+                    applyCamera();
+                }
                 return;
             }
             if (drawerCameraRestore) {

@@ -210,8 +210,8 @@ def test_visual_browser(tmp_path):
             expect(page.locator('#result-dialog')).to_be_visible()
             result_geometry = page.locator('#result-dialog').evaluate("el => ({dialog: el.getBoundingClientRect().toJSON(), body: el.querySelector('#result-body').getBoundingClientRect().toJSON(), bodyScroll: el.querySelector('#result-body').scrollHeight})")
             assert result_geometry['dialog']['width'] >= page.evaluate('innerWidth') * .94, result_geometry
-            assert result_geometry['dialog']['height'] >= page.evaluate('innerHeight') * .9, result_geometry
-            assert result_geometry['body']['height'] > 0 and result_geometry['body']['height'] < result_geometry['dialog']['height'], result_geometry
+            assert 240 <= result_geometry['dialog']['height'] <= page.evaluate('innerHeight') * .94 + 1, result_geometry
+            assert result_geometry['body']['height'] > 0 and result_geometry['dialog']['bottom'] - result_geometry['body']['bottom'] <= 2, result_geometry
             assert page.locator('#result-dialog .node-result').evaluate(
                 "el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 2"
             )
@@ -317,6 +317,8 @@ def test_visual_browser(tmp_path):
             expect(page.locator('#result-title')).to_contain_text('Snapshot')
             expect(page.locator('#result-title')).to_contain_text('1 output')
             expect(page.locator('#result-body')).to_contain_text('snapshot')
+            snapshot_geometry = page.locator('#result-dialog').evaluate("el => ({height: el.getBoundingClientRect().height, body: el.querySelector('#result-body').getBoundingClientRect().height})")
+            assert snapshot_geometry['height'] < 500 and snapshot_geometry['body'] > 0, snapshot_geometry
             expect(page.locator('.artifact-snapshot')).to_contain_text('Run snapshot')
             page.locator('#result-close').click()
             page.locator('#collapse-library').click()
@@ -674,15 +676,15 @@ def test_visual_browser(tmp_path):
             zoom_before_library = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             page.locator('#meta-library').click()
             expect(page.locator('#meta-left')).to_be_visible()
-            # Opening the drawer may schedule an auto-fit on the next animation
-            # frame. Wait for the settled camera before asserting card bounds.
+            # Opening the drawer preserves the reading scale and centers the
+            # selected layer. Full-scope framing stays an explicit Fit action.
             page.wait_for_function("""() => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
-                return [...document.querySelectorAll('.meta-layer')].every(card => {
-                    const r = card.getBoundingClientRect();
-                    return r.left >= work.left - 1 && r.right <= work.right + 1
-                        && r.top >= work.top + 59 && r.bottom <= work.bottom - 55;
-                });
+                const selected = document.querySelector('.meta-layer.active');
+                if (!selected) return true;
+                const r = selected.getBoundingClientRect();
+                return r.left >= work.left - 1 && r.right <= work.right + 1
+                    && r.top >= work.top + 59 && r.bottom <= work.bottom - 55;
             }""")
             zoom_with_library = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             library_bounds = page.evaluate("""() => ({
@@ -693,10 +695,10 @@ def test_visual_browser(tmp_path):
                 })""")
             assert library_bounds['libraryRight'] <= library_bounds['workLeft'], library_bounds
             work = library_bounds['work']
-            assert all(card['left'] >= work['left'] - 1 and card['right'] <= work['right'] + 1
-                       and card['top'] >= work['top'] + 59 and card['bottom'] <= work['bottom'] - 55
-                       for card in library_bounds['cards']), library_bounds
-            assert zoom_with_library <= zoom_before_library + 1, (zoom_before_library, zoom_with_library)
+            assert abs(zoom_with_library - zoom_before_library) < 0.1, (zoom_before_library, zoom_with_library)
+            selected_bounds = page.locator('.meta-layer.active').bounding_box()
+            assert selected_bounds['x'] >= work['x'] - 1 and selected_bounds['x'] + selected_bounds['width'] <= work['right'] + 1, library_bounds
+            assert selected_bounds['y'] >= work['y'] + 59 and selected_bounds['y'] + selected_bounds['height'] <= work['bottom'] - 55, library_bounds
             assert page.locator('#meta-edges path.meta-wire.residual').count() >= 1
             fanout_style = page.locator('#meta-edges path.meta-wire.fanout').evaluate_all("els => els.map(el => Number(getComputedStyle(el).opacity))")
             assert fanout_style and max(fanout_style) < .5, fanout_style
@@ -705,6 +707,13 @@ def test_visual_browser(tmp_path):
                 {'residual': True, 'fanout': True, 'primary': False},
                 {'residual': False, 'fanout': False, 'primary': True},
             ], edge_layers
+            page.locator('#meta-fit').click()
+            page.wait_for_function("""() => [...document.querySelectorAll('.meta-layer:not(.focus-hidden)')].every(card => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const rect = card.getBoundingClientRect();
+                return rect.left >= work.left - 1 && rect.right <= work.right + 1
+                    && rect.top >= work.top + 59 && rect.bottom <= work.bottom - 55;
+            })""")
             palette_layout = page.locator('#meta-left .meta-palette').evaluate("""async el => {
                     el.scrollTop = Math.min(155, el.scrollHeight - el.clientHeight - 80);
                     await new Promise(resolve => setTimeout(resolve, 400));

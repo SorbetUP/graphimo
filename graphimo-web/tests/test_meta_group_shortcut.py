@@ -245,15 +245,25 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             }""")
             assert wire_crossings['wires'] == 18, wire_crossings
             assert not wire_crossings['crossings'], f"Self-attention graph has crossing cables: {wire_crossings['crossings']}"
+            page.locator('.meta-layer').first.click()
+            page.locator('#meta-library').click()
+            expect(page.locator('#meta-left')).to_be_visible()
             panel_layout = page.evaluate("""() => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
-                const cards = [...document.querySelectorAll('.meta-layer')].map(card => card.getBoundingClientRect());
+                const selected = document.querySelector('.meta-layer.active')?.getBoundingClientRect();
                 return {zoom: Number(document.querySelector('#meta-zoom-level').textContent.replace('%','')),
-                    cardsFit: cards.every(card => card.left >= work.left - 1 && card.right <= work.right + 1
-                        && card.top >= work.top + 59 && card.bottom <= work.bottom - 55)};
+                    selectedFits: !!selected && selected.left >= work.left - 1 && selected.right <= work.right + 1
+                        && selected.top >= work.top + 59 && selected.bottom <= work.bottom - 55};
             }""")
             assert panel_layout['zoom'] >= 50, panel_layout
-            assert panel_layout['cardsFit'], panel_layout
+            assert panel_layout['selectedFits'], panel_layout
+            page.locator('#meta-fit').click()
+            page.wait_for_function("""() => [...document.querySelectorAll('.meta-layer:not(.focus-hidden)')].every(card => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const rect = card.getBoundingClientRect();
+                return rect.left >= work.left - 1 && rect.right <= work.right + 1
+                    && rect.top >= work.top + 59 && rect.bottom <= work.bottom - 55;
+            })""")
             expect(page.get_by_role('tab', name='Layers · 25')).to_have_attribute('aria-selected', 'true')
             page.get_by_role('tab', name='Parameters · 9').click()
             expect(page.get_by_role('tabpanel', name='Parameters · 9')).to_be_visible()

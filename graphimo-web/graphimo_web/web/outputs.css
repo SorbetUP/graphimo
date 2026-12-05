@@ -196,7 +196,8 @@
 
 .result-dialog {
     width: min(1360px,96vw);
-    height: min(94vh,1050px);
+    height: fit-content;
+    min-height: min(240px,70vh);
     max-height: 94vh;
 }
 
@@ -206,8 +207,9 @@
 }
 
 #result-body {
-    flex: 1;
+    flex: 0 1 auto;
     min-height: 0;
+    max-height: calc(94vh - 54px);
     padding: clamp(12px,1.5vw,20px);
     overflow: auto;
 }
