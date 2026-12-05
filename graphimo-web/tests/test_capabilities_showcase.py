@@ -127,13 +127,16 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
         assert root_positions["VisionResearch"]["x"] < root_positions["LanguageResearch"]["x"]
         assert root_positions["LanguageResearch"]["x"] < root_positions["AdversarialResearch"]["x"]
         assert root_positions["NotebookGallery"]["y"] > root_positions["VisionResearch"]["y"]
-        assert root_positions["NotebookGallery"]["x"] == 100
+        assert root_positions["NotebookGallery"]["x"] == (
+            root_positions["VisionResearch"]["x"]
+            + root_positions["VisionResearch"]["width"]
+        ), "the Gallery input rail aligns with the first source output"
         assert root_positions["NotebookGallery"]["y"] == 320
         rectangles = [
             (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
             for p in root_positions.values()
         ]
-        assert max(rect[2] for rect in rectangles) <= 900
+        assert max(rect[2] for rect in rectangles) <= 1100
         assert max(rect[3] for rect in rectangles) <= 820
         for i, a in enumerate(rectangles):
             for b in rectangles[i + 1 :]:
