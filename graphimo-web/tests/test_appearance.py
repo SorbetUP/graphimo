@@ -113,6 +113,39 @@ const longDetour = routeWireAroundBoxes(0, 0, 400, 100, [
 ]);
 assert.notEqual(longDetour.lane, null, 'a collision-free perimeter route remains routed even when much longer than the direct cable');
 for (let i = 1; i < longDetour.points.length; i++) assert.equal(crossesBox(longDetour.points[i-1], longDetour.points[i], {left: 150, right: 250, top: -500, bottom: 500}), false, 'long route stays outside every intervening layer');
+const blockedLeads = [
+  {left: 40, right: 60, top: -50, bottom: 50},
+  {left: 240, right: 260, top: -50, bottom: 50},
+];
+const detouredLeads = routeWireAroundBoxes(0, 0, 300, 0, blockedLeads);
+assert.ok(detouredLeads.points?.length >= 4, 'blocked entry leads use an orthogonal obstacle-avoiding route instead of a hidden direct cable');
+for (let i = 1; i < detouredLeads.points.length; i++) for (const box of blockedLeads) {
+  assert.equal(crossesBox(detouredLeads.points[i-1], detouredLeads.points[i], box), false,
+    'detour stays outside cards that block the source and target leads');
+}
+const splitBranchCards = [
+  {left: 588, right: 848, top: 189, bottom: 324},
+  {left: 588, right: 848, top: 352, bottom: 488},
+];
+const splitToRope = routeWireAroundBoxes(716, 160.5, 717, 558, splitBranchCards, 8 / 0.66);
+assert.ok(splitToRope.points?.length >= 5, 'tight Q/K/V sibling rows route around both intervening split cards');
+for (let i = 1; i < splitToRope.points.length; i++) for (const box of splitBranchCards) {
+  assert.equal(crossesBox(splitToRope.points[i-1], splitToRope.points[i], box), false,
+    'split-to-RoPE cable remains outside sibling card bodies at narrow fit scale');
+}
+const splitToRopeSibling = routeWireAroundBoxes(720, 164.5, 721, 554, splitBranchCards, 8 / 0.66, [], [splitToRope.points]);
+const verticalRuns = path => path.slice(1).flatMap((point, index) => {
+  const previous = path[index];
+  return previous[0] === point[0] && Math.abs(point[1] - previous[1]) > 30
+    ? [{x: point[0], top: Math.min(previous[1], point[1]), bottom: Math.max(previous[1], point[1])}] : [];
+});
+const firstRuns = verticalRuns(splitToRope.points), siblingRuns = verticalRuns(splitToRopeSibling.points);
+const sharedRail = firstRuns.reduce((total, a) => total + siblingRuns.reduce((sum, b) => {
+  const shared = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  return sum + (Math.abs(a.x - b.x) < 1 ? shared : 0);
+}, 0), 0);
+assert.ok(splitToRopeSibling.points?.length >= 5, 'a sibling Q/K/V branch receives a complete obstacle-avoiding route');
+assert.ok(sharedRail < 60, `sibling branches use separate vertical rails instead of sharing ${sharedRail}px of cable`);
 const separateLane = routeWireAroundBoxes(0, 8, 300, 8, [obstacle], 6.5, [{lane: routed.lane, left: 80, right: 220}]);
 assert.notEqual(separateLane.lane, routed.lane, 'overlapping edges prefer a different nearby lane');
 const firstCrossingPath = sampleWireGeometry(0, 0, 300, 100);
@@ -141,7 +174,7 @@ assert.equal(properCrossing(crossingAvoided.points, firstCrossingPath), false, '
 
 
 def test_meta_layout_keeps_deep_attention_branches_forward_and_aligned():
-    """Deep branchy DAGs use vertical stages; simple chains retain wrapped layout."""
+    """Deep attention branches wrap compactly without collisions at common widths."""
     import shutil
     import subprocess
     import pytest
@@ -194,29 +227,49 @@ graph.edges = graph.edges.map(edge => edge.source.element_id === 'softmax'
             ? {...edge, source: {...edge.source, port: 'context'}, target: {...edge.target, port: 'input'}}
     : edge);
 const layout = assignMetaPositions(graph, 1440, {});
-assert.equal(layout.verticalFlow, true);
+assert.equal(layout.verticalFlow, false);
+assert.equal(layout.compactBranchedFlow, true);
+assert.equal(layout.wrapColumns, 5, 'deep attention stages fold into five-column snake bands');
 const p = layout.positions;
-assert.ok(p.q_proj.x < p.k_proj.x && p.k_proj.x < p.v_proj.x, 'Q/K/V siblings keep stable side-by-side lanes');
-assert.equal(p.q_proj.y, p.k_proj.y);
-assert.equal(p.k_proj.y, p.v_proj.y);
-assert.equal(p.q_proj_split.y - p.q_proj.y, 164, 'parallel projection stages retain the compact vertical pitch');
-assert.equal(p.q_rope.y - p.q_proj_split.y, 164, 'successive stages preserve the same socket clearance');
-assert.equal(p.q_proj.x, p.q_proj_split.x);
-assert.equal(p.k_proj.x, p.k_proj_split.x);
-assert.equal(p.qk_matmul.x, p.k_transpose.x, 'Q/K merge is aligned with the K lane and receives Q from the side');
-assert.equal(p.attention_value.x, p.v_proj_split.x, 'attention/value merge is aligned with V and receives weights from the side');
-assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'attention_value'), 0), 'left', 'the softmax branch enters its left socket');
-assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'attention_value'), 1), 'top', 'the aligned V branch enters the top socket, away from the output rail');
-assert.equal(outputPortSide(graph, p, graph.elements.find(element => element.id === 'norm'), 0), 'bottom', 'aligned Q/K/V fan-out leaves the shared source through one bottom socket');
-for (const name of ['q_proj', 'k_proj', 'v_proj'])
-  assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === name), 0), 'top', `${name} fan-out target receives the source from above`);
-assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 0), 'left', 'Q reaches the left matmul socket');
-assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 1), 'top', 'aligned K enters from above instead of sharing the output rail');
-assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'causal_mask'), 0), 'top', 'the score mask receives the vertically aligned matmul output from above');
-assert.equal(outputPortSide(graph, p, graph.elements.find(element => element.id === 'v_proj_split'), 0), 'bottom', 'the aligned V source exits through its bottom socket');
-assert.equal(outputPortSide(graph, p, graph.elements.find(element => element.id === 'attention_value'), 0), 'bottom', 'the attention context exits below the layer');
-assert.equal(outputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 0), 'bottom', 'matmul scores exit below toward the mask');
-assert.ok(edges.every(edge => p[edge.target.element_id].y > p[edge.source.element_id].y), 'every dependency advances downward');
+assert.equal(p.q_proj.x, p.k_proj.x);
+assert.equal(p.k_proj.x, p.v_proj.x);
+assert.ok(p.q_proj.y < p.k_proj.y && p.k_proj.y < p.v_proj.y, 'Q/K/V sibling order remains stable in the folded stage');
+assert.equal(p.k_proj.y - p.q_proj.y, 164, 'parallel operator cards retain safe vertical clearance');
+assert.equal(p.v_proj.y - p.k_proj.y, 164, 'the third branch remains separated from K');
+assert.equal(p.q_proj_split.x, p.k_proj_split.x);
+assert.equal(p.k_proj_split.x, p.v_proj_split.x);
+assert.equal(p.q_proj_split.y, p.q_proj.y, 'projection and split preserve the Q lane');
+assert.equal(p.k_proj_split.y, p.k_proj.y, 'projection and split preserve the K lane');
+assert.equal(p.v_proj_split.y, p.v_proj.y, 'projection and split preserve the V lane');
+assert.notEqual(p.q_proj_split.x, p.q_proj.x, 'operators advance across the folded stage');
+assert.equal(p.q_scale.x, p.k_transpose.x, 'Q and K transforms share the next stage column');
+assert.ok(p.q_scale.y < p.k_transpose.y, 'Q/K transform order remains stable');
+assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 0), 'left', 'Q reaches the primary matmul input');
+assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 1), 'right', 'K uses the opposing matmul input instead of stacking on Q');
+assert.equal(edges.length, 21, 'the full attention DAG remains represented by every dependency');
+assert.ok(edges.every(edge => p[edge.target.element_id].x !== p[edge.source.element_id].x
+  || p[edge.target.element_id].y !== p[edge.source.element_id].y), 'connected operators never collapse onto one coordinate');
+const cards = elements.map(({id}) => ({id, ...p[id]}));
+for (let i = 0; i < cards.length; i++) for (let j = i + 1; j < cards.length; j++) {
+  const a = cards[i], b = cards[j];
+  assert.ok(a.x + 260 <= b.x || b.x + 260 <= a.x || a.y + 150 <= b.y || b.y + 150 <= a.y,
+    `${a.id} and ${b.id} stay separated at the compact layout pitch`);
+}
+const narrow = assignMetaPositions(graph, 800, {});
+assert.equal(narrow.compactBranchedFlow, true);
+assert.equal(narrow.wrapColumns, 3, 'tablet and narrow canvases use three-column bands');
+const narrowCards = elements.map(({id}) => ({id, ...narrow.positions[id]}));
+for (let i = 0; i < narrowCards.length; i++) for (let j = i + 1; j < narrowCards.length; j++) {
+  const a = narrowCards[i], b = narrowCards[j];
+  assert.ok(a.x + 260 <= b.x || b.x + 260 <= a.x || a.y + 150 <= b.y || b.y + 150 <= a.y,
+    `narrow layout keeps ${a.id} and ${b.id} separated`);
+}
+const narrowBounds = {
+  width: Math.max(...narrowCards.map(card => card.x + 260)) - Math.min(...narrowCards.map(card => card.x)),
+  height: Math.max(...narrowCards.map(card => card.y + 150)) - Math.min(...narrowCards.map(card => card.y)),
+};
+assert.ok(narrowBounds.width <= 850, 'narrow layout bounds stay close to the viewport width');
+assert.ok(narrowBounds.height < 1800, 'folded attention graph remains a finite, fit-able canvas');
 
 const chain = Array.from({length: 30}, (_, i) => ({id: `chain-${i}`}));
 const chainEdges = chain.slice(1).map((element, i) => ({

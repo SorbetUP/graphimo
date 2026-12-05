@@ -94,6 +94,151 @@ function pathCrosses(a, b) {
     return false;
 }
 
+function orthogonalPathAroundBoxes(start, end, boxes, clearance, usedPaths) {
+    // Keep the routing margin below the connector's visible arrow size. A
+    // larger fixed margin can engulf a port that sits just above a sibling
+    // card, leaving no grid path and forcing the hidden direct-wire fallback.
+    clearance = Math.min(12, Math.max(6, clearance + 2));
+    const blockers = boxes.map(box => ({
+        left: box.left - clearance, right: box.right + clearance,
+        top: box.top - clearance, bottom: box.bottom + clearance,
+    }));
+    const xs = new Set([start[0], end[0]]), ys = new Set([start[1], end[1]]);
+    for (const box of blockers) {
+        xs.add(box.left); xs.add(box.right);
+        ys.add(box.top); ys.add(box.bottom);
+    }
+    // Give each new route parallel tracks around already routed cables. The
+    // blocker grid alone only contains card edges, so sibling branches can
+    // otherwise be forced onto the same outside rail even when crossings are
+    // penalized.
+    for (const path of usedPaths) for (let i = 1; i < path.length; i++) {
+        const a = path[i - 1], b = path[i];
+        if (a[0] === b[0] && Math.max(Math.min(a[1], b[1]), Math.min(start[1], end[1]))
+            < Math.min(Math.max(a[1], b[1]), Math.max(start[1], end[1]))) {
+            for (const offset of [24, 48]) { xs.add(a[0] - offset); xs.add(a[0] + offset); }
+        }
+        if (a[1] === b[1] && Math.max(Math.min(a[0], b[0]), Math.min(start[0], end[0]))
+            < Math.min(Math.max(a[0], b[0]), Math.max(start[0], end[0]))) {
+            for (const offset of [24, 48]) { ys.add(a[1] - offset); ys.add(a[1] + offset); }
+        }
+    }
+    const minX = Math.min(...xs), maxX = Math.max(...xs);
+    const minY = Math.min(...ys), maxY = Math.max(...ys);
+    xs.add(minX - clearance * 2); xs.add(maxX + clearance * 2);
+    ys.add(minY - clearance * 2); ys.add(maxY + clearance * 2);
+    const xValues = [...xs].sort((a, b) => a - b), yValues = [...ys].sort((a, b) => a - b);
+    const width = xValues.length, height = yValues.length, count = width * height;
+    const indexOf = (x, y) => x * height + y;
+    const points = new Array(count), valid = new Uint8Array(count);
+    for (let x = 0; x < width; x++) for (let y = 0; y < height; y++) {
+        const index = indexOf(x, y), point = [xValues[x], yValues[y]];
+        points[index] = point;
+        valid[index] = Number((point[0] === start[0] && point[1] === start[1])
+            || (point[0] === end[0] && point[1] === end[1])
+            || !blockers.some(box => point[0] > box.left && point[0] < box.right
+                && point[1] > box.top && point[1] < box.bottom));
+    }
+    const clearSegment = (a, b) => !blockers.some(box => {
+        if (a[1] === b[1]) return a[1] > box.top && a[1] < box.bottom
+            && Math.max(Math.min(a[0], b[0]), box.left) < Math.min(Math.max(a[0], b[0]), box.right);
+        if (a[0] === b[0]) return a[0] > box.left && a[0] < box.right
+            && Math.max(Math.min(a[1], b[1]), box.top) < Math.min(Math.max(a[1], b[1]), box.bottom);
+        return false;
+    });
+    const parallelReusePenalty = (a, b) => {
+        let penalty = 0;
+        for (const path of usedPaths) for (let i = 1; i < path.length; i++) {
+            const c = path[i - 1], d = path[i];
+            if (a[0] === b[0] && c[0] === d[0]) {
+                const separation = Math.abs(a[0] - c[0]);
+                const shared = Math.max(0, Math.min(Math.max(a[1], b[1]), Math.max(c[1], d[1]))
+                    - Math.max(Math.min(a[1], b[1]), Math.min(c[1], d[1])));
+                if (separation < 49 && shared > 0) penalty += shared * (49 - separation) / 8;
+            } else if (a[1] === b[1] && c[1] === d[1]) {
+                const separation = Math.abs(a[1] - c[1]);
+                const shared = Math.max(0, Math.min(Math.max(a[0], b[0]), Math.max(c[0], d[0]))
+                    - Math.max(Math.min(a[0], b[0]), Math.min(c[0], d[0])));
+                if (separation < 49 && shared > 0) penalty += shared * (49 - separation) / 8;
+            }
+        }
+        return penalty;
+    };
+    const startX = xValues.indexOf(start[0]), startY = yValues.indexOf(start[1]);
+    const endX = xValues.indexOf(end[0]), endY = yValues.indexOf(end[1]);
+    const source = indexOf(startX, startY), target = indexOf(endX, endY);
+    if (!valid[source] || !valid[target]) return null;
+    const distance = new Float64Array(count); distance.fill(Infinity);
+    const previous = new Int32Array(count); previous.fill(-1);
+    const visited = new Uint8Array(count), queue = [];
+    const heuristic = index => Math.abs(points[index][0] - end[0]) + Math.abs(points[index][1] - end[1]);
+    const push = index => {
+        const entry = { index, score: distance[index] + heuristic(index) };
+        let child = queue.length;
+        queue.push(entry);
+        while (child > 0) {
+            const parent = Math.floor((child - 1) / 2);
+            if (queue[parent].score <= entry.score) break;
+            queue[child] = queue[parent];
+            child = parent;
+        }
+        queue[child] = entry;
+    };
+    const pop = () => {
+        const first = queue[0], last = queue.pop();
+        if (queue.length) {
+            let parent = 0;
+            while (true) {
+                const left = parent * 2 + 1, right = left + 1;
+                if (left >= queue.length) break;
+                const child = right < queue.length && queue[right].score < queue[left].score ? right : left;
+                if (queue[child].score >= last.score) break;
+                queue[parent] = queue[child];
+                parent = child;
+            }
+            queue[parent] = last;
+        }
+        return first.index;
+    };
+    distance[source] = 0;
+    push(source);
+    while (queue.length) {
+        const current = pop();
+        if (visited[current]) continue;
+        visited[current] = 1;
+        if (current === target) break;
+        const x = Math.floor(current / height), y = current % height;
+        const neighbors = [];
+        if (x > 0) neighbors.push(indexOf(x - 1, y));
+        if (x + 1 < width) neighbors.push(indexOf(x + 1, y));
+        if (y > 0) neighbors.push(indexOf(x, y - 1));
+        if (y + 1 < height) neighbors.push(indexOf(x, y + 1));
+        for (const next of neighbors) {
+            if (!valid[next] || visited[next] || !clearSegment(points[current], points[next])) continue;
+            const length = Math.abs(points[current][0] - points[next][0]) + Math.abs(points[current][1] - points[next][1]);
+            const crossingPenalty = usedPaths.some(path => pathCrosses([points[current], points[next]], path)) ? 5000 : 0;
+            const candidate = distance[current] + length + crossingPenalty
+                + parallelReusePenalty(points[current], points[next]);
+            if (candidate < distance[next]) {
+                distance[next] = candidate;
+                previous[next] = current;
+                push(next);
+            }
+        }
+    }
+    if (!Number.isFinite(distance[target])) return null;
+    const path = [];
+    for (let at = target; at !== -1; at = previous[at]) path.push(points[at]);
+    path.reverse();
+    const simplified = path.filter((point, index) => {
+        if (index === 0 || index === path.length - 1) return true;
+        const before = path[index - 1], after = path[index + 1];
+        return !((before[0] === point[0] && point[0] === after[0])
+            || (before[1] === point[1] && point[1] === after[1]));
+    });
+    return simplified;
+}
+
 // Route skip/residual connections through the clearest horizontal channel,
 // instead of letting a long Bézier pass through intermediate layer cards.
 export function routeWireAroundBoxes(ax, ay, bx, by, boxes = [], arrowSize = 6.5, usedLanes = [], usedPaths = []) {
@@ -166,7 +311,17 @@ export function routeWireAroundBoxes(ax, ay, bx, by, boxes = [], arrowSize = 6.5
     // layers. Fall back to the direct curve only when every candidate hits an
     // obstacle; the direct curve remains the safe fallback for dense graphs.
     if (best.score >= 100000) {
-        return { ...direct, lane: null, points: null };
+        const path = orthogonalPathAroundBoxes([ax, ay], [bx, by], blockers, clearance, usedPaths);
+        if (!path || path.length < 2) return { ...direct, lane: null, points: null };
+        const previous = path[path.length - 2];
+        const angle = Math.atan2(by - previous[1], bx - previous[0]);
+        const wing = side => `${bx - arrowSize * Math.cos(angle + side * .5)} ${by - arrowSize * Math.sin(angle + side * .5)}`;
+        return {
+            curve: 'M ' + path.map(point => point.join(' ')).join(' L '),
+            arrow: `M ${wing(-1)} L ${bx} ${by} L ${wing(1)}`,
+            lane: null,
+            points: path,
+        };
     }
     const curve = 'M ' + points.map(point => point.join(' ')).join(' L ');
     const previous = points[points.length - 2];

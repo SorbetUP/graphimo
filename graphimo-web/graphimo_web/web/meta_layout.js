@@ -30,48 +30,13 @@ export function assignMetaPositions(model, viewportWidth, cache = {}) {
         return positions[element.id];
     };
 
-    // Deep branched DAGs read better as downward topological stages with
-    // parallel branches side by side. This preserves one flow direction
-    // through sibling branches and their merge nodes. Deep simple chains use
-    // the compact wrapped layout below.
-    const verticalFlow = maxDepth >= 10 && maxDepth <= 18 && widestStage >= 3;
-    if (verticalFlow) {
-        const laneX = {};
-        const laneStep = 282;
-        // Preserve a 28 px card-to-card lane for top/bottom socket labels,
-        // while keeping the fitted attention graph tall enough to read.
-        const stageStep = 164;
-        for (let depth = 0; depth <= maxDepth; depth++) {
-            const stage = byDepth[depth] || [];
-            const ordered = stage.map((element, index) => {
-                const parents = edges
-                    .filter(edge => edge.target.element_id === element.id)
-                    .map(edge => laneX[edge.source.element_id])
-                    .filter(Number.isFinite);
-                return {
-                    element,
-                    index,
-                    parents,
-                    barycenter: parents.length ? parents.reduce((sum, x) => sum + x, 0) / parents.length : 0,
-                };
-            }).sort((a, b) => a.barycenter - b.barycenter || a.index - b.index);
-            ordered.forEach(({ element, parents, barycenter }, rank) => {
-                const current = position(element, {
-                    // A merge sits in the lane of its rightmost input. The
-                    // other branch enters from the side; this keeps the V
-                    // branch straight into attention_value instead of making
-                    // both Q and V travel diagonally toward an averaged point.
-                    x: stage.length === 1
-                        ? (parents.length ? Math.max(...parents) : 22)
-                        : 22 + rank * laneStep,
-                    y: 25 + depth * stageStep,
-                });
-                laneX[element.id] = current.x;
-            });
-        }
-        return { positions, maxDepth, widestStage, verticalFlow, wrapColumns: 0 };
-    }
-
+    // Long branchy MetaBlocks used to occupy one tall column of stages. Fold
+    // those stages into the same snake bands as deep chains so Fit shows the
+    // complete operator graph at a useful scale. Sibling branches retain
+    // their stable order inside each stage; only their screen orientation
+    // changes. The edge renderer handles the row turns and residual routes.
+    const compactBranchedFlow = maxDepth >= 10 && maxDepth <= 18 && widestStage >= 3;
+    const verticalFlow = false;
     const wrapColumns = maxDepth >= 10 ? (viewportWidth < 900 ? 3 : 5) : 0;
     const bandRows = {}, bandTop = {};
     if (wrapColumns) {
@@ -79,8 +44,8 @@ export function assignMetaPositions(model, viewportWidth, cache = {}) {
             const band = Math.floor(Number(depth) / wrapColumns);
             bandRows[band] = Math.max(bandRows[band] || 0, count);
         }
-        const rowStep = wrapColumns === 3 ? 132 : 160;
-        const bandGap = wrapColumns === 3 ? 28 : 40;
+        const rowStep = compactBranchedFlow ? 164 : wrapColumns === 3 ? 132 : 160;
+        const bandGap = compactBranchedFlow ? 40 : wrapColumns === 3 ? 28 : 40;
         let y = 25;
         for (let band = 0; band <= Math.floor(maxDepth / wrapColumns); band++) {
             bandTop[band] = y;
@@ -91,7 +56,7 @@ export function assignMetaPositions(model, viewportWidth, cache = {}) {
     for (const element of elements) {
         const depth = depths[element.id], row = rows[depth] || 0;
         rows[depth] = row + 1;
-        const rowStep = wrapColumns === 3 ? 132 : 160;
+        const rowStep = compactBranchedFlow ? 164 : wrapColumns === 3 ? 132 : 160;
         let automatic = { x: 22 + depth * 282, y: 25 + row * rowStep };
         if (wrapColumns) {
             const band = Math.floor(depth / wrapColumns), slot = depth % wrapColumns;
@@ -100,7 +65,7 @@ export function assignMetaPositions(model, viewportWidth, cache = {}) {
         }
         position(element, automatic);
     }
-    return { positions, maxDepth, widestStage, verticalFlow, wrapColumns };
+    return { positions, maxDepth, widestStage, verticalFlow, compactBranchedFlow, wrapColumns };
 }
 
 export function inputPortSide(model, positions, element, inputIndex) {
