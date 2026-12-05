@@ -299,8 +299,9 @@ def test_imported_copy_edit_and_run_in_real_browser(tmp_path, monkeypatch):
                 page.get_by_role("button", name="Run twice", exact=True).click()
                 expect(block.locator(".port.output .port-value")).to_have_text("6", timeout=20000)
                 page.get_by_role("button", name="Open code for twice", exact=True).click()
-                page.get_by_role("button", name="Create editable copy", exact=True).click()
                 editor = page.get_by_role("textbox", name="Python code for twice_copy_a11111")
+                expect(editor).to_be_visible(timeout=10000)
+                expect(page.get_by_role("button", name="Create editable copy", exact=True)).to_have_count(0)
                 editor.fill(
                     "# graphimo:node\ndef twice(value: int) -> int:\n    return value * 2 + 5\n"
                 )

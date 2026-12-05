@@ -936,15 +936,28 @@ async function saveBlockCode() {
     }
 }
 
-function openBlockCode(id) {
+async function openBlockCode(id) {
     const n = state?.instances.find(x => x.id === id);
     if (!n) return;
     selected = id;
     selectedIds = new Set([id]);
     codeTarget = id;
     lastInspector = '';
-    renderNodes();
     showDrawer('inspector');
+
+    // Opening source is an explicit request to edit this block. Imported
+    // Python nodes get a project-local copy first; their package/module source
+    // remains untouched and the copied function is immediately editable.
+    if (n.definition.imported && n.definition.kind === 'node' && !n.definition.editable_copy) {
+        $('inspector-content').replaceChildren(el('p', 'hint code-message', 'Preparing a local editable copy…'));
+        try {
+            await action('edit/fork', { id });
+        } catch {
+            return;
+        }
+    }
+
+    renderNodes();
     renderInspector(true);
     const editor = $('inspector-content').querySelector('.block-code-editor');
     if (editor) {
