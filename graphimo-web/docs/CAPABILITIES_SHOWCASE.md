@@ -459,3 +459,11 @@ The builder also emits `run_showcase_python.py`. It imports the generated Group 
 - Independent MetaBlock review found no spillover: layers/shapes **94/100**, Q/K/V wiring **96/100**, Fit/Inspector **93/100**, Library **91/100**, generated-source correspondence **98/100**. The 16-layer graph stayed valid and synchronized; `Ready to run` appeared neither inside MetaBlock nor in its generated code. Fit labels remain small at 37%, and side panels reduce usable canvas width.
 - Validation: full pytest **90 passed** (one existing Starlette/AnyIO deprecation warning); final browser test for idle→computed→idle states **1 passed**; Ruff, JavaScript syntax, and `git diff --check` passed.
 - The initial root composition improved, but still does not reach 100; the next iteration targets MetaBlock text and layer visibility at Fit/with Inspector or Library open, while preserving all layers and their current wire correctness.
+
+
+### Iteration 63 — tighten the fitted attention layout
+
+- Reduced the MetaBlock attention stage pitch from 184 to 164 world units. The change raises the fitted full graph from 42% to 46% at a 1440×1000 Chromium viewport while retaining all 16 layer cards and 18 connections. No graph semantics or generated Python changed.
+- Two independent Computer Use reviews on fresh app 8857 confirmed the complete graph, sockets, shapes, Inspector, Library and generated-source correspondence. Root scores: canvas 91, Gallery 95, live control 98, execution 95. Meta scores: layer shapes 94, Q/K/V wiring 93, chain flow 96, Fit/panels 92, Python 98. Remaining gap: labels at full-graph Fit are still small and the V rail is long.
+- Full pytest: 90 passed (one existing Starlette/AnyIO deprecation warning). Focused appearance/browser tests, Ruff, JavaScript syntax, and `git diff --check` passed.
+- Iteration 63 improves readability without losing topology, but scores remain below 100. The next iteration adds the newly requested portability, Gallery provenance, multi-select/Group, imported-block editing, toolbar clarity and PyTorch layer visibility to the acceptance ledger.

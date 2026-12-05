@@ -38,9 +38,9 @@ export function assignMetaPositions(model, viewportWidth, cache = {}) {
     if (verticalFlow) {
         const laneX = {};
         const laneStep = 282;
-        // Keep enough room between vertically connected operator cards for
-        // the input/output badges and sockets to remain visually distinct.
-        const stageStep = 184;
+        // Preserve a 28 px card-to-card lane for top/bottom socket labels,
+        // while keeping the fitted attention graph tall enough to read.
+        const stageStep = 164;
         for (let depth = 0; depth <= maxDepth; depth++) {
             const stage = byDepth[depth] || [];
             const ordered = stage.map((element, index) => {

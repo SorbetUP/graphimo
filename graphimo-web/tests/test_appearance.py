@@ -199,6 +199,8 @@ const p = layout.positions;
 assert.ok(p.q_proj.x < p.k_proj.x && p.k_proj.x < p.v_proj.x, 'Q/K/V siblings keep stable side-by-side lanes');
 assert.equal(p.q_proj.y, p.k_proj.y);
 assert.equal(p.k_proj.y, p.v_proj.y);
+assert.equal(p.q_proj_split.y - p.q_proj.y, 164, 'parallel projection stages retain the compact vertical pitch');
+assert.equal(p.q_rope.y - p.q_proj_split.y, 164, 'successive stages preserve the same socket clearance');
 assert.equal(p.q_proj.x, p.q_proj_split.x);
 assert.equal(p.k_proj.x, p.k_proj_split.x);
 assert.equal(p.qk_matmul.x, p.k_transpose.x, 'Q/K merge is aligned with the K lane and receives Q from the side');
