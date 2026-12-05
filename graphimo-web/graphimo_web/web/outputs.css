@@ -357,6 +357,24 @@
     opacity: .55;
 }
 
+#meta-edges path.edge-halo.unrelated {
+    opacity: .08;
+}
+
+#meta-edges path.meta-wire.unrelated,
+#meta-edges path.meta-arrow.unrelated {
+    opacity: .045;
+}
+
+#meta-edges path.edge-halo.related {
+    opacity: 1;
+}
+
+#meta-edges path.meta-wire.related,
+#meta-edges path.meta-arrow.related {
+    opacity: 1;
+}
+
 #meta-edges path.edge-hit {
     stroke: transparent;
     stroke-width: 14;

@@ -723,7 +723,7 @@ def test_visual_browser(tmp_path):
             assert selected_bounds['x'] >= work['x'] - 1 and selected_bounds['x'] + selected_bounds['width'] <= work['right'] + 1, library_bounds
             assert selected_bounds['y'] >= work['y'] + 59 and selected_bounds['y'] + selected_bounds['height'] <= work['bottom'] - 55, library_bounds
             assert page.locator('#meta-edges path.meta-wire.residual').count() >= 1
-            fanout_style = page.locator('#meta-edges path.meta-wire.fanout').evaluate_all("els => els.map(el => Number(getComputedStyle(el).opacity))")
+            fanout_style = page.locator('#meta-edges path.meta-wire.fanout:not(.related)').evaluate_all("els => els.map(el => Number(getComputedStyle(el).opacity))")
             assert fanout_style and max(fanout_style) < .5, fanout_style
             edge_layers = page.locator('#meta-edges').evaluate("el => [...el.children].map(group => ({residual: !!group.querySelector('.meta-wire.residual'), fanout: !!group.querySelector('.meta-wire.fanout'), primary: !!group.querySelector('.meta-wire:not(.residual):not(.fanout)')}))")
             assert edge_layers == [

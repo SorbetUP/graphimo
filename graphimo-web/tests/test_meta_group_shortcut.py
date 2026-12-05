@@ -138,9 +138,57 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             expect(page.locator('.meta-layer .port-name[title="left"]').first).to_have_attribute('aria-label', 'Input left')
             page.locator('#meta-fit').click()
             page.wait_for_function("() => new Set([...document.querySelectorAll('.meta-layer')].map(card => card.style.left)).size === 5")
+            attention_wire_crossings = page.evaluate("""() => {
+                const paths = [...document.querySelectorAll('#meta-edges .meta-wire')];
+                const wires = paths.map(path => {
+                    const length = path.getTotalLength(), matrix = path.getScreenCTM();
+                    const points = Array.from({length: 257}, (_, index) => {
+                        const point = path.getPointAtLength(length * index / 256);
+                        const screen = new DOMPoint(point.x, point.y).matrixTransform(matrix);
+                        return [screen.x, screen.y];
+                    });
+                    return {source: path.dataset.source, target: path.dataset.target, points};
+                });
+                const orient = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+                const crossings = [];
+                for (let first = 0; first < wires.length; first++) for (let second = first + 1; second < wires.length; second++) {
+                    const a = wires[first], b = wires[second];
+                    for (let i = 1; i < a.points.length; i++) for (let j = 1; j < b.points.length; j++) {
+                        const a0 = a.points[i - 1], a1 = a.points[i], b0 = b.points[j - 1], b1 = b.points[j];
+                        if (orient(a0, a1, b0) * orient(a0, a1, b1) >= 0
+                            || orient(b0, b1, a0) * orient(b0, b1, a1) >= 0) continue;
+                        const endpoints = [a.points[0], a.points.at(-1), b.points[0], b.points.at(-1)];
+                        const den = (a1[0] - a0[0]) * (b1[1] - b0[1]) - (a1[1] - a0[1]) * (b1[0] - b0[0]);
+                        const t = ((b0[0] - a0[0]) * (b1[1] - b0[1]) - (b0[1] - a0[1]) * (b1[0] - b0[0])) / den;
+                        const point = [a0[0] + t * (a1[0] - a0[0]), a0[1] + t * (a1[1] - a0[1])];
+                        if (!endpoints.some(end => Math.hypot(end[0] - point[0], end[1] - point[1]) < 22))
+                            crossings.push({a: `${a.source} → ${a.target}`, b: `${b.source} → ${b.target}`, point});
+                    }
+                }
+                return crossings;
+            }""")
+            assert not attention_wire_crossings, f"Attention graph has crossing wires after Fit: {attention_wire_crossings}"
             initial_zoom = page.evaluate("() => Number(document.querySelector('#meta-zoom-level').textContent.replace('%',''))")
             page.locator('.meta-layer').first.click()
             expect(page.locator('#meta-right')).to_be_visible()
+            edge_focus = page.evaluate("""() => {
+                const selected = document.querySelector('.meta-layer.active')?.dataset.element;
+                const wires = [...document.querySelectorAll('#meta-edges .meta-wire')];
+                const related = wires.filter(path => path.classList.contains('related')
+                    && (path.dataset.source.startsWith(selected + '.') || path.dataset.target.startsWith(selected + '.')));
+                const unrelated = wires.filter(path => path.classList.contains('unrelated'));
+                return {
+                    related: related.length,
+                    unrelated: unrelated.length,
+                    relatedOpacity: getComputedStyle(related[0]).opacity,
+                    unrelatedOpacity: getComputedStyle(unrelated[0]).opacity,
+                    relatedWidth: getComputedStyle(related[0]).strokeWidth,
+                    unrelatedWidth: getComputedStyle(unrelated[0]).strokeWidth,
+                };
+            }""")
+            assert edge_focus['related'] > 0 and edge_focus['unrelated'] > 0, edge_focus
+            assert float(edge_focus['relatedOpacity']) > float(edge_focus['unrelatedOpacity']), edge_focus
+            assert float(edge_focus['relatedWidth'].removesuffix('px')) > float(edge_focus['unrelatedWidth'].removesuffix('px')), edge_focus
             layer_visibility = page.evaluate("""() => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
                 const selected = document.querySelector('.meta-layer.active').getBoundingClientRect();

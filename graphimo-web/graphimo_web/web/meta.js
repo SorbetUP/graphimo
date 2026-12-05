@@ -448,6 +448,8 @@ function redrawEdges() {
         const obstacles = cards.filter(card => card.id !== e.source.element_id && card.id !== e.target.element_id);
         const route = routeWireAroundBoxes(ax, ay, bx, by, obstacles, 8 / cameraScale, usedLanes, usedPaths);
         const {curve: d, arrow, lane} = route;
+        const relatedToSelection = selected === e.source.element_id || selected === e.target.element_id;
+        const focusTone = selected ? (relatedToSelection ? ' related' : ' unrelated') : '';
         if (lane !== null && route.points?.length >= 4) {
             usedLanes.push({
                 lane,
@@ -463,15 +465,15 @@ function redrawEdges() {
         const quiet = residual || fanOut;
         const tone = residual ? 'residual' : fanOut ? 'fanout' : '';
         const edgeLayer = quiet ? residualEdges : mainEdges;
-        const halo = edgePath(edgeLayer, d, 'edge-halo' + (tone ? ` ${tone}` : ''));
-        halo.style.strokeWidth = `${(fanOut ? 0.75 : residual ? 1.5 : 2.4) / cameraScale}px`;
-        const wire = edgePath(edgeLayer, d, 'meta-wire' + (tone ? ` ${tone}` : ''));
+        const halo = edgePath(edgeLayer, d, 'edge-halo' + (tone ? ` ${tone}` : '') + focusTone);
+        halo.style.strokeWidth = `${(relatedToSelection ? 7 : fanOut ? 0.75 : residual ? 1.5 : 2.4) / cameraScale}px`;
+        const wire = edgePath(edgeLayer, d, 'meta-wire' + (tone ? ` ${tone}` : '') + focusTone);
         wire.dataset.edgeId = e.id;
         wire.dataset.source = `${e.source.element_id}.${e.source.port}`;
         wire.dataset.target = `${e.target.element_id}.${e.target.port}`;
-        wire.style.strokeWidth = `${(quiet ? 0.65 : 1.0) / cameraScale}px`;
-        const head = edgePath(edgeLayer, arrow, 'meta-arrow' + (tone ? ` ${tone}` : ''));
-        head.style.strokeWidth = `${(quiet ? 1.3 : 1.8) / cameraScale}px`;
+        wire.style.strokeWidth = `${(relatedToSelection ? 3.1 : quiet ? 0.65 : 1.0) / cameraScale}px`;
+        const head = edgePath(edgeLayer, arrow, 'meta-arrow' + (tone ? ` ${tone}` : '') + focusTone);
+        head.style.strokeWidth = `${(relatedToSelection ? 2.8 : quiet ? 1.3 : 1.8) / cameraScale}px`;
         for (const hit of [false, true]) {
             const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             p.setAttribute('d', d);
@@ -645,10 +647,10 @@ function render(fit = false) {
         };
         card.onclick = () => {
             clearLayerFocus();
-            redrawEdges();
             selected = e.id;
             for (const c of nodes.children)
                 c.classList.toggle('active', c.dataset.element === selected);
+            redrawEdges();
             renderInspector(right);
             showMetaDrawer('inspector');
         };
