@@ -673,15 +673,12 @@ def create(folder: str | Path) -> Path:
                 },
             )
         for item, x, y, w, h in [
-            # Read the root graph as a parallel research column feeding one
-            # Gallery column. Preserve the source/port order so the three
-            # incoming provenance cables fan without crossing.
+            # Keep the three experiments in a readable source column, with
+            # their shared Gallery alongside them. This avoids shrinking the
+            # cards to fit a very wide one-row canvas.
             (vision["instance"], 30, 50, 260, 260),
             (language["instance"], 30, 350, 260, 260),
             (adversarial["instance"], 30, 650, 260, 260),
-            # Center the output card beside the source column. Taller previews
-            # expose more training plots and Gallery content directly on the
-            # canvas, while retaining the full-output view for larger results.
             (gallery["instance"], 390, 250, 560, 460),
         ]:
             p.set_layout(item, x, y, width=w, height=h)

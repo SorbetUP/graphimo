@@ -139,8 +139,7 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
         assert root_positions["NotebookGallery"]["x"] > root_positions["VisionResearch"]["x"]
         assert root_positions["NotebookGallery"]["y"] == 250, "the Gallery is centered beside the source column"
         assert root_positions["NotebookGallery"]["x"] - (
-            root_positions["VisionResearch"]["x"]
-            + root_positions["VisionResearch"]["width"]
+            root_positions["VisionResearch"]["x"] + root_positions["VisionResearch"]["width"]
         ) == 100, "the Gallery follows the source column with a clear gutter"
         assert root_positions["NotebookGallery"]["width"] == 560
         assert root_positions["VisionResearch"]["height"] == 260

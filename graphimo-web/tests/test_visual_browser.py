@@ -75,10 +75,17 @@ def test_visual_browser(tmp_path):
     target['runtime'] = {'status': 'idle', 'ports': [{'type': 'list', 'text': 'builtins.list'}], 'outputs': []}
     error_node = next(n for n in state['instances'] if n['function'] == 'summarize')
     error_node['runtime'] = {'status': 'error', 'ports': [], 'outputs': []}
+    error_node['position'] = {'x': 700, 'y': 250}
     stale_node = next(n for n in state['instances'] if n['function'] == 'plot')
     stale_node['runtime'] = {'status': 'stale', 'ports': [], 'outputs': []}
-                # Put the code-open target near the right drawer so drawer fit is exercised.
-    target['position'] = {'x': 800, 'y': 0}
+    stale_node['position'] = {'x': 700, 'y': 500}
+    # Put an unrelated card between a connected source and target. The root
+    # cable must take a clear lane around it instead of drawing over its UI.
+    target['position'] = {'x': 1000, 'y': 0}
+    blocker = {**source, 'id': 'blocker-node', 'function': 'intermediate', 'variable': 'g_intermediate',
+               'position': {'x': 520, 'y': 0, 'width': 260, 'height': 220},
+               'runtime': {'status': 'idle', 'ports': [], 'outputs': []}}
+    state['instances'].append(blocker)
     state['logs'] = [
         {'node': 'system', 'text': 'Run started · generate', 'run_id': 'run-1234', 'kind': 'run_start', 'at': 1796000000},
         {'node': source['id'], 'text': 'Started', 'run_id': 'run-1234', 'kind': 'node_start', 'at': 1796000001},
@@ -165,6 +172,22 @@ def test_visual_browser(tmp_path):
             }""")
             assert fit_metrics['contained'], fit_metrics
             assert .80 <= fit_metrics['widthFill'] <= .99, fit_metrics
+            edge_index = next(i for i, edge in enumerate(state['edges']) if edge['source'] == source['id'] and edge['target'] == target['id'])
+            routed_wire = page.evaluate("""index => {
+                const path = document.querySelectorAll('#edges .edge-halo')[index];
+                const blocker = document.querySelector('#node-blocker-node').getBoundingClientRect();
+                const length = path.getTotalLength();
+                const samples = Array.from({length: 101}, (_, index) => {
+                    const point = path.getPointAtLength(length * index / 100);
+                    const matrix = path.getScreenCTM();
+                    return new DOMPoint(point.x, point.y).matrixTransform(matrix);
+                });
+                const hits = samples.filter(point => point.x > blocker.left + 2 && point.x < blocker.right - 2
+                    && point.y > blocker.top + 2 && point.y < blocker.bottom - 2).length;
+                return {hits, route: path.getAttribute('d'), blocker: blocker.toJSON()};
+            }""", edge_index)
+            assert routed_wire['hits'] == 0, routed_wire
+            assert ' L ' in routed_wire['route'], routed_wire
             # Explicit Fit uses the canvas area left of an already-open drawer,
             # just like the automatic fit triggered when opening the drawer.
             page.locator('#add-tool').click()

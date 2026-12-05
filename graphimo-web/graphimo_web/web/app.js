@@ -1,7 +1,7 @@
 import { initialize, request, download } from './api.js';
 import { renderMime, renderTable } from './renderers.js';
 import { syncCustomWidgets, standardWidgets } from './custom-widgets.js';
-import { icon, iconButton, roleIcon, wireGeometry, edgePath, upstreamPreview, displayFunctionName } from './appearance.js';
+import { icon, iconButton, roleIcon, routeWireAroundBoxes, sampleWireGeometry, edgePath, upstreamPreview, displayFunctionName } from './appearance.js';
 import { openMeta } from './meta.js';
 import { byId as $, element as el } from './dom.js';
 let state = null, selected = null, selectedIds = new Set(), pending = null, positions = {}, nodeSizes = {}, serverLayoutKeys = {}, pan = { x: 250, y: 100 }, zoom = .95, gesture = null, updating = false, dragging = false, lastGraph = '', lastInspector = '', lastRev = -1, noticeTimer, parallel = false;
@@ -222,6 +222,10 @@ function fit(reserveDrawer = false) {
     zoom = Math.min(zoomLimit, Math.max(MIN_ZOOM, Math.min(w / (maxX - minX + 60), h / (maxY - minY + 40)) * fill));
     pan = { x: left + (w - (maxX - minX) * zoom) / 2 - minX * zoom, y: top + (h - (maxY - minY) * zoom) / 2 - minY * zoom };
     transform();
+    // Fit may follow an async layout hydration. Recompute connector routes
+    // after the nodes have settled so obstacle bounds and routes share one
+    // geometry snapshot.
+    requestAnimationFrame(drawEdges);
     fitWithDrawer = reserveDrawer && !!drawerCameraRestore;
     if (!reserveDrawer)
         saveViewport();
@@ -288,13 +292,27 @@ function makeHandle(n, kind, name, index) {
 function drawEdges() {
     svg.replaceChildren();
     const wr = world.getBoundingClientRect();
+    const blockers = (state?.instances || []).map(n => {
+        const node = $(`node-${n.id}`);
+        if (!node) return null;
+        const rect = node.getBoundingClientRect();
+        return {id: n.id, left: (rect.left - wr.left) / zoom, top: (rect.top - wr.top) / zoom,
+            right: (rect.right - wr.left) / zoom, bottom: (rect.bottom - wr.top) / zoom};
+    }).filter(Boolean);
+    const usedLanes = [], usedPaths = [];
     for (const e of state?.edges || []) {
         const a = $(`out-${e.source}-${e.output}`), b = $(`in-${e.target}-${e.input}`);
         if (!a || !b)
             continue;
         const ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
         const ax = (ar.x + ar.width / 2 - wr.x) / zoom, ay = (ar.y + ar.height / 2 - wr.y) / zoom, bx = (br.x + br.width / 2 - wr.x) / zoom, by = (br.y + br.height / 2 - wr.y) / zoom;
-        const {curve, arrow} = wireGeometry(ax, ay, bx, by);
+        const obstacles = blockers.filter(box => box.id !== e.source && box.id !== e.target);
+        const route = routeWireAroundBoxes(ax, ay, bx, by, obstacles, 6.5, usedLanes, usedPaths);
+        const {curve, arrow} = route;
+        const minX = Math.min(ax, bx), maxX = Math.max(ax, bx);
+        if (route.lane !== null)
+            usedLanes.push({lane: route.lane, left: minX, right: maxX});
+        usedPaths.push(route.points || sampleWireGeometry(ax, ay, bx, by));
         const classes = [];
         if (selectedIds.has(e.source) || selectedIds.has(e.target)) classes.push('highlight');
         if (state.instances.find(n => n.id === e.source)?.runtime.status !== 'valid') classes.push('stale');
