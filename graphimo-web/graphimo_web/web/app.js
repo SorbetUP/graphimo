@@ -678,9 +678,13 @@ function renderNodes() {
                     && /^(?:builtins|torch|numpy|pandas|graphimo_models)(?:\.[A-Za-z_]\w*)+$/.test(preview);
                 // Prefer the live value in the canvas. Port names and backend
                 // expressions remain available on hover for diagnostics.
-                const label = value?.summary || summary || (preview && preview !== type && !qualifiedType ? preview : shortType || output.name);
+                const hasValuePreview = Boolean(value?.summary || summary || (preview && preview !== type && !qualifiedType));
+                const notRun = d.kind === 'group' && r.status === 'idle' && !hasValuePreview;
+                const label = value?.summary || summary || (preview && preview !== type && !qualifiedType ? preview : notRun ? 'not run' : shortType || output.name);
                 const valueLabel = el('span', 'port-value', label);
-                const detail = String(value?.summary || preview || label);
+                const detail = notRun
+                    ? `Run ${displayFunctionName(n.function)} to compute ${output.name}`
+                    : String(value?.summary || preview || label);
                 valueLabel.title = detail;
                 valueLabel.dataset.tooltip = detail;
                 valueLabel.setAttribute('aria-label', detail);

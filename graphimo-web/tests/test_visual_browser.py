@@ -71,6 +71,7 @@ def test_visual_browser(tmp_path):
     }
     source['history'] = [{'id': 'snapshot-12345678', 'at': 1796000000, 'seconds': 1.25, 'restorable': True, 'ports': source['runtime']['ports']}]
     target = next(n for n in state['instances'] if n['function'] == 'normalize')
+    target['definition']['kind'] = 'group'
     target['runtime'] = {'status': 'idle', 'ports': [{'type': 'list', 'text': 'builtins.list'}], 'outputs': []}
     error_node = next(n for n in state['instances'] if n['function'] == 'summarize')
     error_node['runtime'] = {'status': 'error', 'ports': [], 'outputs': []}
@@ -223,6 +224,8 @@ def test_visual_browser(tmp_path):
             page.locator('#result-close').click()
             page.set_viewport_size({'width': 1440, 'height': 900})
             node = page.locator('#node-' + target['id'])
+            expect(node.locator('.port.output .port-value')).to_have_text('not run')
+            assert node.locator('.port.output .port-value').get_attribute('title').startswith('Run normalize to compute ')
             expect(node.locator('.node-heading small')).to_have_count(0)
             expect(node.locator('.node-status')).to_have_count(0)
             expect(page.locator('#node-' + source['id'] + ' .node-status')).to_have_count(0)
