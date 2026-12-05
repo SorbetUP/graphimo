@@ -695,6 +695,18 @@ function renderNodes() {
             body.append(row);
         }
         card.append(body);
+        const hasGroupValue = Boolean(r.outputs?.length || r.ports?.some(port =>
+            port?.summary || port?.shape || port?.table || (port?.text && !/^(?:builtins|torch|numpy|pandas|graphimo_models)(?:\.[A-Za-z_]\w*)+$/.test(port.text))));
+        if (d.kind === 'group' && r.status === 'idle' && d.outputs?.length && !hasGroupValue) {
+            const empty = el('div', 'group-empty-state');
+            const mark = el('span', 'group-empty-icon');
+            mark.append(icon('play'));
+            const copy = el('div', 'group-empty-copy');
+            copy.append(el('strong', '', 'Ready to run'), el('span', '', 'Run this Group to calculate its outputs.'));
+            const count = el('small', '', `${d.inputs.length} input${d.inputs.length === 1 ? '' : 's'} · ${d.outputs.length} output${d.outputs.length === 1 ? '' : 's'}`);
+            empty.append(mark, copy, count);
+            card.append(empty);
+        }
         if (r.outputs?.length || r.ports?.some(p => p.shape || p.table) || r.reason) {
             const result = el('div', 'node-result');
             const expand = iconButton(el('button', 'node-expand'), 'fit', 'Expand display');

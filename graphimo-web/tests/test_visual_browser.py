@@ -226,6 +226,17 @@ def test_visual_browser(tmp_path):
             node = page.locator('#node-' + target['id'])
             expect(node.locator('.port.output .port-value')).to_have_text('not run')
             assert node.locator('.port.output .port-value').get_attribute('title').startswith('Run normalize to compute ')
+            expect(node.locator('.group-empty-state')).to_be_visible()
+            expect(node.locator('.group-empty-state')).to_contain_text('Ready to run')
+            expect(node.locator('.group-empty-state')).to_contain_text('2 inputs · 1 output')
+            target['runtime'] = {'status': 'valid', 'ports': [{'type': 'list', 'summary': '3 values', 'text': 'builtins.list'}], 'outputs': []}
+            page.reload(wait_until='domcontentloaded')
+            node = page.locator('#node-' + target['id'])
+            expect(node.locator('.group-empty-state')).to_have_count(0)
+            expect(node.locator('.port.output .port-value')).to_have_text('3 values')
+            target['runtime'] = {'status': 'idle', 'ports': [{'type': 'list', 'text': 'builtins.list'}], 'outputs': []}
+            page.reload(wait_until='domcontentloaded')
+            node = page.locator('#node-' + target['id'])
             expect(node.locator('.node-heading small')).to_have_count(0)
             expect(node.locator('.node-status')).to_have_count(0)
             expect(page.locator('#node-' + source['id'] + ' .node-status')).to_have_count(0)

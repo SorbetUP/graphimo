@@ -254,6 +254,13 @@ small, .hint { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .node-quick .icon-button { width: 24px; height: 25px; }
 .node-quick .icon { width: 14px; height: 14px; }
 .node-body { padding: 0 0 12px; }
+.group-empty-state { flex: 1 1 auto; min-height: 84px; margin: 0 12px 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border-top: 1px solid var(--line); color: var(--muted); text-align: center; pointer-events: none; }
+.group-empty-icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: var(--green); background: color-mix(in srgb,var(--green) 12%,transparent); }
+.group-empty-icon .icon { width: 14px; height: 14px; }
+.group-empty-copy { display: grid; gap: 4px; max-width: 260px; }
+.group-empty-copy strong { color: var(--ink); font-size: 11px; font-weight: 600; }
+.group-empty-copy span { font-size: 10px; line-height: 1.4; }
+.group-empty-state small { font-size: 9px; }
 .port-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); height: var(--port-row); gap: 6px; }
 .port { position: relative; display: flex; align-items: center; gap: 5px; min-width: 0; min-height: 22px; padding: 0 9px; font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; }
 .port-row .port.input { padding-left: 12px; padding-right: 0; }
