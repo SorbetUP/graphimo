@@ -573,7 +573,7 @@ def test_visual_browser(tmp_path):
             page.locator('#meta-focus-toggle').click()
             page.wait_for_function("document.querySelectorAll('.meta-layer.focus-hidden').length > 0")
             focused_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
-            toolbar_tops = page.locator('.meta-toolbar button').evaluate_all(
+            toolbar_tops = page.locator('.meta-toolbar button:not([hidden])').evaluate_all(
                 "els => els.map(el => el.getBoundingClientRect().top)"
             )
             assert max(toolbar_tops) - min(toolbar_tops) < 3, toolbar_tops

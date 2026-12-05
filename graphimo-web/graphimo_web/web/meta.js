@@ -362,6 +362,8 @@ function render(fit = false) {
     left.replaceChildren();
     right.replaceChildren();
     nodes.replaceChildren();
+    $('meta-group-shortcut').hidden = true;
+    $('meta-group-shortcut').classList.add('hidden');
     $('meta-title').textContent = model.name + ' · ' + model.scope;
     $('meta-error').textContent = '';
     if (model.unavailable) {
@@ -388,6 +390,26 @@ function render(fit = false) {
     }
     scope.onchange = () => openScope(scope.value);
     left.append(el('h4', '', 'Scope'), scope);
+    const nestedGroups = new Map();
+    for (const element of model.elements || []) {
+        if (!element.group_id || nestedGroups.has(element.group_id))
+            continue;
+        const definition = (model.groups || []).find(group => group.id === element.group_id);
+        nestedGroups.set(element.group_id, {
+            name: element.name || definition?.name || 'group',
+            groupName: definition?.name || element.name || 'group',
+        });
+    }
+    if (nestedGroups.size && !String(model.scope || '').startsWith('group:')) {
+        const [groupId, group] = nestedGroups.entries().next().value;
+        const shortcut = $('meta-group-shortcut');
+        shortcut.textContent = `View ${group.name} layers`;
+        shortcut.setAttribute('aria-label', `Open layer graph · ${group.name}`);
+        shortcut.title = `Inspect ${group.groupName} (${group.name}) layers`;
+        shortcut.onclick = () => openScope('group:' + groupId);
+        shortcut.hidden = false;
+        shortcut.classList.remove('hidden');
+    }
     const paletteCount = (model.palette || []).length + (model.group_templates || []).length;
     left.append(el('h4', 'meta-palette-heading', `Layer palette · ${paletteCount}`));
     const search = el('input');
@@ -508,7 +530,7 @@ function render(fit = false) {
         if (e.output_shape)
             card.append(el('div', 'layer-shape', shapeLabel(e.output_shape)));
         if (e.group_id)
-            card.append(button('Open group ↗', ev => {
+            card.append(button(`Open ${e.name || 'group'} layers ↗`, ev => {
                 ev?.stopPropagation?.();
                 openScope('group:' + e.group_id);
             }));
