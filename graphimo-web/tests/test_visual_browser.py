@@ -202,6 +202,10 @@ def test_visual_browser(tmp_path):
                 const image = document.querySelector('.node-result img');
                 return Number.parseFloat(getComputedStyle(image).maxHeight) <= 240;
             }""")
+            output_wrap = page.locator('#node-' + source['id'] + ' .node-output-wrap')
+            expect(output_wrap.locator('.node-output-cue')).to_be_visible()
+            expect(output_wrap.locator('.node-output-cue')).to_contain_text('Scroll to explore')
+            assert output_wrap.locator('.node-result').evaluate('el => el.scrollHeight > el.clientHeight')
             page.locator('#node-' + source['id'] + ' .node-expand').click()
             expect(page.locator('#result-dialog')).to_be_visible()
             result_geometry = page.locator('#result-dialog').evaluate("el => ({dialog: el.getBoundingClientRect().toJSON(), body: el.querySelector('#result-body').getBoundingClientRect().toJSON(), bodyScroll: el.querySelector('#result-body').scrollHeight})")
@@ -260,7 +264,7 @@ def test_visual_browser(tmp_path):
             assert value_label.evaluate("el => getComputedStyle(el, '::after').visibility") == 'visible'
             result_preview = page.locator('#node-' + source['id'] + ' .node-result')
             expect(result_preview).to_be_visible()
-            assert result_preview.evaluate("el => getComputedStyle(el).maxHeight") == '200px'
+            assert page.locator('#node-' + source['id'] + ' .node-output-wrap').evaluate("el => getComputedStyle(el).maxHeight") == '200px'
             metric_cell = result_preview.locator('.table-view tbody td').nth(1)
             expect(metric_cell).to_have_text('Tok 0.2813 · PPL 7.7')
             assert metric_cell.evaluate("el => getComputedStyle(el).whiteSpace") == 'normal'

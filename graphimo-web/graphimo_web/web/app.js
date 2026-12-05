@@ -708,15 +708,24 @@ function renderNodes() {
             card.append(empty);
         }
         if (r.outputs?.length || r.ports?.some(p => p.shape || p.table) || r.reason) {
+            const outputWrap = el('div', 'node-output-wrap');
             const result = el('div', 'node-result');
-            const expand = iconButton(el('button', 'node-expand'), 'fit', 'Expand display');
+            const expand = iconButton(el('button', 'node-expand'), 'fit', 'Open full output');
             expand.onclick = e => {
                 e.stopPropagation();
                 openResult(n);
             };
-            result.append(expand);
             renderOutputs(result, n);
-            card.append(result);
+            const cue = el('div', 'node-output-cue');
+            cue.append(el('span', '', 'Scroll to explore'), expand);
+            outputWrap.append(result, cue);
+            card.append(outputWrap);
+            // The preview has a fixed viewport. Show the scroll/expand cue only
+            // when content actually extends beyond it; measure after insertion.
+            requestAnimationFrame(() => {
+                if (result.isConnected)
+                    outputWrap.classList.toggle('has-overflow', result.scrollHeight > result.clientHeight + 2);
+            });
         }
         const resize = el('button', 'node-resize');
         resize.type = 'button';
@@ -1339,7 +1348,16 @@ window.addEventListener('pointermove', e => {
         const size = { width: Math.max(260, Math.min(1600, gesture.origin.width + dx / zoom)), height: Math.max(150, Math.min(1600, gesture.origin.height + dy / zoom)) };
         nodeSizes[gesture.id] = size;
         const card = $('node-' + gesture.id);
-        if (card) { card.style.width = `${size.width}px`; card.style.height = `${size.height}px`; card.classList.add('resized'); drawEdges(); }
+        if (card) {
+            card.style.width = `${size.width}px`;
+            card.style.height = `${size.height}px`;
+            card.classList.add('resized');
+            const outputWrap = card.querySelector('.node-output-wrap');
+            const result = outputWrap?.querySelector('.node-result');
+            if (outputWrap && result)
+                outputWrap.classList.toggle('has-overflow', result.scrollHeight > result.clientHeight + 2);
+            drawEdges();
+        }
     }
 });
 window.addEventListener('pointerup', e => {

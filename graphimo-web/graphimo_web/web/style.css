@@ -282,10 +282,13 @@ small, .hint { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .handle.out { right: -5px; }
 .handle.pending { background: var(--primary); box-shadow: 0 0 0 4px var(--primary-soft); }
 .handle:hover:not(:disabled) { transform: translateY(-50%) scale(1.35); background: var(--primary); }
-.node-result { position: relative; margin: 0 11px 10px 13px; padding: 0; color: var(--muted); font-size: 11px; border: 0; background: transparent; border-radius: 0; overflow-wrap: anywhere; max-height: 200px; overflow: auto; user-select: text; touch-action: pan-y; }
-.node.resized .node-result { flex: 1 1 auto; min-height: 0; max-height: none; }
-.node-expand { position: absolute; z-index: 2; top: 4px; right: 4px; width: 25px; height: 25px; opacity: 0; transition: opacity .12s ease; background: var(--glass); }
-.node-result:hover .node-expand, .node-expand:focus-visible { opacity: 1; }
+.node-output-wrap { position: relative; display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; max-height: 200px; margin: 0 11px 10px 13px; overflow: hidden; }
+.node.resized .node-output-wrap { flex: 1 1 auto; max-height: none; }
+.node-result { position: relative; flex: 1 1 auto; min-height: 0; margin: 0; padding: 0; color: var(--muted); font-size: 11px; border: 0; background: transparent; border-radius: 0; overflow-wrap: anywhere; overflow: auto; user-select: text; touch-action: pan-y; }
+.node-output-cue { display: none; flex: 0 0 27px; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 4px 0 7px; border-top: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 9px; }
+.node-output-wrap.has-overflow .node-output-cue { display: flex; }
+.node-expand { display: inline-flex; width: 24px; height: 23px; min-height: 0; padding: 0; align-items: center; justify-content: center; background: transparent; }
+.node-expand:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .node-resize { position: absolute; z-index: 5; right: 2px; bottom: 2px; width: 16px; height: 16px; min-height: 0; padding: 0; border: 0; border-radius: 0 0 8px 0; background: transparent; cursor: nwse-resize; touch-action: none; opacity: 0; }
 .node:hover .node-resize, .node.selected .node-resize, .node-resize:focus-visible { opacity: .8; }
 .node-resize::before { content: ''; position: absolute; right: 3px; bottom: 3px; width: 8px; height: 8px; border-right: 1px solid var(--muted); border-bottom: 1px solid var(--muted); }

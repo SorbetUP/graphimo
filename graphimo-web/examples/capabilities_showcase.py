@@ -328,7 +328,7 @@ def interactive_gallery(gallery_data: dict):
     from ipywidgets import FloatSlider, VBox, HTML as WidgetHTML
     rows = gallery_data["rows"]
     curve = gallery_data["robustness_curve"]
-    display(Markdown("## Interactive experiment gallery\n**Real outputs and a live FGSM control from connected research runs.**"))
+    display(Markdown("## Interactive experiment gallery\n**Real outputs and a live FGSM control from connected research runs.** The slider reads the measured robustness curve; the comparison table is a fixed run snapshot from the original FGSM evaluation."))
     display(HTML('<div style="padding:8px;border-left:3px solid #67d3b3">HTML MIME · local and sanitized by the renderer</div>'))
     display(Latex(r"\mathcal{L}=\mathcal{L}_{task}+\lambda\mathcal{L}_{reconstruction}"))
     try:
@@ -348,7 +348,7 @@ def interactive_gallery(gallery_data: dict):
     label = WidgetHTML()
     def update_measurement(change):
         nearest = min(curve, key=lambda point: abs(point["epsilon"] - change["new"]))
-        label.value = f"Live test accuracy at ε={nearest['epsilon']:.2f}: <b>{nearest['accuracy']:.1%}</b>"
+        label.value = f"Measured curve · ε={nearest['epsilon']:.2f}: <b>{nearest['accuracy']:.1%}</b>"
     slider.observe(update_measurement, names="value")
     update_measurement({"new": slider.value})
     display(VBox([slider, label]))
@@ -377,7 +377,7 @@ def compare_labs(gallery: dict):
     """Show each model beside its named, full-precision measured metrics."""
     import pandas as pd
     return pd.DataFrame([
-        {"Model": row["display_model"], "Metrics": row["canvas_metrics"]}
+        {"Model": row["display_model"], "Run snapshot metrics": row["canvas_metrics"]}
         for row in gallery["comparisons"]
     ])
 

@@ -56,7 +56,7 @@ def test_gallery_rows_keep_measured_metrics_and_compact_labels():
     assert rows[1]["canvas_metrics"] == "MSE 0.1700 · n=8"
     assert rows[2]["canvas_metrics"] == "Tok 0.7200 · PPL 4.2"
     assert rows[3]["canvas_metrics"] == "G 0.3100 · real 0.8400"
-    assert '"Model": row["display_model"], "Metrics": row["canvas_metrics"]' in NODE_SOURCE
+    assert '"Model": row["display_model"], "Run snapshot metrics": row["canvas_metrics"]' in NODE_SOURCE
     assert '"canvas_capabilities"' not in NODE_SOURCE
     bundled = namespace["collect_vision_results"]("mlp", "mlp-plot", "mae", "mae-plot")
     assert bundled == {
@@ -87,7 +87,8 @@ def test_gallery_shows_interactive_curve_and_control_before_long_gan_figure():
     display_arguments = visitor.arguments
     assert display_arguments.index("fig") < display_arguments.index("VBox([slider, label])")
     assert display_arguments.index("VBox([slider, label])") < display_arguments.index("gallery_data['gan_figure']")
-    assert 'label.value = f"Live test accuracy at ε=' in NODE_SOURCE
+    assert 'label.value = f"Measured curve · ε=' in NODE_SOURCE
+    assert "the comparison table is a fixed run snapshot from the original FGSM evaluation" in NODE_SOURCE
 
 
 def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path):
