@@ -30,7 +30,13 @@ function updateFocusControl() {
     const control = document.getElementById('meta-focus-toggle');
     if (!control)
         return;
+    control.hidden = !selected && !focusIds;
     control.textContent = focusIds ? 'Show full graph' : 'Focus layer';
+    control.title = focusIds
+        ? 'Restore the full MetaBlock graph'
+        : 'Show only this layer and its directly connected layers';
+    control.setAttribute('aria-label', focusIds ? 'Show full graph' : 'Focus selected layer');
+    control.setAttribute('aria-pressed', String(!!focusIds));
     control.onclick = focusIds ? fitByUser : focusSelected;
 }
 function setCameraScale(nextScale) {
@@ -265,6 +271,7 @@ export async function openMeta(id, instance, notify, refresh) {
     selected = null;
     pending = null;
     focusIds = null;
+    updateFocusControl();
     model = await request('meta/view', { id });
     $('meta-inspect-live').classList.toggle('hidden', !owner || !!model.unavailable);
     $('meta-inspect-live').hidden = !owner || !!model.unavailable;
@@ -300,6 +307,7 @@ async function openScope(scope) {
         selected = null;
         pending = null;
         focusIds = null;
+        updateFocusControl();
         render(true);
     }
     catch (e) {
@@ -648,6 +656,7 @@ function render(fit = false) {
         card.onclick = () => {
             clearLayerFocus();
             selected = e.id;
+            updateFocusControl();
             for (const c of nodes.children)
                 c.classList.toggle('active', c.dataset.element === selected);
             redrawEdges();
@@ -770,9 +779,6 @@ function renderInspector(right) {
     const e = model.elements?.find(x => x.id === selected);
     if (e) {
         right.append(el('h4', '', 'Layer'), el('strong', '', e.name), el('p', 'meta-small', e.kind));
-        const focusButton = button(focusIds ? 'Show full graph' : 'Focus layer', focusIds ? fitByUser : focusSelected);
-        focusButton.id = 'meta-focus-toggle';
-        right.append(focusButton);
         for (const p of e.parameters || []) {
             parameter(right, p.name + (p.binding ? ' → ' + p.binding : ''), p.value, value => e.group_id ? intent('set_group_repeat', { instance_id: e.id, repeat: value }) : intent('set_element_parameter', { element_id: e.id, parameter: p.name, value }), !!p.binding);
         }
@@ -788,6 +794,7 @@ function renderInspector(right) {
         right.append(button('Delete layer', () => {
             if (confirm('Delete selected layer?')) {
                 selected = null;
+                updateFocusControl();
                 intent(e.group_id ? 'delete_group_instance' : 'delete_element', e.group_id ? { instance_id: e.id } : { element_id: e.id });
             }
         }));

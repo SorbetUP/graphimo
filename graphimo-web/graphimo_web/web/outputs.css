@@ -578,6 +578,7 @@
     font-size: 11px;
     padding: 6px;
 }
+#meta-focus-toggle[hidden] { display: none; }
 
 .meta-diagnostic {
     font-size: 11px;

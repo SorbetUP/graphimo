@@ -451,6 +451,7 @@ def test_visual_browser(tmp_path):
             meta.locator('.node-header strong').dblclick()
             expect(page.locator('#meta-dialog')).to_be_visible()
             expect(page.locator('.meta-layer')).to_have_count(len(model['elements']))
+            expect(page.locator('#meta-focus-toggle')).to_be_hidden()
             assert len(model['elements']) >= 36
             left_output_geometry = page.evaluate("""() => {
                 const ports = [...document.querySelectorAll('.meta-layer .port.output.outgoing-left')];
@@ -549,6 +550,8 @@ def test_visual_browser(tmp_path):
             assert all(layer_bounds), layer_bounds
             assert page.locator('.meta-layer .layer-shape').first.inner_text().startswith('shape ')
             page.locator('.meta-layer').nth(1).click()
+            expect(page.locator('#meta-focus-toggle')).to_be_visible()
+            assert page.locator('#meta-focus-toggle').evaluate("el => el.parentElement.classList.contains('meta-toolbar')")
             expect(page.locator('#meta-right')).to_contain_text('Inferred shape')
             expect(page.locator('#meta-right')).to_contain_text('shape batch × 48 · float32')
             expect(page.locator('#meta-right')).to_be_visible()
@@ -583,7 +586,7 @@ def test_visual_browser(tmp_path):
                 return {workRight: work.right, inspectorLeft: inspector.left};
             }""")
             assert reserved['workRight'] <= reserved['inspectorLeft'], reserved
-            page.get_by_role('button', name='Focus layer').click()
+            page.locator('#meta-focus-toggle').click()
             focused_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             assert focused_zoom >= 45, focused_zoom
             focused_context = page.evaluate("""model => {
