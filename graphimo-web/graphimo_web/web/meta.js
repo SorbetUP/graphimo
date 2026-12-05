@@ -1,7 +1,7 @@
-import { icon, iconButton, routeWireAroundBoxes, edgePath } from './appearance.js';
+import { icon, iconButton, routeWireAroundBoxes, sampleWireGeometry, edgePath } from './appearance.js';
 import { request } from './api.js';
 import { byId as $, element as el } from './dom.js';
-import { assignMetaPositions, inputPortSide } from './meta_layout.js';
+import { assignMetaPositions, inputPortSide, outputPortSide } from './meta_layout.js';
 function button(text, fn, disabled = false) {
     const b = el('button', '', text);
     b.disabled = disabled;
@@ -265,6 +265,29 @@ function depthPositions() {
 function portId(e, k, p) {
     return `meta-${e}-${k}-${p}`;
 }
+function portHandle(e, kind, port) {
+    const handle = el('button', 'handle ' + kind + (pending?.id === e.id && pending?.port === port.name ? ' pending' : ''));
+    handle.id = portId(e.id, kind, port.name);
+    handle.title = `${kind} ${port.name}`;
+    handle.setAttribute('aria-label', handle.title);
+    if (kind === 'in' && (model.edges || []).some(edge => edge.target.element_id === e.id && edge.target.port === port.name))
+        handle.classList.add('bound');
+    handle.onclick = event => {
+        event.stopPropagation();
+        if (kind === 'out') {
+            pending = { id: e.id, port: port.name };
+            render();
+        }
+        else if (pending) {
+            const source = pending;
+            pending = null;
+            intent('connect', { source: { element_id: source.id, port: source.port }, target: { element_id: e.id, port: port.name } });
+        }
+        else
+            onChange('Select an output first');
+    };
+    return handle;
+}
 function redrawEdges() {
     const svg = $('meta-edges'), world = $('meta-world');
     if (!svg || !model)
@@ -282,6 +305,7 @@ function redrawEdges() {
         };
     });
     const usedLanes = [];
+    const usedPaths = [];
     const residualEdges = document.createElementNS(svg.namespaceURI, 'g');
     const mainEdges = document.createElementNS(svg.namespaceURI, 'g');
     for (const e of model.edges || []) {
@@ -294,7 +318,7 @@ function redrawEdges() {
         const ax = (ar.x + ar.width / 2 - wr.x) / cameraScale, ay = (ar.y + ar.height / 2 - wr.y) / cameraScale;
         const bx = (br.x + br.width / 2 - wr.x) / cameraScale, by = (br.y + br.height / 2 - wr.y) / cameraScale;
         const obstacles = cards.filter(card => card.id !== e.source.element_id && card.id !== e.target.element_id);
-        const route = routeWireAroundBoxes(ax, ay, bx, by, obstacles, 8 / cameraScale, usedLanes);
+        const route = routeWireAroundBoxes(ax, ay, bx, by, obstacles, 8 / cameraScale, usedLanes, usedPaths);
         const {curve: d, arrow, lane} = route;
         if (lane !== null && route.points?.length >= 4) {
             usedLanes.push({
@@ -303,6 +327,7 @@ function redrawEdges() {
                 right: Math.max(route.points[2][0], route.points[3][0]),
             });
         }
+        usedPaths.push(route.points || sampleWireGeometry(ax, ay, bx, by));
         const distance = Math.hypot(bx - ax, by - ay);
         const residual = distance > 420 || (route.points?.length > 5);
         const edgeLayer = residual ? residualEdges : mainEdges;
@@ -396,6 +421,7 @@ function render(fit = false) {
     let maxX = 500, maxY = 400;
     for (const e of model.elements || []) {
         const p = pos[e.id], card = el('article', 'meta-layer' + (selected === e.id ? ' active' : ''));
+        const topInputIndices = e.inputs.map((_, inputIndex) => inputPortSide(model, pos, e, inputIndex) === 'top' ? inputIndex : -1).filter(index => index >= 0);
         card.dataset.element = e.id;
         card.classList.toggle('focus-hidden', !!focusIds && !focusIds.has(e.id));
         card.style.left = p.x + 'px';
@@ -434,12 +460,14 @@ function render(fit = false) {
             renderInspector(right);
             showMetaDrawer('inspector');
         };
+        const topInputs = [];
         for (let index = 0; index < Math.max(1, e.inputs.length, e.outputs.length); index++) {
             const inputPort = e.inputs[index], outputPort = e.outputs[index];
             // If a terminal input is fed from a branch on the right, put its
             // socket on the right edge too. This lets a value branch enter its
             // merge vertically without routing around the whole operator graph.
-            const inputFromRight = inputPortSide(model, pos, e, index) === 'right';
+            const inputSide = inputPortSide(model, pos, e, index);
+            const inputFromRight = inputSide === 'right';
             const ports = el('div', 'port-row' + (inputFromRight ? ' incoming-right' : ''));
             for (const k of ['in', 'out']) {
                 const port = (k === 'in' ? e.inputs : e.outputs)[index];
@@ -447,29 +475,37 @@ function render(fit = false) {
                     if (!(inputFromRight && k === 'out')) ports.append(el('div', 'port'));
                     continue;
                 }
-                const row = el('div', 'port ' + (k === 'in' ? 'input' : 'output') + (inputFromRight && k === 'in' ? ' incoming-right' : '')), h = el('button', 'handle ' + k + (pending?.id === e.id && pending?.port === port.name ? ' pending' : ''));
-                h.id = portId(e.id, k, port.name);
-                h.title = `${k} ${port.name}`;
-                h.setAttribute('aria-label', h.title);
-                if (k === 'in' && (model.edges || []).some(edge => edge.target.element_id === e.id && edge.target.port === port.name)) h.classList.add('bound');
-                h.onclick = ev => {
-                    ev.stopPropagation();
-                    if (k === 'out') {
-                        pending = { id: e.id, port: port.name };
-                        render();
-                    }
-                    else if (pending) {
-                        const a = pending;
-                        pending = null;
-                        intent('connect', { source: { element_id: a.id, port: a.port }, target: { element_id: e.id, port: port.name } });
-                    }
-                    else
-                        onChange('Select an output first');
-                };
+                if (k === 'in' && inputSide === 'top') {
+                    topInputs.push({ index, port });
+                    ports.append(el('div', 'port input incoming-top'));
+                    continue;
+                }
+                if (k === 'out' && outputPortSide(model, pos, e, index) === 'bottom') {
+                    const row = el('div', 'port output outgoing-bottom');
+                    row.append(el('span', 'port-name', port.name));
+                    ports.append(row);
+                    continue;
+                }
+                const row = el('div', 'port ' + (k === 'in' ? 'input' : 'output')
+                    + (inputFromRight && k === 'in' ? ' incoming-right' : '')
+                    + (inputSide === 'top' && k === 'in' ? ' incoming-top' : ''));
+                const h = portHandle(e, k, port);
+                if (k === 'in' && inputSide === 'top') {
+                    const slot = topInputIndices.indexOf(index);
+                    h.style.left = `calc(var(--card-width) * ${(slot + 1) / (topInputIndices.length + 1)})`;
+                    h.style.top = `${-index * 22}px`;
+                    h.style.transform = 'translate(-50%, -50%)';
+                }
                 row.append(el('span', 'port-name', port.name), h);
                 ports.append(row);
             }
             card.append(ports);
+        }
+        for (const [slot, { index, port }] of topInputs.entries()) {
+            const socket = el('div', 'meta-top-socket');
+            socket.style.left = `calc(var(--card-width) * ${(slot + 1) / (topInputs.length + 1)})`;
+            socket.append(el('span', 'port-name', port.name), portHandle(e, 'in', port));
+            card.append(socket);
         }
         if (e.output_shape)
             card.append(el('div', 'layer-shape', shapeLabel(e.output_shape)));
@@ -478,6 +514,12 @@ function render(fit = false) {
                 ev?.stopPropagation?.();
                 openScope('group:' + e.group_id);
             }));
+        const bottomOutput = e.outputs?.length === 1 && outputPortSide(model, pos, e, 0) === 'bottom' ? e.outputs[0] : null;
+        if (bottomOutput) {
+            const outlet = el('div', 'meta-bottom-socket');
+            outlet.append(portHandle(e, 'out', bottomOutput));
+            card.append(outlet);
+        }
         nodes.append(card);
         maxX = Math.max(maxX, p.x + card.offsetWidth);
         maxY = Math.max(maxY, p.y + card.offsetHeight);

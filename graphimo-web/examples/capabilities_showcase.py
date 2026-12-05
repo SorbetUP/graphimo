@@ -666,11 +666,15 @@ def create(folder: str | Path) -> Path:
             {"source": gallery["instance"], "target": compare, "input": "gallery", "output": 0},
         )
         for item, x, y, w, h in [
+            # A narrow, topological two-column layout keeps the canvas readable
+            # when the Library is open. Source Groups share a left rail, the
+            # connected Gallery occupies the right rail, and its comparator
+            # continues directly below it.
             (vision["instance"], 40, 40, 260, 230),
-            (language["instance"], 320, 40, 260, 230),
-            (adversarial["instance"], 600, 40, 260, 230),
-            (gallery["instance"], 320, 310, 360, 680),
-            (compare, 700, 320, 330, 400),
+            (language["instance"], 40, 330, 260, 230),
+            (adversarial["instance"], 40, 620, 260, 230),
+            (gallery["instance"], 380, 330, 360, 680),
+            (compare, 380, 1040, 330, 400),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:

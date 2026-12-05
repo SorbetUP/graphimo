@@ -362,6 +362,62 @@
     left: auto;
 }
 
+.meta-layer .meta-bottom-socket {
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+}
+
+.meta-layer .meta-bottom-socket .handle.out {
+    top: auto;
+    right: auto;
+    bottom: -5px;
+    left: 0;
+    transform: translateX(-50%);
+    pointer-events: auto;
+}
+.meta-layer .meta-bottom-socket .handle.out:hover:not(:disabled) {
+    transform: translateX(-50%) scale(1.35);
+}
+
+.meta-layer .meta-top-socket {
+    position: absolute;
+    top: 0;
+    width: 0;
+    height: 0;
+    z-index: 4;
+    pointer-events: none;
+}
+.meta-layer .meta-top-socket .handle.in {
+    top: 0;
+    right: auto;
+    left: 0;
+    transform: translate(-50%, -50%);
+    border-color: var(--primary);
+    background: var(--primary);
+    pointer-events: auto;
+}
+.meta-layer .meta-top-socket .handle.in:hover:not(:disabled) {
+    transform: translate(-50%, -50%) scale(1.35);
+}
+.meta-layer .meta-top-socket .port-name {
+    position: absolute;
+    top: -17px;
+    left: 50%;
+    max-width: 108px;
+    padding: 1px 3px;
+    transform: translateX(-50%);
+    border-radius: 3px;
+    background: var(--surface);
+    color: var(--muted);
+    font: 10px ui-monospace, SFMono-Regular, Consolas, monospace;
+    text-align: center;
+    pointer-events: none;
+}
+
 .meta-layer .layer-shape {
     padding: 7px;
     font: 10px monospace;

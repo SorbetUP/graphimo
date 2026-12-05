@@ -382,6 +382,56 @@ def test_visual_browser(tmp_path):
             expect(page.locator('#meta-dialog')).to_be_visible()
             expect(page.locator('.meta-layer')).to_have_count(len(model['elements']))
             assert len(model['elements']) >= 36
+            aligned_ports = page.evaluate("""model => {
+                for (const edge of model.edges || []) {
+                    const source = document.querySelector(`.meta-layer[data-element="${edge.source.element_id}"]`);
+                    const target = document.querySelector(`.meta-layer[data-element="${edge.target.element_id}"]`);
+                    if (!source || !target) continue;
+                    const dx = Math.abs(parseFloat(source.style.left) - parseFloat(target.style.left));
+                    const dy = parseFloat(target.style.top) - parseFloat(source.style.top);
+                    if (dx >= 40 || dy <= 0) continue;
+                    const output = document.getElementById(`meta-${edge.source.element_id}-out-${edge.source.port}`);
+                    const input = document.getElementById(`meta-${edge.target.element_id}-in-${edge.target.port}`);
+                    const inputSocket = input?.closest('.meta-top-socket');
+                    const inputLabelElement = inputSocket?.querySelector('.port-name');
+                    const inputLabel = inputLabelElement?.textContent;
+                    const inputLabelCenter = inputLabelElement?.getBoundingClientRect().left + inputLabelElement?.getBoundingClientRect().width / 2;
+                    const inputHandleCenter = input?.getBoundingClientRect().left + input.getBoundingClientRect().width / 2;
+                    const outputSocket = output?.closest('.meta-bottom-socket');
+                    if (output?.closest('.meta-bottom-socket') && inputSocket && inputLabel === edge.target.port)
+                        return {sourceBottom: true, sourceSocketHeight: outputSocket.getBoundingClientRect().height,
+                            labelDelta: Math.abs(inputLabelCenter - inputHandleCenter), inputLabel, target: edge.target.port,
+                            source: edge.source.element_id, targetId: edge.target.element_id};
+                }
+                return null;
+            }""", model)
+            assert aligned_ports and aligned_ports['sourceBottom'], aligned_ports
+            assert aligned_ports['sourceSocketHeight'] == 0, aligned_ports
+            assert aligned_ports['labelDelta'] <= 1, aligned_ports
+            meta_overlaps = page.evaluate("""() => {
+                const cards = [...document.querySelectorAll('.meta-layer')].map(el => ({
+                    id: el.dataset.element, x: parseFloat(el.style.left), y: parseFloat(el.style.top),
+                    width: el.offsetWidth, height: el.offsetHeight,
+                }));
+                const overlaps = [];
+                for (let i = 0; i < cards.length; i++) for (let j = i + 1; j < cards.length; j++) {
+                    const a = cards[i], b = cards[j];
+                    const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+                    const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+                    if (width > 1 && height > 1) overlaps.push([a.id, b.id, width, height]);
+                }
+                return overlaps;
+            }""")
+            assert not meta_overlaps, meta_overlaps
+            vertical_socket_gaps = page.evaluate("""model => (model.edges || []).flatMap(edge => {
+                const source = document.querySelector(`.meta-layer[data-element="${edge.source.element_id}"]`);
+                const target = document.querySelector(`.meta-layer[data-element="${edge.target.element_id}"]`);
+                if (!source || !target || Math.abs(parseFloat(source.style.left) - parseFloat(target.style.left)) >= 40)
+                    return [];
+                const gap = parseFloat(target.style.top) - parseFloat(source.style.top) - source.offsetHeight;
+                return [gap];
+            })""", model)
+            assert vertical_socket_gaps and min(vertical_socket_gaps) >= 16, vertical_socket_gaps
             fitted_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
             assert 25 < fitted_zoom < 70, fitted_zoom
             deep_positions = page.locator('.meta-layer[data-element^="long-layer-"]').evaluate_all(

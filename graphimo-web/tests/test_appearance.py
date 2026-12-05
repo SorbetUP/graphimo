@@ -115,6 +115,27 @@ assert.notEqual(longDetour.lane, null, 'a collision-free perimeter route remains
 for (let i = 1; i < longDetour.points.length; i++) assert.equal(crossesBox(longDetour.points[i-1], longDetour.points[i], {left: 150, right: 250, top: -500, bottom: 500}), false, 'long route stays outside every intervening layer');
 const separateLane = routeWireAroundBoxes(0, 8, 300, 8, [obstacle], 6.5, [{lane: routed.lane, left: 80, right: 220}]);
 assert.notEqual(separateLane.lane, routed.lane, 'overlapping edges prefer a different nearby lane');
+const firstCrossingPath = sampleWireGeometry(0, 0, 300, 100);
+const secondDirect = sampleWireGeometry(300, 0, 0, 80);
+function properCrossing(a, b) {
+  const orient = (p, q, r) => (q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);
+  for (let i=1;i<a.length;i++) for (let j=1;j<b.length;j++) {
+    const a0=a[i-1], a1=a[i], b0=b[j-1], b1=b[j];
+        if (orient(a0,a1,b0)*orient(a0,a1,b1)<0 && orient(b0,b1,a0)*orient(b0,b1,a1)<0) {
+          const dxA=a1[0]-a0[0], dyA=a1[1]-a0[1], dxB=b1[0]-b0[0], dyB=b1[1]-b0[1];
+          const denominator=dxA*dyB-dyA*dxB;
+          const t=((b0[0]-a0[0])*dyB-(b0[1]-a0[1])*dxB)/denominator;
+          const point=[a0[0]+t*dxA,a0[1]+t*dyA];
+          const endpoints=[a[0],a.at(-1),b[0],b.at(-1)];
+          if (!endpoints.some(end=>Math.hypot(point[0]-end[0],point[1]-end[1])<30)) return true;
+        }
+  }
+  return false;
+}
+assert.equal(properCrossing(firstCrossingPath, secondDirect), true, 'fixture contains a real cable crossing');
+const crossingAvoided = routeWireAroundBoxes(300, 0, 0, 100, [], 6.5, [], [firstCrossingPath]);
+assert.notEqual(crossingAvoided.lane, null, 'a direct cable crossing an existing cable is routed through a spare lane');
+assert.equal(properCrossing(crossingAvoided.points, firstCrossingPath), false, 'the rerouted cable no longer crosses the existing cable');
 '''
     subprocess.run([node, '--input-type=module'], input=script, text=True, check=True)
 
@@ -149,6 +170,8 @@ connect('softmax', 'attention_value'); connect('v_proj_split', 'attention_value'
 connect('attention_value', 'merge_heads'); connect('merge_heads', 'o_proj');
 connect('input', 'attention_residual'); connect('o_proj', 'attention_residual');
 const graph = {elements: elements.map((element, index) => {
+  if (element.id === 'qk_matmul') return {...element,
+    inputs: [{name: 'left'}, {name: 'right'}], outputs: [{name: 'output'}]};
   if (element.id === 'attention_value') return {...element,
     inputs: [{name: 'weights'}, {name: 'value'}], outputs: [{name: 'context'}]};
   if (element.id === 'v_proj_split') return {...element, inputs: [{name: 'input'}], outputs: [{name: 'value'}]};
@@ -159,6 +182,14 @@ graph.edges = graph.edges.map(edge => edge.source.element_id === 'softmax'
   ? {...edge, source: {...edge.source, port: 'weights'}, target: {...edge.target, port: 'weights'}}
   : edge.source.element_id === 'v_proj_split'
     ? {...edge, source: {...edge.source, port: 'value'}, target: {...edge.target, port: 'value'}}
+    : edge.source.element_id === 'q_scale'
+      ? {...edge, source: {...edge.source, port: 'output'}, target: {...edge.target, port: 'left'}}
+      : edge.source.element_id === 'k_transpose'
+        ? {...edge, source: {...edge.source, port: 'output'}, target: {...edge.target, port: 'right'}}
+        : edge.source.element_id === 'qk_matmul'
+          ? {...edge, source: {...edge.source, port: 'output'}, target: {...edge.target, port: 'input'}}
+          : edge.source.element_id === 'attention_value'
+            ? {...edge, source: {...edge.source, port: 'context'}, target: {...edge.target, port: 'input'}}
     : edge);
 const layout = assignMetaPositions(graph, 1440, {});
 assert.equal(layout.verticalFlow, true);
@@ -171,7 +202,13 @@ assert.equal(p.k_proj.x, p.k_proj_split.x);
 assert.equal(p.qk_matmul.x, p.k_transpose.x, 'Q/K merge is aligned with the K lane and receives Q from the side');
 assert.equal(p.attention_value.x, p.v_proj_split.x, 'attention/value merge is aligned with V and receives weights from the side');
 assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'attention_value'), 0), 'left', 'the softmax branch enters its left socket');
-assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'attention_value'), 1), 'right', 'the value branch enters a right-side socket aligned with its source lane');
+assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'attention_value'), 1), 'top', 'the aligned V branch enters the top socket, away from the output rail');
+assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 0), 'left', 'Q reaches the left matmul socket');
+assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 1), 'top', 'aligned K enters from above instead of sharing the output rail');
+assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'causal_mask'), 0), 'top', 'the score mask receives the vertically aligned matmul output from above');
+assert.equal(outputPortSide(graph, p, graph.elements.find(element => element.id === 'v_proj_split'), 0), 'bottom', 'the aligned V source exits through its bottom socket');
+assert.equal(outputPortSide(graph, p, graph.elements.find(element => element.id === 'attention_value'), 0), 'bottom', 'the attention context exits below the layer');
+assert.equal(outputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 0), 'bottom', 'matmul scores exit below toward the mask');
 assert.ok(edges.every(edge => p[edge.target.element_id].y > p[edge.source.element_id].y), 'every dependency advances downward');
 
 const chain = Array.from({length: 30}, (_, i) => ({id: `chain-${i}`}));

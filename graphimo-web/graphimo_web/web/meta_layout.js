@@ -38,7 +38,9 @@ export function assignMetaPositions(model, viewportWidth, cache = {}) {
     if (verticalFlow) {
         const laneX = {};
         const laneStep = 282;
-        const stageStep = 154;
+        // Keep enough room between vertically connected operator cards for
+        // the input/output badges and sockets to remain visually distinct.
+        const stageStep = 184;
         for (let depth = 0; depth <= maxDepth; depth++) {
             const stage = byDepth[depth] || [];
             const ordered = stage.map((element, index) => {
@@ -103,10 +105,26 @@ export function assignMetaPositions(model, viewportWidth, cache = {}) {
 
 export function inputPortSide(model, positions, element, inputIndex) {
     const input = element.inputs?.[inputIndex];
-    if (!input || element.outputs?.[inputIndex]) return 'left';
+    if (!input) return 'left';
     const edge = (model.edges || []).find(item =>
         item.target.element_id === element.id && item.target.port === input.name);
     const source = edge && positions[edge.source.element_id];
     const target = positions[element.id];
+    if (source && target && source.y < target.y && Math.abs(source.x - target.x) < 40)
+        return 'top';
+    if (element.outputs?.[inputIndex]) return 'left';
     return source && target && source.x >= target.x ? 'right' : 'left';
+}
+
+export function outputPortSide(model, positions, element, outputIndex) {
+    const output = element.outputs?.[outputIndex];
+    const source = positions[element.id];
+    if (!output || !source)
+        return 'right';
+    const outgoing = (model.edges || []).filter(edge =>
+        edge.source.element_id === element.id && edge.source.port === output.name);
+    if (outgoing.length !== 1)
+        return 'right';
+    const target = positions[outgoing[0].target.element_id];
+    return target && target.y > source.y && Math.abs(target.x - source.x) < 40 ? 'bottom' : 'right';
 }
