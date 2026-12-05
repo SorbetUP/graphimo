@@ -330,13 +330,17 @@ function redrawEdges() {
         usedPaths.push(route.points || sampleWireGeometry(ax, ay, bx, by));
         const distance = Math.hypot(bx - ax, by - ay);
         const residual = distance > 420 || (route.points?.length > 5);
-        const edgeLayer = residual ? residualEdges : mainEdges;
-        const halo = edgePath(edgeLayer, d, residual ? 'edge-halo residual' : 'edge-halo');
-        halo.style.strokeWidth = `${(residual ? 1.5 : 2.4) / cameraScale}px`;
-        const wire = edgePath(edgeLayer, d, residual ? 'meta-wire residual' : 'meta-wire');
-        wire.style.strokeWidth = `${(residual ? 0.65 : 1.0) / cameraScale}px`;
-        const head = edgePath(edgeLayer, arrow, residual ? 'meta-arrow residual' : 'meta-arrow');
-        head.style.strokeWidth = `${(residual ? 1.3 : 1.8) / cameraScale}px`;
+        const fanOut = (model.edges || []).filter(edge =>
+            edge.source.element_id === e.source.element_id && edge.source.port === e.source.port).length > 1;
+        const quiet = residual || fanOut;
+        const tone = residual ? 'residual' : fanOut ? 'fanout' : '';
+        const edgeLayer = quiet ? residualEdges : mainEdges;
+        const halo = edgePath(edgeLayer, d, 'edge-halo' + (tone ? ` ${tone}` : ''));
+        halo.style.strokeWidth = `${(fanOut ? 0.75 : residual ? 1.5 : 2.4) / cameraScale}px`;
+        const wire = edgePath(edgeLayer, d, 'meta-wire' + (tone ? ` ${tone}` : ''));
+        wire.style.strokeWidth = `${(quiet ? 0.65 : 1.0) / cameraScale}px`;
+        const head = edgePath(edgeLayer, arrow, 'meta-arrow' + (tone ? ` ${tone}` : ''));
+        head.style.strokeWidth = `${(quiet ? 1.3 : 1.8) / cameraScale}px`;
         for (const hit of [false, true]) {
             const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             p.setAttribute('d', d);

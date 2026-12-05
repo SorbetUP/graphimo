@@ -309,6 +309,21 @@
     opacity: 1;
 }
 
+#meta-edges path.meta-wire.fanout {
+    stroke: var(--muted);
+    stroke-dasharray: 4 4;
+    opacity: .38;
+}
+
+#meta-edges path.meta-arrow.fanout {
+    stroke: var(--muted);
+    opacity: .45;
+}
+
+#meta-edges path.edge-halo.fanout {
+    opacity: .55;
+}
+
 #meta-edges path.edge-hit {
     stroke: transparent;
     stroke-width: 14;
