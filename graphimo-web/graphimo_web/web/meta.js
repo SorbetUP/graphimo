@@ -443,7 +443,7 @@ function hideEdgeTooltip(edgeId = null) {
     delete tooltip.dataset.edgeId;
     $('meta-edges')?.classList.remove('has-hovered-edge');
 }
-function showEdgeTooltip(event, edgeId, description) {
+function showEdgeTooltip(event, edgeId, description, avoidCards = false) {
     const tooltip = $('meta-edge-tooltip');
     if (!tooltip)
         return;
@@ -454,10 +454,52 @@ function showEdgeTooltip(event, edgeId, description) {
     $('meta-edges')?.classList.add('has-hovered-edge');
     const rect = tooltip.getBoundingClientRect();
     const gap = 12, margin = 8;
-    const left = Math.min(event.clientX + gap, window.innerWidth - rect.width - margin);
-    const top = Math.min(event.clientY + gap, window.innerHeight - rect.height - margin);
-    tooltip.style.left = `${Math.max(margin, left)}px`;
-    tooltip.style.top = `${Math.max(margin, top)}px`;
+    let left = Math.min(event.clientX + gap, window.innerWidth - rect.width - margin);
+    let top = Math.min(event.clientY + gap, window.innerHeight - rect.height - margin);
+    left = Math.max(margin, left);
+    top = Math.max(margin, top);
+    if (avoidCards) {
+        const work = $('meta-work').getBoundingClientRect();
+        const safe = {
+            left: Math.max(margin, work.left + margin),
+            right: Math.min(window.innerWidth - margin, work.right - margin),
+            top: Math.max(margin, work.top + 64),
+            bottom: Math.min(window.innerHeight - margin, work.bottom - 64),
+        };
+        const clamp = (x, y) => ({
+            left: Math.max(safe.left, Math.min(x, safe.right - rect.width)),
+            top: Math.max(safe.top, Math.min(y, safe.bottom - rect.height)),
+        });
+        const candidates = [
+            clamp(event.clientX + gap, event.clientY + gap),
+            clamp(event.clientX - rect.width - gap, event.clientY + gap),
+            clamp(event.clientX + gap, event.clientY - rect.height - gap),
+            clamp(event.clientX - rect.width - gap, event.clientY - rect.height - gap),
+            clamp(safe.left, safe.top),
+            clamp(safe.right - rect.width, safe.top),
+            clamp(safe.left, safe.bottom - rect.height),
+            clamp(safe.right - rect.width, safe.bottom - rect.height),
+            clamp((safe.left + safe.right - rect.width) / 2, safe.top),
+        ];
+        const occupied = [...document.querySelectorAll('.meta-layer:not(.focus-hidden), .meta-dialog .dialog-head, .meta-dialog .meta-dock, .meta-left:not(.hidden), .meta-right:not(.hidden)')]
+            .filter(element => !element.hidden)
+            .map(element => element.getBoundingClientRect());
+        const free = candidates.find(point => occupied.every(box =>
+            point.left + rect.width <= box.left || point.left >= box.right
+            || point.top + rect.height <= box.top || point.top >= box.bottom));
+        if (free) ({left, top} = free);
+    }
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+}
+function showEdgeTooltipForTarget(target, edgeId, description) {
+    const length = target.getTotalLength();
+    const matrix = target.getScreenCTM();
+    if (!matrix || !Number.isFinite(length))
+        return;
+    const midpoint = target.getPointAtLength(length / 2);
+    const point = new DOMPoint(midpoint.x, midpoint.y).matrixTransform(matrix);
+    showEdgeTooltip({clientX: point.x, clientY: point.y}, edgeId, description, true);
 }
 function redrawEdges() {
     const svg = $('meta-edges'), world = $('meta-world');
@@ -528,29 +570,48 @@ function redrawEdges() {
             p.dataset.target = wire.dataset.target;
             if (hit) {
                 p.classList.add('edge-hit');
+                p.setAttribute('role', 'button');
+                p.setAttribute('tabindex', '0');
                 p.setAttribute('aria-label', edgeDescription);
+                p.setAttribute('aria-description', 'Press Enter or Space to disconnect.');
                 p.setAttribute('aria-describedby', 'meta-edge-tooltip');
                 const title = document.createElementNS(svg.namespaceURI, 'title');
                 title.textContent = edgeDescription;
                 p.append(title);
-                p.onpointerenter = event => {
+                const reveal = event => {
                     halo.classList.add('hovered');
                     wire.classList.add('hovered');
                     head.classList.add('hovered');
-                    showEdgeTooltip(event, e.id, edgeDescription);
-                };
-                p.onpointermove = event => {
-                    if ($('meta-edge-tooltip')?.dataset.edgeId === e.id)
+                    if (Number.isFinite(event?.clientX) && Number.isFinite(event?.clientY))
                         showEdgeTooltip(event, e.id, edgeDescription);
+                    else
+                        showEdgeTooltipForTarget(p, e.id, edgeDescription);
                 };
-                p.onpointerleave = () => {
+                const conceal = () => {
+                    if (p.matches(':hover, :focus'))
+                        return;
                     halo.classList.remove('hovered');
                     wire.classList.remove('hovered');
                     head.classList.remove('hovered');
                     hideEdgeTooltip(e.id);
                 };
+                p.onpointerenter = reveal;
+                p.onpointermove = event => {
+                    if ($('meta-edge-tooltip')?.dataset.edgeId === e.id)
+                        showEdgeTooltip(event, e.id, edgeDescription);
+                };
+                p.onpointerleave = conceal;
+                p.onfocus = () => reveal(null);
+                p.onblur = conceal;
                 p.onclick = () => {
                     if (confirm('Disconnect this edge?'))
+                        intent('disconnect', { edge_id: e.id });
+                };
+                p.onkeydown = event => {
+                    if (event.key !== 'Enter' && event.key !== ' ')
+                        return;
+                    event.preventDefault();
+                    if (!event.repeat && confirm('Disconnect this edge?'))
                         intent('disconnect', { edge_id: e.id });
                 };
             }

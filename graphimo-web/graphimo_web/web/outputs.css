@@ -314,7 +314,9 @@
     position: absolute;
     inset: 0;
     overflow: visible;
-    pointer-events: auto;
+    /* The SVG covers the canvas, but only explicit edge hit paths should
+       intercept input. Let blank areas fall through to the canvas pan target. */
+    pointer-events: none;
 }
 
 #meta-edges path {
@@ -401,6 +403,12 @@
     opacity: .001;
     pointer-events: stroke;
     cursor: help;
+}
+
+#meta-edges.has-hovered-edge path.edge-hit:focus {
+    stroke: var(--primary);
+    stroke-width: 18;
+    opacity: .24;
 }
 
 .meta-edge-tooltip {

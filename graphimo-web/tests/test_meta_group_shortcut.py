@@ -314,6 +314,53 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             page.wait_for_function(f"() => !document.querySelector('{hovered_selector}')?.classList.contains('hovered')")
             expect(edge_tooltip).to_be_hidden()
             expect(page.locator('#meta-edges')).not_to_have_class('has-hovered-edge')
+            keyboard_edge = page.locator(
+                '#meta-edges .edge-hit[data-source="q_scale.output"][data-target="qk_matmul.left"]'
+            )
+            expect(keyboard_edge).to_have_attribute('role', 'button')
+            expect(keyboard_edge).to_have_attribute('tabindex', '0')
+            expect(keyboard_edge).to_have_attribute('aria-label', 'q_scale.output → qk_matmul.left')
+            expect(keyboard_edge).to_have_attribute('aria-description', 'Press Enter or Space to disconnect.')
+            keyboard_edge.focus()
+            expect(edge_tooltip).to_be_visible()
+            expect(edge_tooltip).to_have_text('q_scale.output → qk_matmul.left')
+            expect(page.locator('#meta-edges')).to_have_class('has-hovered-edge')
+            tooltip_clearance = page.evaluate("""() => {
+                const tip = document.querySelector('#meta-edge-tooltip').getBoundingClientRect();
+                return [...document.querySelectorAll('.meta-layer:not(.focus-hidden)')].map(card => {
+                    const box = card.getBoundingClientRect();
+                    return {name: card.dataset.element,
+                        overlaps: tip.left < box.right && tip.right > box.left
+                            && tip.top < box.bottom && tip.bottom > box.top};
+                });
+            }""")
+            assert not any(card['overlaps'] for card in tooltip_clearance), tooltip_clearance
+            page.wait_for_function("""() => {
+                const edge = document.querySelector('#meta-edges .edge-hit:focus');
+                const other = document.querySelector('#meta-edges .meta-wire:not(.hovered)');
+                const wire = document.querySelector('#meta-edges .meta-wire.hovered');
+                return edge && other && Number(getComputedStyle(edge).opacity) > 0.1
+                    && wire && Number(getComputedStyle(other).opacity) < 0.1
+                    && Number(getComputedStyle(wire).opacity) > 0.999;
+            }""")
+            focused_context = keyboard_edge.evaluate("""el => ({
+                edge: getComputedStyle(el).opacity,
+                wire: getComputedStyle(document.querySelector('.meta-wire.hovered')).opacity,
+                other: getComputedStyle(document.querySelector('.meta-wire:not(.hovered)')).opacity,
+            })""")
+            assert float(focused_context['edge']) > 0.1, focused_context
+            assert float(focused_context['wire']) > 0.99 and float(focused_context['other']) < 0.1, focused_context
+            page.evaluate("""() => {
+                window.__edgeConfirmCalls = 0;
+                window.confirm = () => { window.__edgeConfirmCalls++; return false; };
+            }""")
+            keyboard_edge.press('Enter')
+            assert page.evaluate('window.__edgeConfirmCalls') == 1
+            keyboard_edge.press('Space')
+            assert page.evaluate('window.__edgeConfirmCalls') == 2
+            keyboard_edge.evaluate('(el) => el.blur()')
+            expect(edge_tooltip).to_be_hidden()
+            expect(page.locator('#meta-edges')).not_to_have_class('has-hovered-edge')
             wire_crossings = page.evaluate("""() => {
                 const wires = [...document.querySelectorAll('#meta-edges path.meta-wire')];
                 const edges = wires.map(path => ({
