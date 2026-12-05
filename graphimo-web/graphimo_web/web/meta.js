@@ -292,6 +292,7 @@ export async function openMeta(id, instance, notify, refresh) {
     drawerGeneration = 0;
     panGesture = null;
     $('meta-dialog').showModal();
+    hideEdgeTooltip();
     showMetaDrawer(model.unavailable ? 'library' : null, false);
     render(true);
 }
@@ -433,6 +434,29 @@ function portHandle(e, kind, port) {
     };
     return handle;
 }
+function hideEdgeTooltip(edgeId = null) {
+    const tooltip = $('meta-edge-tooltip');
+    if (!tooltip || (edgeId && tooltip.dataset.edgeId !== edgeId))
+        return;
+    tooltip.hidden = true;
+    tooltip.setAttribute('aria-hidden', 'true');
+    delete tooltip.dataset.edgeId;
+}
+function showEdgeTooltip(event, edgeId, description) {
+    const tooltip = $('meta-edge-tooltip');
+    if (!tooltip)
+        return;
+    tooltip.textContent = description;
+    tooltip.dataset.edgeId = edgeId;
+    tooltip.hidden = false;
+    tooltip.setAttribute('aria-hidden', 'false');
+    const rect = tooltip.getBoundingClientRect();
+    const gap = 12, margin = 8;
+    const left = Math.min(event.clientX + gap, window.innerWidth - rect.width - margin);
+    const top = Math.min(event.clientY + gap, window.innerHeight - rect.height - margin);
+    tooltip.style.left = `${Math.max(margin, left)}px`;
+    tooltip.style.top = `${Math.max(margin, top)}px`;
+}
 function redrawEdges() {
     const svg = $('meta-edges'), world = $('meta-world');
     if (!svg || !model)
@@ -482,20 +506,46 @@ function redrawEdges() {
         const quiet = residual || fanOut;
         const tone = residual ? 'residual' : fanOut ? 'fanout' : '';
         const edgeLayer = quiet ? residualEdges : mainEdges;
+        const edgeDescription = `${e.source.element_id}.${e.source.port} → ${e.target.element_id}.${e.target.port}`;
         const halo = edgePath(edgeLayer, d, 'edge-halo' + (tone ? ` ${tone}` : '') + focusTone);
         halo.style.strokeWidth = `${(relatedToSelection ? 7 : fanOut ? 0.75 : residual ? 1.5 : 2.4) / cameraScale}px`;
         const wire = edgePath(edgeLayer, d, 'meta-wire' + (tone ? ` ${tone}` : '') + focusTone);
         wire.dataset.edgeId = e.id;
         wire.dataset.source = `${e.source.element_id}.${e.source.port}`;
         wire.dataset.target = `${e.target.element_id}.${e.target.port}`;
+        wire.setAttribute('aria-label', edgeDescription);
         wire.style.strokeWidth = `${(relatedToSelection ? 3.1 : quiet ? 0.65 : 1.0) / cameraScale}px`;
         const head = edgePath(edgeLayer, arrow, 'meta-arrow' + (tone ? ` ${tone}` : '') + focusTone);
         head.style.strokeWidth = `${(relatedToSelection ? 2.8 : quiet ? 1.3 : 1.8) / cameraScale}px`;
         for (const hit of [false, true]) {
             const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             p.setAttribute('d', d);
+            p.dataset.edgeId = e.id;
+            p.dataset.source = wire.dataset.source;
+            p.dataset.target = wire.dataset.target;
             if (hit) {
                 p.classList.add('edge-hit');
+                p.setAttribute('aria-label', edgeDescription);
+                p.setAttribute('aria-describedby', 'meta-edge-tooltip');
+                const title = document.createElementNS(svg.namespaceURI, 'title');
+                title.textContent = edgeDescription;
+                p.append(title);
+                p.onpointerenter = event => {
+                    halo.classList.add('hovered');
+                    wire.classList.add('hovered');
+                    head.classList.add('hovered');
+                    showEdgeTooltip(event, e.id, edgeDescription);
+                };
+                p.onpointermove = event => {
+                    if ($('meta-edge-tooltip')?.dataset.edgeId === e.id)
+                        showEdgeTooltip(event, e.id, edgeDescription);
+                };
+                p.onpointerleave = () => {
+                    halo.classList.remove('hovered');
+                    wire.classList.remove('hovered');
+                    head.classList.remove('hovered');
+                    hideEdgeTooltip(e.id);
+                };
                 p.onclick = () => {
                     if (confirm('Disconnect this edge?'))
                         intent('disconnect', { edge_id: e.id });
@@ -509,6 +559,7 @@ function redrawEdges() {
 }
 function render(fit = false) {
     const left = $('meta-left'), right = $('meta-right'), world = $('meta-world'), nodes = $('meta-nodes');
+    hideEdgeTooltip();
     left.replaceChildren();
     right.replaceChildren();
     nodes.replaceChildren();
@@ -855,6 +906,7 @@ function renderInspector(right) {
     }
 }
 $('meta-close').onclick = () => $('meta-dialog').close();
+$('meta-dialog').addEventListener('close', () => hideEdgeTooltip());
 $('meta-undo').onclick = () => edit('undo');
 $('meta-redo').onclick = () => edit('redo');
 $('meta-materialize').onclick = () => edit('materialize');

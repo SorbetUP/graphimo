@@ -306,11 +306,15 @@
     min-height: 100%;
 }
 
+#meta-nodes {
+    pointer-events: none;
+}
+
 #meta-edges {
     position: absolute;
     inset: 0;
     overflow: visible;
-    pointer-events: none;
+    pointer-events: auto;
 }
 
 #meta-edges path {
@@ -318,6 +322,7 @@
     stroke-width: 2;
     fill: none;
     opacity: .58;
+    pointer-events: none;
 }
 
 #meta-edges path.meta-arrow {
@@ -375,15 +380,44 @@
     opacity: 1;
 }
 
+#meta-edges path.edge-halo.hovered,
+#meta-edges path.meta-wire.hovered,
+#meta-edges path.meta-arrow.hovered {
+    opacity: 1;
+    stroke: var(--primary);
+}
+
 #meta-edges path.edge-hit {
-    stroke: transparent;
+    /* A nearly invisible painted stroke is hit-testable across browsers. */
+    stroke: var(--primary);
     stroke-width: 14;
+    opacity: .001;
     pointer-events: stroke;
     cursor: pointer;
 }
 
+.meta-edge-tooltip {
+    position: fixed;
+    z-index: 20;
+    max-width: min(360px, calc(100vw - 16px));
+    padding: 7px 10px;
+    border: 1px solid var(--primary);
+    border-radius: 7px;
+    color: var(--ink);
+    background: var(--glass);
+    box-shadow: var(--shadow);
+    font: 11px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+}
+
+.meta-edge-tooltip[hidden] {
+    display: none;
+}
+
 .meta-layer {
     position: absolute;
+    pointer-events: auto;
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: 9px;

@@ -55,7 +55,7 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
                 headless=True,
                 args=['--no-sandbox'] if binary else [],
             )
-            page = browser.new_page(viewport={'width': 1440, 'height': 900})
+            page = browser.new_page(viewport={'width': 1600, 'height': 1200})
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             try:
@@ -251,6 +251,57 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
                 value_matmul: document.querySelector('.meta-layer[data-element="attention_value"]')?.classList.contains('multi-input'),
             })""")
             assert input_spacing == {'query_key': True, 'value_matmul': False}, input_spacing
+            edge_tooltips = page.evaluate("""() => {
+                const left = document.querySelector('#meta-edges .edge-hit[data-source="q_scale.output"][data-target="qk_matmul.left"]');
+                const right = document.querySelector('#meta-edges .edge-hit[data-source="k_transpose.output"][data-target="qk_matmul.right"]');
+                return {
+                    left: left?.getAttribute('aria-label'),
+                    leftTitle: left?.querySelector('title')?.textContent,
+                    right: right?.getAttribute('aria-label'),
+                    rightTitle: right?.querySelector('title')?.textContent,
+                };
+            }""")
+            assert edge_tooltips['left'] == 'q_scale.output → qk_matmul.left', edge_tooltips
+            assert edge_tooltips['leftTitle'] == edge_tooltips['left'], edge_tooltips
+            assert edge_tooltips['right'] == 'k_transpose.output → qk_matmul.right', edge_tooltips
+            assert edge_tooltips['rightTitle'] == edge_tooltips['right'], edge_tooltips
+            hover_point = page.evaluate("""() => {
+                const tops = new Map();
+                for (const path of document.querySelectorAll('#meta-edges .edge-hit')) {
+                    const length = path.getTotalLength();
+                    for (let index = 1; index < 100; index++) {
+                        const fraction = index / 100;
+                        const point = path.getPointAtLength(length * fraction);
+                        const screen = new DOMPoint(point.x, point.y).matrixTransform(path.getScreenCTM());
+                        if (screen.x <= 2 || screen.x >= innerWidth - 2 || screen.y <= 2 || screen.y >= innerHeight - 2)
+                            continue;
+                        const top = document.elementFromPoint(screen.x, screen.y);
+                        if (top === path)
+                            return {x: screen.x, y: screen.y, source: path.dataset.source, target: path.dataset.target};
+                        const key = top ? `${top.tagName}.${top.getAttribute('class')}` : 'none';
+                        tops.set(key, (tops.get(key) || 0) + 1);
+                    }
+                }
+                return {tops: [...tops.entries()].sort((a,b) => b[1]-a[1]).slice(0,5)};
+            }""")
+            assert hover_point and hover_point.get('x'), f'No edge hit target is pointer-accessible: {hover_point}'
+            page.mouse.move(hover_point['x'], hover_point['y'])
+            hovered_selector = (
+                f'#meta-edges .meta-wire[data-source="{hover_point["source"]}"]'
+                f'[data-target="{hover_point["target"]}"]'
+            )
+            page.wait_for_function(
+                f"() => document.querySelector('{hovered_selector}')?.classList.contains('hovered')"
+            )
+            expect(page.locator('#meta-edges .edge-halo.hovered')).to_have_count(1)
+            edge_tooltip = page.locator('#meta-edge-tooltip')
+            expect(edge_tooltip).to_be_visible()
+            expect(edge_tooltip).to_have_text(f'{hover_point["source"]} → {hover_point["target"]}')
+            hover_opacity = page.locator(hovered_selector).evaluate('(path) => getComputedStyle(path).opacity')
+            assert hover_opacity == '1', f'Hovered edge should be visually promoted, got opacity={hover_opacity}'
+            page.mouse.move(20, 20)
+            page.wait_for_function(f"() => !document.querySelector('{hovered_selector}')?.classList.contains('hovered')")
+            expect(edge_tooltip).to_be_hidden()
             wire_crossings = page.evaluate("""() => {
                 const wires = [...document.querySelectorAll('#meta-edges path.meta-wire')];
                 const edges = wires.map(path => ({
@@ -393,6 +444,27 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             page.locator('#meta-library').click()
             page.wait_for_function("() => document.querySelector('#meta-left').classList.contains('hidden') && new Set([...document.querySelectorAll('.meta-layer')].map(card => card.style.left)).size === 5")
             expect(page.locator('#meta-group-shortcut')).to_be_hidden()
+            pan_point = page.evaluate("""() => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                for (let y = work.top + 16; y < work.bottom - 16; y += 24)
+                    for (let x = work.left + 16; x < work.right - 16; x += 24) {
+                        const target = document.elementFromPoint(x, y);
+                        if (target === document.querySelector('#meta-work')
+                            || target === document.querySelector('#meta-world'))
+                            return {x, y};
+                    }
+                return null;
+            }""")
+            assert pan_point, 'The meta canvas has no unobstructed background point for panning'
+            transform_before_pan = page.locator('#meta-world').evaluate('(world) => world.style.transform')
+            page.mouse.move(pan_point['x'], pan_point['y'])
+            page.mouse.down()
+            page.mouse.move(pan_point['x'] + 32, pan_point['y'] + 18, steps=3)
+            page.mouse.up()
+            page.wait_for_function(
+                "(before) => document.querySelector('#meta-world').style.transform !== before",
+                arg=transform_before_pan,
+            )
             assert not errors, errors
             browser.close()
     finally:
