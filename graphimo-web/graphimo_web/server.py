@@ -206,6 +206,11 @@ def create_app(project: Project, token=None):
     def state():
         return project.view()
 
+    @app.post("/api/source/module")
+    def imported_module_source(data: dict):
+        with project.lock:
+            return project.imported_module_source(data["id"], data.get("scope"))
+
     @app.get("/api/export/python")
     def export_python():
         with project.lock:

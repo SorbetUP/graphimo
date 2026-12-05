@@ -825,6 +825,36 @@ function button(text, handler, disabled = false, cls = '') {
     b.addEventListener('click', handler);
     return b;
 }
+function importedModuleSourceDetails(n) {
+    const details = el('details', 'imported-module-details');
+    const summary = el('summary', 'imported-module-summary', 'Show full module source');
+    const source = el('pre', 'imported-code-source imported-module-source', 'Expand to load the module source.');
+    source.setAttribute('aria-label', `Full Python module source for ${n.function}`);
+    details.append(summary, source);
+    let loading = false, loaded = false;
+    details.addEventListener('toggle', async () => {
+        if (!details.open || loading || loaded) return;
+        loading = true;
+        source.textContent = 'Loading module source…';
+        try {
+            const result = await request('source/module', {
+                id: n.id,
+                ...(currentScope() ? { scope: currentScope().path } : {}),
+            });
+            source.textContent = result.source;
+            summary.textContent = `Full module · ${result.source_path}`;
+            details.dataset.entry = result.entry;
+            loaded = true;
+        }
+        catch (error) {
+            source.textContent = error.message || 'Could not load module source.';
+        }
+        finally {
+            loading = false;
+        }
+    });
+    return details;
+}
 function renderInspector(force = false) {
     const n = state?.instances.find(x => x.id === (codeTarget || selected));
     if (drawer !== 'inspector') return;
@@ -856,6 +886,7 @@ function renderInspector(force = false) {
             const source = el('pre', 'imported-code-source', n.definition.source);
             source.setAttribute('aria-label', `Python source for ${n.function}`);
             c.append(source);
+            c.append(importedModuleSourceDetails(n));
             if (!n.definition.editable_copy) {
                 c.append(button('Create editable copy', async () => {
                     try {
@@ -870,6 +901,7 @@ function renderInspector(force = false) {
         }
         if (!n.definition.editable_copy) {
             c.append(el('p', 'hint code-message', `This block is defined in ${n.definition.source_path || 'an imported module'}. Create a project-local copy to edit it without changing the original.`));
+            c.append(importedModuleSourceDetails(n));
             c.append(button('Create editable copy', async () => {
                 try {
                     codeTarget = n.id;
@@ -880,6 +912,8 @@ function renderInspector(force = false) {
             return;
         }
     }
+    if (n.definition.imported)
+        c.append(importedModuleSourceDetails(n));
     const source = n.definition.source.startsWith('# graphimo:node') ? n.definition.source : '# graphimo:node\n' + n.definition.source;
     const sourceFunctionName = n.definition.imported ? (n.definition.entry || n.function) : n.function;
     const functionLabel = el('div', 'code-function-label', displayFunctionName(n.function));

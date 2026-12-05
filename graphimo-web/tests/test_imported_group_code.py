@@ -72,7 +72,10 @@ def test_imported_group_rejects_malformed_persisted_output_names():
 
 def test_imported_group_open_code_displays_source(tmp_path):
     original_module = tmp_path / 'blocks.py'
-    original_module.write_text(new_group_source('preprocessing'))
+    original_module.write_text(
+        new_group_source('preprocessing')
+        + '\n# graphimo:outputs preprocessing ["embedding"]\n'
+    )
     original_source = original_module.read_text()
     project = tmp_path / 'demo.py'
     project.write_text('''# graphimo:node
@@ -105,15 +108,30 @@ if __name__ == '__main__':
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True, args=['--no-sandbox'])
             page = browser.new_page(viewport={'width': 1280, 'height': 800})
+            module_source_requests = []
+            page.on(
+                'request',
+                lambda request: module_source_requests.append(request.url)
+                if request.url.endswith('/api/source/module') else None,
+            )
             page.goto(url)
             node = page.locator('#node-1a2b3c4d')
             expect(node).to_have_count(1)
             node.hover()
             page.get_by_role('button', name='Open code for preprocessing', exact=True).click()
-            source = page.locator('.imported-code-source')
+            source = page.locator('.imported-code-source:not(.imported-module-source)')
             expect(source).to_be_visible()
             expect(source).to_contain_text('def preprocessing(value):')
             expect(source).to_contain_text('# graphimo:run')
+            full_source = page.locator('.imported-module-source')
+            expect(full_source).not_to_be_visible()
+            page.locator('.imported-module-summary').click()
+            expect(full_source).to_contain_text('# graphimo:outputs preprocessing ["embedding"]')
+            expect(full_source).to_contain_text('def identity(value):')
+            page.locator('.imported-module-summary').click()
+            page.locator('.imported-module-summary').click()
+            expect(full_source).to_contain_text('# graphimo:outputs preprocessing ["embedding"]')
+            assert len(module_source_requests) == 1
             page.get_by_role('button', name='Create editable copy', exact=True).click()
             expect(page.locator('#inspector-content')).to_contain_text('Project-local Group copy')
             inspector = page.locator('#inspector-content')
@@ -123,6 +141,7 @@ if __name__ == '__main__':
             assert len(copied_modules) == 1
             copied_source = copied_modules[0].read_text()
             assert '# graphimo:editable-copy' in copied_source
+            assert '# graphimo:outputs preprocessing ["embedding"]' in copied_source
             assert 'def preprocessing(value):' in copied_source
             inspector.get_by_role('button', name='Open group', exact=True).click()
             expect(page.locator('#scope-back')).to_be_visible()

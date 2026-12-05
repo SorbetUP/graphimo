@@ -2,7 +2,14 @@
 from __future__ import annotations
 from dataclasses import asdict
 import ast
-import json, threading, time, tempfile, uuid, os, copy, hashlib
+import json
+import threading
+import time
+import tempfile
+import uuid
+import os
+import copy
+import hashlib
 import math
 import re
 from pathlib import Path
@@ -110,6 +117,26 @@ class Project:
     def parse(self, source):
         from .groups import local_imports
         return ProjectSource(source, local_imports(source, self.root))
+    def imported_module_source(self, ident, scope=None):
+        """Read an imported instance's full module without changing its source."""
+        if scope:
+            from .scopes import ScopeManager
+            _, group = ScopeManager(self).get(scope)
+            model = group.model
+        else:
+            model = self.model
+        instance = model.instances.get(ident)
+        definition = model.definitions.get(instance.function) if instance else None
+        if not definition or not definition.imported or not definition.source_path:
+            raise GraphError('This block does not come from an imported Python module')
+        path = (self.root / definition.source_path).resolve()
+        if not path.is_relative_to(self.root) or not path.is_file():
+            raise GraphError('The imported module source is unavailable')
+        return {
+            'source': path.read_text(encoding='utf-8'),
+            'source_path': str(path.relative_to(self.root)),
+            'entry': definition.entry or definition.name,
+        }
     def add_import(self, module, name):
         self.check_idle()
         self.check_disk()
