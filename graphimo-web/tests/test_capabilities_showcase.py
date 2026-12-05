@@ -95,21 +95,22 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             "AdversarialResearch",
             "NotebookGallery",
         }
-        assert len(root["edges"]) == 4
+        assert len(root["edges"]) == 3
         root_positions = {item["function"]: item["position"] for item in root["instances"]}
         assert root_positions["VisionResearch"]["x"] == root_positions["LanguageResearch"]["x"]
         assert root_positions["LanguageResearch"]["x"] == root_positions["AdversarialResearch"]["x"]
         assert root_positions["VisionResearch"]["y"] < root_positions["LanguageResearch"]["y"]
         assert root_positions["LanguageResearch"]["y"] < root_positions["AdversarialResearch"]["y"]
         assert root_positions["VisionResearch"]["x"] < root_positions["NotebookGallery"]["x"]
-        assert root_positions["NotebookGallery"]["x"] < root_positions["compare_labs"]["x"]
-        assert root_positions["NotebookGallery"]["y"] == root_positions["compare_labs"]["y"]
+        assert root_positions["NotebookGallery"]["y"] == root_positions["VisionResearch"]["y"]
+        assert root_positions["NotebookGallery"]["x"] == 330
+        assert root_positions["AdversarialResearch"]["y"] == 535
         rectangles = [
             (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
             for p in root_positions.values()
         ]
-        assert max(rect[2] for rect in rectangles) <= 1200
-        assert max(rect[3] for rect in rectangles) <= 1200
+        assert max(rect[2] for rect in rectangles) <= 720
+        assert max(rect[3] for rect in rectangles) <= 820
         for i, a in enumerate(rectangles):
             for b in rectangles[i + 1 :]:
                 assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
@@ -126,6 +127,17 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             "DigitsMultiTaskMLP",
             "DigitPatchAttention",
         }
+        gallery = scopes.view(groups["NotebookGallery"]["definition"]["scope"])
+        gallery_comparison = next(
+            item for item in gallery["instances"] if item["function"] == "compare_labs"
+        )
+        gallery_display = next(
+            item for item in gallery["instances"] if item["function"] == "interactive_gallery"
+        )
+        assert any(
+            edge["source"] == gallery_display["id"] and edge["target"] == gallery_comparison["id"]
+            for edge in gallery["edges"]
+        )
         assert len(vision["edges"]) >= 10
         vision_packager = next(
             item for item in vision["instances"] if item["function"] == "collect_vision_results"
@@ -165,11 +177,39 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             for item in gallery["instances"]
             if item["definition"]["kind"] == "node"
         }
-        assert set(gallery_nodes) == {"prepare_gallery", "gallery_table", "interactive_gallery"}
+        assert set(gallery_nodes) == {"prepare_gallery", "interactive_gallery", "compare_labs"}
         assert set(gallery_nodes["prepare_gallery"]["bindings"]) == {"vision", "language", "adversarial"}
-        assert set(gallery_nodes["gallery_table"]["bindings"]) == {"gallery_data"}
         assert set(gallery_nodes["interactive_gallery"]["bindings"]) == {"gallery_data"}
-        assert len(gallery["edges"]) == 6
+        assert set(gallery_nodes["compare_labs"]["bindings"]) == {"gallery"}
+        gallery_boundary = next(
+            item for item in gallery["instances"] if item["id"] == "group_outputs"
+        )
+        comparison_edge = next(
+            edge for edge in gallery["edges"]
+            if edge["source"] == gallery_nodes["compare_labs"]["id"]
+            and edge["target"] == "group_outputs"
+        )
+        assert comparison_edge["output"] == 0
+        assert comparison_edge["input"] == "notebook_gallery_2"
+        assert gallery_boundary["bindings"]["notebook_gallery_1"] == gallery_nodes[
+            "interactive_gallery"
+        ]["variable"]
+        assert gallery_boundary["bindings"]["notebook_gallery_2"] == gallery_nodes[
+            "compare_labs"
+        ]["variable"]
+        assert len(gallery["edges"]) == 7
+        gallery_positions = {item["id"]: item["position"] for item in gallery["instances"]}
+        row_ids = [
+            "group_inputs",
+            gallery_nodes["prepare_gallery"]["id"],
+            gallery_nodes["interactive_gallery"]["id"],
+            gallery_nodes["compare_labs"]["id"],
+            "group_outputs",
+        ]
+        row_x = [gallery_positions[ident]["x"] for ident in row_ids]
+        row_y = [gallery_positions[ident]["y"] for ident in row_ids]
+        assert row_x == sorted(row_x)
+        assert len(set(row_y)) == 1
 
         records = [extensions.load(path.stem) for path in extensions.dir.glob("*.json")]
         assert {item["name"] for item in records} == {
@@ -197,7 +237,7 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
             for item in [*vision_training, *language_training]
         )
 
-        comparison = next(item for item in root["instances"] if item["function"] == "compare_labs")
+        comparison = gallery_nodes["compare_labs"]
         assert {item["name"] for item in comparison["definition"]["inputs"]} == {"gallery"}
         assert comparison["definition"]["inputs"][0]["annotation"] == "dict"
     finally:

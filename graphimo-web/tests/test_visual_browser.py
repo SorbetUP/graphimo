@@ -175,13 +175,25 @@ def test_visual_browser(tmp_path):
                 const canvas = document.querySelector('#canvas').getBoundingClientRect();
                 const drawer = document.querySelector('#library').getBoundingClientRect();
                 const nodes = [...document.querySelectorAll('.node')].map(node => node.getBoundingClientRect());
+                const badNodes = [...document.querySelectorAll('.node')].map(node => {
+                    const rect = node.getBoundingClientRect();
+                    return {id: node.id, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom};
+                }).filter(rect => rect.left < canvas.left - 1 || rect.right > drawer.left - 8
+                    || rect.top < canvas.top - 1 || rect.bottom > canvas.bottom + 1);
                 return {
-                    contained: nodes.every(rect => rect.left >= canvas.left - 1 && rect.right <= drawer.left - 8
-                        && rect.top >= canvas.top - 1 && rect.bottom <= canvas.bottom + 1),
+                    contained: badNodes.length === 0,
                     drawerVisible: drawer.width > 0 && drawer.left < innerWidth,
+                    zoom: document.querySelector('#zoom-label').textContent,
+                    worldTransform: document.querySelector('#world').style.transform,
+                    activeDrawer: document.body.dataset.drawer,
+                    canvas: {left: canvas.left, right: canvas.right, top: canvas.top, bottom: canvas.bottom},
+                    drawer: {left: drawer.left, right: drawer.right},
+                    badNodes,
                 };
             }""")
-            assert drawer_fit['drawerVisible'] and drawer_fit['contained'], drawer_fit
+            assert drawer_fit['drawerVisible'] and drawer_fit['contained'], (
+                drawer_fit['activeDrawer'], drawer_fit['zoom'], drawer_fit['worldTransform'], drawer_fit['badNodes']
+            )
             page.locator('#collapse-library').click()
             preview_image = page.locator('#node-' + source['id'] + ' .node-result img')
             expect(preview_image).to_be_visible()

@@ -14,7 +14,9 @@ let viewportKey = null, initialFitPending = false, fitWithDrawer = false, drawer
 let wheelZoomBurst = { at: 0, total: 0, applied: 0 };
 const CARD_WIDTH = 260;
 const MIN_ZOOM = .12;
-const FIT_FILL = 1.08;
+// Leave a little breathing room around the real node bounds. A value above
+// 1 made Fit look fuller, but could tuck tall output cards under the dock.
+const FIT_FILL = .96;
 const isControl = d => /\b(?:ipywidgets|anywidget)\b/.test(d.source || '');
 const visualKind = d => (!d.kind || d.kind === 'node') && isControl(d) ? 'control' : d.kind || 'node';
 
@@ -188,21 +190,37 @@ function fit(reserveDrawer = false) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const n of state.instances) {
         const p = positions[n.id], card = document.getElementById('node-' + n.id);
+        // Prefer rendered dimensions. A resized card can grow beyond its
+        // persisted size when rich output content sets a larger intrinsic
+        // minimum; fitting only the saved rectangle strands that content.
+        const width = Math.max(card?.offsetWidth || 0, nodeSizes[n.id]?.width || 0, CARD_WIDTH);
+        const height = Math.max(card?.offsetHeight || 0, nodeSizes[n.id]?.height || 0, 200);
         minX = Math.min(minX, p.x);
         minY = Math.min(minY, p.y);
-        maxX = Math.max(maxX, p.x + (nodeSizes[n.id]?.width || CARD_WIDTH));
-        maxY = Math.max(maxY, p.y + (nodeSizes[n.id]?.height || card?.offsetHeight || 200));
+        maxX = Math.max(maxX, p.x + width);
+        maxY = Math.max(maxY, p.y + height);
     }
-    // Fit to the drawable area. Explicit Fit still uses the full canvas;
-    // automatically opening a drawer reserves its overlay width so no cards
-    // are hidden behind it.
-    const activeDrawerWidth = reserveDrawer && drawer ? $(drawer).offsetWidth : 0;
-    const left = 32, right = activeDrawerWidth ? activeDrawerWidth + 48 : 32;
-    const w = Math.max(200, innerWidth - left - right), h = Math.max(150, innerHeight - 140);
+    // Fit to the area not covered by floating chrome. Read the actual element
+    // rectangles instead of assuming fixed toolbar/drawer dimensions so this
+    // remains correct at narrow windows and with different drawer contents.
+    const canvasRect = canvas.getBoundingClientRect();
+    const visibleRect = selector => {
+        const element = $(selector);
+        return element && !element.classList.contains('hidden') && element.offsetWidth
+            ? element.getBoundingClientRect() : null;
+    };
+    const projectRect = visibleRect('project-pill');
+    const dockRect = document.querySelector('.dock')?.getBoundingClientRect() || null;
+    const activeDrawerRect = reserveDrawer && drawer ? visibleRect(drawer) : null;
+    const left = canvasRect.left + 32;
+    const right = activeDrawerRect ? activeDrawerRect.left - 20 : canvasRect.right - 32;
+    const top = Math.max(canvasRect.top + 24, (projectRect?.bottom || canvasRect.top + 40) + 16);
+    const bottom = Math.min(canvasRect.bottom - 24, (dockRect?.top || canvasRect.bottom - 40) - 16);
+    const w = Math.max(160, right - left), h = Math.max(120, bottom - top);
     const zoomLimit = reserveDrawer ? 1.0 : 1.1;
     const fill = reserveDrawer ? 1 : FIT_FILL;
     zoom = Math.min(zoomLimit, Math.max(MIN_ZOOM, Math.min(w / (maxX - minX + 60), h / (maxY - minY + 40)) * fill));
-    pan = { x: left + (w - (maxX - minX) * zoom) / 2 - minX * zoom, y: 64 + (h - (maxY - minY) * zoom) / 2 - minY * zoom };
+    pan = { x: left + (w - (maxX - minX) * zoom) / 2 - minX * zoom, y: top + (h - (maxY - minY) * zoom) / 2 - minY * zoom };
     transform();
     fitWithDrawer = reserveDrawer && !!drawerCameraRestore;
     if (!reserveDrawer)

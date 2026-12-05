@@ -459,7 +459,7 @@ def create(folder: str | Path) -> Path:
             (
                 gallery,
                 "NotebookGallery",
-                ["prepare_gallery", "gallery_table", "interactive_gallery"],
+                ["prepare_gallery", "interactive_gallery", "compare_labs"],
                 "vision: dict, language: dict, adversarial: dict",
             ),
         ]:
@@ -620,32 +620,37 @@ def create(folder: str | Path) -> Path:
         )
 
         gallery_prepare = _add(sm, gallery["scope"], "prepare_gallery", 70, 110)
-        gallery_table_node = _add(sm, gallery["scope"], "gallery_table", 420, 20)
         gallery_node = _add(sm, gallery["scope"], "interactive_gallery", 420, 360)
+        comparison_node = _add(sm, gallery["scope"], "compare_labs", 760, 360)
         for index, input_name in enumerate(["vision", "language", "adversarial"]):
             _connect(sm, gallery["scope"], "group_inputs", gallery_prepare, input_name, index)
         _connect(sm, gallery["scope"], gallery_prepare, gallery_node, "gallery_data")
-        _connect(sm, gallery["scope"], gallery_prepare, gallery_table_node, "gallery_data")
+        _connect(sm, gallery["scope"], gallery_node, comparison_node, "gallery")
+        gallery_instances = sm.view(gallery["scope"])["instances"]
         gvar = next(
-            n["variable"] for n in sm.view(gallery["scope"])["instances"] if n["id"] == gallery_node
+            n["variable"] for n in gallery_instances if n["id"] == gallery_node
         )
-        sm.edit(gallery["scope"], "return", {"expression": gvar})
+        comparison_var = next(n["variable"] for n in gallery_instances if n["id"] == comparison_node)
+        sm.edit(gallery["scope"], "return", {"expression": f"({gvar}, {comparison_var})"})
+        # Keep both the rich interactive gallery and its full-precision table
+        # available as actual Group outputs. The comparison is not a side node.
+        _connect(sm, gallery["scope"], comparison_node, "group_outputs", "notebook_gallery_2")
         _layout(
             sm,
             gallery["scope"],
             sm.view(gallery["scope"]),
             {
-                "group_inputs": (-250, 130),
-                gallery_prepare: (70, 100),
-                gallery_table_node: (410, 20),
-                gallery_node: (410, 360),
-                "group_outputs": (800, 200),
+                "group_inputs": (-200, 190),
+                gallery_prepare: (70, 190),
+                gallery_node: (350, 190),
+                comparison_node: (630, 190),
+                "group_outputs": (910, 190),
             },
         )
-        sm.layout(gallery["scope"], gallery_table_node, 410, 20, width=360, height=310)
 
-        # Root comparison receives all group outputs through visible connections.
-        compare = p.edit("add", {"function": "compare_labs", "x": 720, "y": 580})["id"]
+        # All three experiment Groups feed the Gallery directly. The full-
+        # precision comparator is a real Python node inside the Gallery Group,
+        # keeping the root canvas compact without hiding the capability.
         _connect_root = p.edit
         for group_id, input_name in [
             (vision["instance"], "vision"),
@@ -661,19 +666,13 @@ def create(folder: str | Path) -> Path:
                     "output": 0,
                 },
             )
-        _connect_root(
-            "connect",
-            {"source": gallery["instance"], "target": compare, "input": "gallery", "output": 0},
-        )
         for item, x, y, w, h in [
-            # A three-column presentation separates sources, rich Gallery
-            # output, and model comparison. The Gallery has enough height for
-            # its inline plots while the connected comparator stays beside it.
-            (vision["instance"], 40, 40, 260, 230),
-            (language["instance"], 40, 330, 260, 230),
-            (adversarial["instance"], 40, 620, 260, 230),
-            (gallery["instance"], 380, 330, 420, 860),
-            (compare, 840, 330, 330, 400),
+            # A compact two-column layout preserves all visible research
+            # branches while letting Fit remain useful with Library open.
+            (vision["instance"], 30, 35, 260, 230),
+            (language["instance"], 30, 285, 260, 230),
+            (adversarial["instance"], 30, 535, 260, 230),
+            (gallery["instance"], 330, 35, 380, 780),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:
@@ -690,7 +689,6 @@ def create(folder: str | Path) -> Path:
     (folder / "run_showcase_python.py").write_text(
         f"""import IPython.display
 
-from capabilities_nodes import compare_labs
 from groups.{group_modules["VisionResearch"]} import VisionResearch
 from groups.{group_modules["LanguageResearch"]} import LanguageResearch
 from groups.{group_modules["AdversarialResearch"]} import AdversarialResearch
@@ -703,8 +701,8 @@ IPython.display.display = lambda *args, **kwargs: None
 vision = VisionResearch()
 language = LanguageResearch()
 gan = AdversarialResearch()
-gallery = NotebookGallery(vision=vision, language=language, adversarial=gan)
-print(compare_labs(gallery=gallery).to_string(index=False))
+gallery, comparison = NotebookGallery(vision=vision, language=language, adversarial=gan)
+print(comparison.to_string(index=False))
 """,
         encoding="utf-8",
     )
