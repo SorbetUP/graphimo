@@ -609,8 +609,9 @@ function renderNodes() {
             safeAction('run', { id: n.id, parallel });
         });
         if (d.kind === 'group' || d.kind === 'meta') {
-            const open = iconButton(el('button', 'node-open'), 'arrow', 'Open ' + d.kind);
-            open.title = 'Open ' + d.kind;
+            const openLabel = d.kind === 'meta' ? 'Open model graph for ' + displayName : 'Open ' + d.kind;
+            const open = iconButton(el('button', 'node-open'), d.kind === 'meta' ? 'metablock' : 'arrow', openLabel);
+            open.title = openLabel;
             open.onclick = e => {
                 e.stopPropagation();
                 openNested(n);
@@ -618,9 +619,11 @@ function renderNodes() {
             quick.append(open);
         }
         if (d.kind !== 'boundary') quick.append(run);
-        const inspect = iconButton(el('button'), 'code', 'Open code for ' + displayName);
-        inspect.onclick = e => { e.stopPropagation(); openBlockCode(n.id); };
-        quick.append(inspect);
+        if (d.kind !== 'meta') {
+            const inspect = iconButton(el('button'), 'code', 'Open code for ' + displayName);
+            inspect.onclick = e => { e.stopPropagation(); openBlockCode(n.id); };
+            quick.append(inspect);
+        }
         if (d.kind !== 'boundary') {
             const remove = iconButton(el('button', 'danger'), 'trash', 'Delete ' + displayName);
             remove.disabled = state.busy;
@@ -802,6 +805,11 @@ function renderInspector(force = false) {
         c.append(el('p', 'hint code-message', 'Group boundary code is defined by the group interface.'));
         return;
     }
+    if (n.definition.kind === 'meta') {
+        c.append(el('p', 'hint code-message', 'This PyTorch block is authored as a layer graph. Edit its layers in the model graph; the Python module is generated from that graph.'));
+        c.append(button('Open PyTorch layer graph', () => openNested(n), state.busy, 'primary'));
+        return;
+    }
     if (n.definition.imported) {
         if (n.definition.kind === 'group' && n.definition.source) {
             const copyMessage = n.definition.editable_copy
@@ -962,6 +970,10 @@ async function saveBlockCode() {
 async function openBlockCode(id) {
     const n = state?.instances.find(x => x.id === id);
     if (!n) return;
+    if (n.definition.kind === 'meta') {
+        await openNested(n);
+        return;
+    }
     selected = id;
     selectedIds = new Set([id]);
     codeTarget = id;

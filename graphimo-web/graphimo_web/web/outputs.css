@@ -402,10 +402,12 @@
 
 .meta-layer .port-row.incoming-right.outgoing-left .port.input {
     grid-column: 2;
+    grid-row: 1;
 }
 
 .meta-layer .port-row.incoming-right.outgoing-left .port.output.outgoing-left {
     grid-column: 1;
+    grid-row: 1;
 }
 
 .meta-layer .port.input.incoming-right {

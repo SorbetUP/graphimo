@@ -66,7 +66,10 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
 
             meta = page.locator('.node[data-kind="meta"]')
             expect(meta).to_have_count(1)
-            meta.locator('.node-header strong').dblclick()
+            expect(meta.get_by_role('button', name='Open code for build_ShortcutAttention')).to_have_count(0)
+            meta.hover()
+            expect(meta.locator('.node-open')).to_have_attribute('aria-label', 'Open model graph for build_ShortcutAttention')
+            meta.locator('.node-open').click()
             expect(page.locator('#meta-dialog')).to_be_visible()
 
             shortcut = page.get_by_role('button', name='Open layer graph · attention')
@@ -81,6 +84,24 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             page.locator('#meta-library').click()
             expect(page.locator('#meta-left')).to_be_visible()
             page.wait_for_function("() => new Set([...document.querySelectorAll('.meta-layer')].map(card => card.style.left)).size === 4")
+            shape_label_collisions = page.evaluate("""() => {
+                const collisions = [];
+                for (const card of document.querySelectorAll('.meta-layer:not(.focus-hidden)')) {
+                    const shape = card.querySelector('.layer-shape');
+                    if (!shape) continue;
+                    const a = shape.getBoundingClientRect();
+                    for (const label of card.querySelectorAll('.port-name')) {
+                        const b = label.getBoundingClientRect();
+                        const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                        const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+                        if (overlapX > 1 && overlapY > 1)
+                            collisions.push({element: card.dataset.element, port: label.textContent,
+                                overlap: `${overlapX.toFixed(1)}x${overlapY.toFixed(1)}`});
+                    }
+                }
+                return collisions;
+            }""")
+            assert not shape_label_collisions, f"Layer shape overlaps its own port label(s): {shape_label_collisions}"
             panel_layout = page.evaluate("""() => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
                 const cards = [...document.querySelectorAll('.meta-layer')].map(card => card.getBoundingClientRect());
