@@ -134,21 +134,25 @@ def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path
         assert root_positions["LanguageResearch"]["x"] == root_positions["AdversarialResearch"]["x"]
         assert root_positions["VisionResearch"]["y"] < root_positions["LanguageResearch"]["y"]
         assert root_positions["LanguageResearch"]["y"] < root_positions["AdversarialResearch"]["y"]
-        assert root_positions["AdversarialResearch"]["y"] - root_positions["LanguageResearch"]["y"] == 270
+        assert root_positions["LanguageResearch"]["y"] - root_positions["VisionResearch"]["y"] == 300
+        assert root_positions["AdversarialResearch"]["y"] - root_positions["LanguageResearch"]["y"] == 300
         assert root_positions["NotebookGallery"]["x"] > root_positions["VisionResearch"]["x"]
-        assert root_positions["NotebookGallery"]["y"] == 270, "the Gallery is centered beside the source column"
+        assert root_positions["NotebookGallery"]["y"] == 250, "the Gallery is centered beside the source column"
         assert root_positions["NotebookGallery"]["x"] - (
             root_positions["VisionResearch"]["x"]
             + root_positions["VisionResearch"]["width"]
         ) == 100, "the Gallery follows the source column with a clear gutter"
         assert root_positions["NotebookGallery"]["width"] == 560
-        assert root_positions["NotebookGallery"]["height"] == 400
+        assert root_positions["VisionResearch"]["height"] == 260
+        assert root_positions["LanguageResearch"]["height"] == 260
+        assert root_positions["AdversarialResearch"]["height"] == 260
+        assert root_positions["NotebookGallery"]["height"] == 460
         rectangles = [
             (p["x"], p["y"], p["x"] + p["width"], p["y"] + p["height"])
             for p in root_positions.values()
         ]
         assert max(rect[2] for rect in rectangles) <= 1000
-        assert max(rect[3] for rect in rectangles) <= 850
+        assert max(rect[3] for rect in rectangles) <= 950
         for i, a in enumerate(rectangles):
             for b in rectangles[i + 1 :]:
                 assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]

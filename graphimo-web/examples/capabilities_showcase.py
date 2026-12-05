@@ -676,13 +676,13 @@ def create(folder: str | Path) -> Path:
             # Read the root graph as a parallel research column feeding one
             # Gallery column. Preserve the source/port order so the three
             # incoming provenance cables fan without crossing.
-            (vision["instance"], 30, 50, 260, 230),
-            (language["instance"], 30, 320, 260, 230),
-            (adversarial["instance"], 30, 590, 260, 230),
-            # Center the output card beside the three branches. Its bounded
-            # preview stays scrollable/expandable while the taller overall
-            # composition uses more of the available canvas height.
-            (gallery["instance"], 390, 270, 560, 400),
+            (vision["instance"], 30, 50, 260, 260),
+            (language["instance"], 30, 350, 260, 260),
+            (adversarial["instance"], 30, 650, 260, 260),
+            # Center the output card beside the source column. Taller previews
+            # expose more training plots and Gallery content directly on the
+            # canvas, while retaining the full-output view for larger results.
+            (gallery["instance"], 390, 250, 560, 460),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:
