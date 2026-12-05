@@ -203,10 +203,25 @@ def test_visual_browser(tmp_path):
             }""")
             page.locator('#node-' + source['id'] + ' .node-expand').click()
             expect(page.locator('#result-dialog')).to_be_visible()
+            result_geometry = page.locator('#result-dialog').evaluate("el => ({dialog: el.getBoundingClientRect().toJSON(), body: el.querySelector('#result-body').getBoundingClientRect().toJSON(), bodyScroll: el.querySelector('#result-body').scrollHeight})")
+            assert result_geometry['dialog']['width'] >= page.evaluate('innerWidth') * .94, result_geometry
+            assert result_geometry['dialog']['height'] >= page.evaluate('innerHeight') * .9, result_geometry
+            assert result_geometry['body']['height'] > 0 and result_geometry['body']['height'] < result_geometry['dialog']['height'], result_geometry
+            assert page.locator('#result-dialog .node-result').evaluate(
+                "el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 2"
+            )
             assert page.locator('#result-dialog .node-result img').evaluate(
                 "el => Number.parseFloat(getComputedStyle(el).maxHeight) <= innerHeight * .7 + 1"
             )
             page.locator('#result-close').click()
+            page.set_viewport_size({'width': 701, 'height': 912})
+            page.locator('#node-' + source['id'] + ' .node-expand').click()
+            expect(page.locator('#result-dialog')).to_be_visible()
+            assert page.locator('#result-dialog .node-result').evaluate(
+                "el => getComputedStyle(el).display !== 'grid'"
+            )
+            page.locator('#result-close').click()
+            page.set_viewport_size({'width': 1440, 'height': 900})
             node = page.locator('#node-' + target['id'])
             expect(node.locator('.node-heading small')).to_have_count(0)
             expect(node.locator('.node-status')).to_have_count(0)

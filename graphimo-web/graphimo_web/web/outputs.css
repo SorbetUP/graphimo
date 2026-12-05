@@ -195,13 +195,21 @@
 }
 
 .result-dialog {
-    width: min(1050px,94vw);
+    width: min(1360px,96vw);
+    height: min(94vh,1050px);
+    max-height: 94vh;
+}
+
+.result-dialog[open] {
+    display: flex;
+    flex-direction: column;
 }
 
 #result-body {
-    padding: 16px;
+    flex: 1;
+    min-height: 0;
+    padding: clamp(12px,1.5vw,20px);
     overflow: auto;
-    max-height: 78vh;
 }
 
 .result-dialog .node-result {
@@ -230,6 +238,29 @@
 
 .result-dialog .table-toolbar button {
     font-size: 12px;
+}
+
+@media (min-width: 1040px) {
+    .result-dialog .node-result {
+        display: grid;
+        grid-template-columns: repeat(2,minmax(0,1fr));
+        align-items: start;
+        gap: 12px;
+    }
+
+    .result-dialog .node-result > .table-view,
+    .result-dialog .node-result > .notebook-html,
+    .result-dialog .node-result > .mime-output:has(img) {
+        grid-column: 1 / -1;
+    }
+
+    .result-dialog .node-result > .mime-output:has(.js-plotly-plot) {
+        grid-column: 1;
+    }
+
+    .result-dialog .node-result > .mime-output:has(.js-plotly-plot) + .mime-output {
+        grid-column: 2;
+    }
 }
 
 .meta-left, .meta-right {
