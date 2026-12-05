@@ -607,6 +607,8 @@ function render(fit = false) {
             outlet.append(el('span', 'port-name', port.name), portHandle(e, 'out', port));
             card.append(outlet);
         }
+        if (bottomOutputs.length && e.output_shape)
+            card.classList.add('has-bottom-socket');
         if (e.output_shape)
             card.append(el('div', 'layer-shape', shapeLabel(e.output_shape)));
         if (e.group_id)

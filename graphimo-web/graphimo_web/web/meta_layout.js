@@ -40,6 +40,7 @@ export function assignMetaPositions(model, viewportWidth, cache = {}) {
     const wrapColumns = maxDepth >= 10
         ? viewportWidth < 480 ? 2 : viewportWidth < 900 ? 3 : viewportWidth < 1240 ? 4 : 5
         : 0;
+    const columnStep = wrapColumns >= 5 ? 320 : 282;
     const bandRows = {}, bandTop = {};
     if (wrapColumns) {
         for (const [depth, count] of Object.entries(counts)) {
@@ -59,11 +60,11 @@ export function assignMetaPositions(model, viewportWidth, cache = {}) {
         const depth = depths[element.id], row = rows[depth] || 0;
         rows[depth] = row + 1;
         const rowStep = compactBranchedFlow ? 164 : wrapColumns === 3 ? 132 : 160;
-        let automatic = { x: 22 + depth * 282, y: 25 + row * rowStep };
+        let automatic = { x: 22 + depth * columnStep, y: 25 + row * rowStep };
         if (wrapColumns) {
             const band = Math.floor(depth / wrapColumns), slot = depth % wrapColumns;
             const column = band % 2 ? wrapColumns - 1 - slot : slot;
-            automatic = { x: 22 + column * 282, y: bandTop[band] + row * rowStep };
+            automatic = { x: 22 + column * columnStep, y: bandTop[band] + row * rowStep };
         }
         position(element, automatic);
     }

@@ -89,6 +89,11 @@ def test_gallery_shows_interactive_curve_and_control_before_long_gan_figure():
     assert display_arguments.index("VBox([slider, label])") < display_arguments.index("gallery_data['gan_figure']")
     assert 'label.value = f"Measured curve · ε=' in NODE_SOURCE
     assert "the comparison table is a fixed run snapshot from the original FGSM evaluation" in NODE_SOURCE
+    assert "HTML MIME · local and sanitized by the renderer" not in NODE_SOURCE
+    assert "Research snapshot" in NODE_SOURCE
+    assert "Research snapshot</strong>'" in NODE_SOURCE
+    assert "· {len(rows)} connected experiment runs" in NODE_SOURCE
+    assert "{len(rows)} connected experiment runs" in NODE_SOURCE
 
 
 def test_capabilities_showcase_keeps_real_groups_and_pytorch_metablocks(tmp_path):

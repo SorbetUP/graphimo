@@ -242,6 +242,7 @@ assert.equal(p.q_proj_split.y, p.q_proj.y, 'projection and split preserve the Q 
 assert.equal(p.k_proj_split.y, p.k_proj.y, 'projection and split preserve the K lane');
 assert.equal(p.v_proj_split.y, p.v_proj.y, 'projection and split preserve the V lane');
 assert.notEqual(p.q_proj_split.x, p.q_proj.x, 'operators advance across the folded stage');
+assert.equal(p.q_proj_split.x - p.q_proj.x, 320, 'wide attention layouts reserve an extra port-and-cable gutter');
 assert.equal(p.q_scale.x, p.k_transpose.x, 'Q and K transforms share the next stage column');
 assert.ok(p.q_scale.y < p.k_transpose.y, 'Q/K transform order remains stable');
 const qk = graph.elements.find(element => element.id === 'qk_matmul');

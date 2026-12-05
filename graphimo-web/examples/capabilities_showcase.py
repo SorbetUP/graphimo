@@ -329,7 +329,13 @@ def interactive_gallery(gallery_data: dict):
     rows = gallery_data["rows"]
     curve = gallery_data["robustness_curve"]
     display(Markdown("## Interactive experiment gallery\n**Real outputs and a live FGSM control from connected research runs.** The slider reads the measured robustness curve; the comparison table is a fixed run snapshot from the original FGSM evaluation."))
-    display(HTML('<div style="padding:8px;border-left:3px solid #67d3b3">HTML MIME · local and sanitized by the renderer</div>'))
+    display(HTML(
+        '<div style="padding:10px 12px;border:1px solid #33443f;border-left:3px solid #67d3b3;'
+        'border-radius:8px;background:#17211f">'
+        '<strong style="display:block;color:#e8f4ef">Research snapshot</strong>'
+        f'<span style="color:#a7b9b1">· {len(rows)} connected experiment runs · digits and synthetic tokens</span>'
+        '</div>'
+    ))
     display(Latex(r"\mathcal{L}=\mathcal{L}_{task}+\lambda\mathcal{L}_{reconstruction}"))
     try:
         import plotly.graph_objects as go

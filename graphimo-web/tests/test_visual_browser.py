@@ -471,6 +471,14 @@ def test_visual_browser(tmp_path):
             assert aligned_ports['labelDelta'] <= 1, aligned_ports
             assert aligned_ports['outputLabel'] == aligned_ports['outputPort'], aligned_ports
             assert aligned_ports['outputLabelDelta'] <= 1, aligned_ports
+            bottom_shape_clearance = page.evaluate("""() => [...document.querySelectorAll('.meta-layer.has-bottom-socket')].map(card => {
+                const shape = card.querySelector('.layer-shape')?.getBoundingClientRect();
+                const label = card.querySelector('.meta-bottom-socket .port-name')?.getBoundingClientRect();
+                return {element: card.dataset.element, shapeBottom: shape?.bottom, labelTop: label?.top,
+                    separated: !shape || !label || shape.bottom <= label.top + 1};
+            })""")
+            assert bottom_shape_clearance, 'the visual fixture exercises bottom sockets with tensor metadata'
+            assert all(item['separated'] for item in bottom_shape_clearance), bottom_shape_clearance
             meta_overlaps = page.evaluate("""() => {
                 const cards = [...document.querySelectorAll('.meta-layer')].map(el => ({
                     id: el.dataset.element, x: parseFloat(el.style.left), y: parseFloat(el.style.top),

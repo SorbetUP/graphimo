@@ -509,6 +509,12 @@
     overflow-wrap: anywhere;
 }
 
+/* A bottom-facing output label sits inside the card above its socket. Keep
+   tensor metadata out of that reserved strip instead of painting over it. */
+.meta-layer.has-bottom-socket .layer-shape {
+    margin-bottom: 16px;
+}
+
 .meta-right pre {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
