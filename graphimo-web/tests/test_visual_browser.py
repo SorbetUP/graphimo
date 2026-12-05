@@ -528,16 +528,23 @@ def test_visual_browser(tmp_path):
             expect(page.locator('#meta-right')).to_contain_text('shape batch × 48 · float32')
             expect(page.locator('#meta-right')).to_be_visible()
             panel_zoom = float(page.locator('#meta-zoom-level').inner_text().removesuffix('%'))
-            assert panel_zoom <= fitted_zoom + 1, (fitted_zoom, panel_zoom)
-            all_panel_layers_fit = page.evaluate("""() => {
+            assert panel_zoom >= fitted_zoom - 1, (fitted_zoom, panel_zoom)
+            selected_layer_fits = page.evaluate("""() => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
-                return [...document.querySelectorAll('.meta-layer')].every(el => {
-                    const r = el.getBoundingClientRect();
-                    return r.left >= work.left - 1 && r.right <= work.right + 1
-                        && r.top >= work.top + 59 && r.bottom <= work.bottom - 55;
-                });
+                const selected = document.querySelector('.meta-layer.active');
+                const r = selected.getBoundingClientRect();
+                return r.left >= work.left - 1 && r.right <= work.right + 1
+                    && r.top >= work.top + 59 && r.bottom <= work.bottom - 55
+                    && document.querySelectorAll('.meta-layer').length > 30;
             }""")
-            assert all_panel_layers_fit
+            assert selected_layer_fits
+            page.locator('#meta-fit').click()
+            page.wait_for_function("""() => [...document.querySelectorAll('.meta-layer')].every(el => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const r = el.getBoundingClientRect();
+                return r.left >= work.left - 1 && r.right <= work.right + 1
+                    && r.top >= work.top + 59 && r.bottom <= work.bottom - 55;
+            })""")
             panel_layer_bounds = page.evaluate("""() => {
                 const work = document.querySelector('.meta-work').getBoundingClientRect();
                 const r = document.querySelector('.meta-layer.active').getBoundingClientRect();

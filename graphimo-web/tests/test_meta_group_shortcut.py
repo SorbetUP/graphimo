@@ -105,7 +105,7 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
                     dialog.dismiss()
 
             page.on('dialog', accept_inspection_dialog)
-            page.get_by_role('button', name='Inspect live model').click()
+            page.locator('#meta-inspect-live').click()
             assert prompt_defaults == ['[2,8,32]', 'float32'], (
                 prompt_defaults,
                 page.locator('#meta-error').inner_text(),
@@ -138,6 +138,29 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             expect(page.locator('.meta-layer .port-name[title="left"]').first).to_have_attribute('aria-label', 'Input left')
             page.locator('#meta-fit').click()
             page.wait_for_function("() => new Set([...document.querySelectorAll('.meta-layer')].map(card => card.style.left)).size === 5")
+            initial_zoom = page.evaluate("() => Number(document.querySelector('#meta-zoom-level').textContent.replace('%',''))")
+            page.locator('.meta-layer').first.click()
+            expect(page.locator('#meta-right')).to_be_visible()
+            layer_visibility = page.evaluate("""() => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const selected = document.querySelector('.meta-layer.active').getBoundingClientRect();
+                return {
+                    zoom: Number(document.querySelector('#meta-zoom-level').textContent.replace('%','')),
+                    selectedFits: selected.left >= work.left - 1 && selected.right <= work.right + 1
+                        && selected.top >= work.top + 59 && selected.bottom <= work.bottom - 55,
+                    count: document.querySelectorAll('.meta-layer').length,
+                };
+            }""")
+            assert layer_visibility['zoom'] >= initial_zoom - 1, layer_visibility
+            assert layer_visibility['selectedFits'] and layer_visibility['count'] == 17, layer_visibility
+            page.locator('#meta-fit').click()
+            page.wait_for_function("""() => [...document.querySelectorAll('.meta-layer')].every(card => {
+                const work = document.querySelector('#meta-work').getBoundingClientRect();
+                const rect = card.getBoundingClientRect();
+                return rect.left >= work.left - 1 && rect.right <= work.right + 1
+                    && rect.top >= work.top + 59 && rect.bottom <= work.bottom - 55;
+            })""")
+            page.locator('#meta-inspector').click()
             page.locator('#meta-library').click()
             expect(page.locator('#meta-left')).to_be_visible()
             page.wait_for_function("() => new Set([...document.querySelectorAll('.meta-layer')].map(card => card.style.left)).size === 4")
@@ -341,7 +364,6 @@ def test_nested_meta_runtime_actions_keep_the_root_group_owner(tmp_path):
             expect(meta_node).to_be_visible()
             meta_node.hover()
             meta_node.locator('.node-open').click()
-            page.locator('#meta-inspector').click()
 
             prompts = []
 
@@ -353,7 +375,9 @@ def test_nested_meta_runtime_actions_keep_the_root_group_owner(tmp_path):
                     dialog.dismiss()
 
             page.on('dialog', accept_prompts)
-            page.get_by_role('button', name='Inspect live model').click()
+            expect(page.locator('#meta-right')).to_be_hidden()
+            expect(page.locator('#meta-inspect-live')).to_be_visible()
+            page.locator('#meta-inspect-live').click()
             expect(page.locator('#meta-code-title')).to_have_text('Live model inspection')
             assert inspections[0]['id'] == model['id'], inspections
             assert inspections[0]['instance'] == {
@@ -364,8 +388,14 @@ def test_nested_meta_runtime_actions_keep_the_root_group_owner(tmp_path):
                 'instance': model['instance'],
             }, inspections
             page.locator('#meta-code-close').click()
+            page.locator('#meta-inspector').click()
             page.get_by_role('button', name='Run outer model block').click()
             assert outer_run_requests == [{'id': group['instance'], 'force': True}], outer_run_requests
+            page.evaluate("""async id => {
+                const { openMeta } = await import('/assets/meta.js');
+                await openMeta(id, null, () => {}, () => {});
+            }""", model['id'])
+            expect(page.locator('#meta-inspect-live')).to_be_hidden()
             browser.close()
     finally:
         process.terminate()

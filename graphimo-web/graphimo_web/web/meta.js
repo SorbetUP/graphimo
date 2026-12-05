@@ -73,6 +73,18 @@ function fitLayers() {
     applyCamera();
     requestAnimationFrame(redrawEdges);
 }
+function centerLayerInWork(elementId) {
+    const card = [...document.querySelectorAll('.meta-layer')]
+        .find(item => item.dataset.element === elementId);
+    if (!card) return false;
+    const work = $('meta-work');
+    const x = (Number.parseFloat(card.style.left) || 0) + card.offsetWidth / 2;
+    const y = (Number.parseFloat(card.style.top) || 0) + card.offsetHeight / 2;
+    cameraX = work.clientWidth / 2 - x * cameraScale;
+    cameraY = work.clientHeight / 2 - META_TOP_INSET - y * cameraScale;
+    applyCamera();
+    return true;
+}
 function cameraNeedsFit() {
     const work = $('meta-work');
     const safe = work.getBoundingClientRect();
@@ -108,6 +120,22 @@ function showMetaDrawer(name, preserveCamera = true) {
         }
         if (currentName === name && !reflowed)
             return;
+        if (name === 'inspector') {
+            if (!currentName && !drawerCameraRestore) {
+                drawerCameraRestore = {
+                    scale: cameraScale,
+                    x: cameraX,
+                    y: cameraY,
+                    interaction: cameraInteraction,
+                };
+            }
+            if (!centerLayerInWork(selected)) {
+                cameraX = work.clientWidth / 2 - centerX * cameraScale;
+                cameraY = work.clientHeight / 2 - META_TOP_INSET - centerY * cameraScale;
+                applyCamera();
+            }
+            return;
+        }
         if (reflowed) {
             if (name) {
                 if (!currentName && !drawerCameraRestore) {
@@ -223,6 +251,8 @@ export async function openMeta(id, instance, notify, refresh) {
     pending = null;
     focusIds = null;
     model = await request('meta/view', { id });
+    $('meta-inspect-live').classList.toggle('hidden', !owner || !!model.unavailable);
+    $('meta-inspect-live').hidden = !owner || !!model.unavailable;
     cameraScale = 1;
     cameraX = 0;
     cameraY = 0;
@@ -702,6 +732,22 @@ function defaultInspectInput(modelView) {
         : [2, 4];
     return { shape, dtype: input.dtype || 'float32' };
 }
+async function inspectLiveModel() {
+    const suggested = defaultInspectInput(model);
+    const shape = prompt('Input shape (JSON array)', JSON.stringify(suggested.shape));
+    if (!shape)
+        return;
+    const dtype = prompt('Input dtype', suggested.dtype);
+    if (!dtype)
+        return;
+    try {
+        const result = await request('meta/inspect', { id: model.id, instance: owner, options: { shape: JSON.parse(shape), dtype, torchlens: confirm('Also attempt TorchLens tracing (optional package)?') } });
+        showCodeDocument('Live model inspection', JSON.stringify(result, null, 2), 'graphimo-runtime-inspection.json');
+    }
+    catch (e) {
+        onChange(e.message, true);
+    }
+}
 function renderInspector(right) {
     right.replaceChildren();
     const e = model.elements?.find(x => x.id === selected);
@@ -763,28 +809,14 @@ function renderInspector(right) {
             catch (e) {
                 onChange(e.message, true);
             }
-        }), button('Inspect live model', async () => {
-            const suggested = defaultInspectInput(model);
-            const shape = prompt('Input shape (JSON array)', JSON.stringify(suggested.shape));
-            if (!shape)
-                return;
-            const dtype = prompt('Input dtype', suggested.dtype);
-            if (!dtype)
-                return;
-            try {
-                const result = await request('meta/inspect', { id: model.id, instance: owner, options: { shape: JSON.parse(shape), dtype, torchlens: confirm('Also attempt TorchLens tracing (optional package)?') } });
-                showCodeDocument('Live model inspection', JSON.stringify(result, null, 2), 'graphimo-runtime-inspection.json');
-            }
-            catch (e) {
-                onChange(e.message, true);
-            }
-        }));
+        }), button('Inspect live model', inspectLiveModel));
     }
 }
 $('meta-close').onclick = () => $('meta-dialog').close();
 $('meta-undo').onclick = () => edit('undo');
 $('meta-redo').onclick = () => edit('redo');
 $('meta-materialize').onclick = () => edit('materialize');
+$('meta-inspect-live').onclick = inspectLiveModel;
 $('meta-fit').onclick = fitByUser;
 $('meta-zoom-out').onclick = () => setCameraScale(cameraScale / 1.2);
 $('meta-zoom-in').onclick = () => setCameraScale(cameraScale * 1.2);
