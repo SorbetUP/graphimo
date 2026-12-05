@@ -107,6 +107,18 @@ def test_meta_generate_run_edit_and_inspect(project):
     assert m.inspect(mid, i, {'shape': [2, 4]})['parameters'] > result['parameters']
     assert 'graphimo_web' not in m.module_path(m.load(mid)).read_text()
 
+def test_attention_metablock_inspects_its_declared_three_dimensional_input(project):
+    pytest.importorskip('torch')
+    m=ExtensionManager(project)
+    created=m.create('pytorch.model', 'Attention', {'template':'self_attention'})
+    view=m.view(created['id'])
+    assert view['outer']['inputs'][0]['shape'] == ('batch', 'seq_len', 'd_model')
+    run(project, created['instance'])
+    result=m.inspect(created['id'], created['instance'], {'shape':[2, 8, 32], 'dtype':'float32'})
+    assert result['input']['shape'] == [2, 8, 32]
+    assert result['output']['output']['shape'] == [2, 8, 32]
+    assert result['layers'], result
+
 def test_notebook_outputs_and_restore(project):
     p=project
     s='''# graphimo:node\ndef rich():\n    from IPython.display import display, Markdown, HTML, Latex\n    display(Markdown("**bold**"))\n    display(HTML("<b>html</b>"))\n    display(Latex(r"$x^2$"))\n    h=display("before",display_id=True)\n    h.update("after")\n    print("log")\n    return 7\n\n'''+TEMPLATE

@@ -3,9 +3,12 @@
 import ast
 import subprocess
 import sys
+from io import BytesIO
+from zipfile import ZipFile
 
 from graphimo_web.extensions import ExtensionManager
 from graphimo_web.project import Project
+from graphimo_web.python_export import python_project_archive
 from graphimo_web.scopes import ScopeManager
 from examples.capabilities_showcase import NODE_SOURCE, create
 
@@ -318,5 +321,24 @@ def test_capabilities_showcase_ordinary_python_runs_are_deterministic(tmp_path):
     assert "MSE 0.1687 · n=8" in plain_python
     assert "Tok 0.2812 · PPL" in plain_python
     assert "G 1.5831 · real" in plain_python
+
+    project = Project(script)
+    try:
+        exported = python_project_archive(project)
+    finally:
+        project.close()
+    portable_root = tmp_path / "portable-export"
+    with ZipFile(BytesIO(exported)) as archive:
+        archive.extractall(portable_root)
+    portable_runner = portable_root / "run_showcase_python.py"
+    portable_output = subprocess.run(
+        [sys.executable, str(portable_runner)],
+        cwd=portable_root,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    ).stdout
+    assert portable_output == plain_python
     assert "GAN · digits" in plain_python
     assert "<IPython.core.display" not in plain_python

@@ -342,6 +342,12 @@ function reflowMetaLayout() {
 function portId(e, k, p) {
     return `meta-${e}-${k}-${p}`;
 }
+function portName(port, direction) {
+    const label = el('span', 'port-name', port.name);
+    label.title = port.name;
+    label.setAttribute('aria-label', `${direction} ${port.name}`);
+    return label;
+}
 function portHandle(e, kind, port) {
     const handle = el('button', 'handle ' + kind + (pending?.id === e.id && pending?.port === port.name ? ' pending' : ''));
     handle.id = portId(e.id, kind, port.name);
@@ -636,7 +642,7 @@ function render(fit = false) {
                     + (outputFromLeft && k === 'out' ? ' outgoing-left' : '')
                 );
                 const h = portHandle(e, k, port);
-                row.append(el('span', 'port-name', port.name), h);
+                row.append(portName(port, k === 'in' ? 'Input' : 'Output'), h);
                 ports.append(row);
             }
             card.append(ports);
@@ -644,12 +650,12 @@ function render(fit = false) {
         for (const [slot, { port }] of topInputs.entries()) {
             const socket = el('div', 'meta-top-socket');
             socket.style.left = `calc(var(--card-width) * ${(slot + 1) / (topInputs.length + 1)})`;
-            socket.append(el('span', 'port-name', port.name), portHandle(e, 'in', port));
+            socket.append(portName(port, 'Input'), portHandle(e, 'in', port));
             card.append(socket);
         }
         for (const { port } of bottomOutputs) {
             const outlet = el('div', 'meta-bottom-socket');
-            outlet.append(el('span', 'port-name', port.name), portHandle(e, 'out', port));
+            outlet.append(portName(port, 'Output'), portHandle(e, 'out', port));
             card.append(outlet);
         }
         if (bottomOutputs.length && e.output_shape)
@@ -679,6 +685,22 @@ function shapeLabel(value) {
     const dimensions = shape.map(item => typeof item === 'object' && item !== null ? item.expr ?? '?' : item);
     const dtype = !Array.isArray(value) && value.dtype ? ` · ${String(value.dtype).replace(/^torch\./, '')}` : '';
     return `shape ${dimensions.join(' × ')}${dtype}`;
+}
+function defaultInspectInput(modelView) {
+    const input = modelView.outer?.inputs?.[0] || {};
+    const parameters = new Map((modelView.external_parameters || []).map(parameter => [
+        parameter.id || parameter.name,
+        parameter.default,
+    ]));
+    const shape = Array.isArray(input.shape) && input.shape.length
+        ? input.shape.map((dimension, index) => {
+            if (Number.isInteger(dimension) && dimension > 0) return dimension;
+            if (dimension === 'batch') return 2;
+            const configured = parameters.get(dimension);
+            return Number.isInteger(configured) && configured > 0 ? configured : index === 0 ? 2 : 1;
+        })
+        : [2, 4];
+    return { shape, dtype: input.dtype || 'float32' };
 }
 function renderInspector(right) {
     right.replaceChildren();
@@ -741,10 +763,11 @@ function renderInspector(right) {
                 onChange(e.message, true);
             }
         }), button('Inspect live model', async () => {
-            const shape = prompt('Input shape (JSON array)', '[2,4]');
+            const suggested = defaultInspectInput(model);
+            const shape = prompt('Input shape (JSON array)', JSON.stringify(suggested.shape));
             if (!shape)
                 return;
-            const dtype = prompt('Input dtype', 'float32');
+            const dtype = prompt('Input dtype', suggested.dtype);
             if (!dtype)
                 return;
             try {

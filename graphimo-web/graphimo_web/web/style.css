@@ -267,7 +267,7 @@ small, .hint { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .port-row .port.input { padding-left: 12px; padding-right: 0; }
 .port-row .port.output { padding-left: 0; padding-right: 12px; }
 .port-name, .port-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.port-name { flex: 0 0 auto; max-width: 88px; }
+.port-name { flex: 0 1 auto; max-width: 112px; }
 .port-value { color: var(--muted); position: relative; }
 .port-value[data-tooltip]::after { content: attr(data-tooltip); position: absolute; z-index: 20; top: calc(100% + 5px); left: 0; width: max-content; max-width: 280px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); font: 11px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace; text-align: left; white-space: normal; overflow-wrap: anywhere; opacity: 0; visibility: hidden; pointer-events: none; }
 .port-value[data-tooltip]:hover { overflow: visible; }

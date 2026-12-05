@@ -661,7 +661,10 @@ function renderNodes() {
             const input = d.inputs[index], output = d.outputs[index];
             const left = el('div', 'port input'), right = el('div', 'port output');
             if (input) {
-                left.append(makeHandle(n, 'in', input.name), el('span', 'port-name', input.name), inlineInput(n, input));
+                const inputName = el('span', 'port-name', input.name);
+                inputName.title = input.name;
+                inputName.setAttribute('aria-label', `Input ${input.name}`);
+                left.append(makeHandle(n, 'in', input.name), inputName, inlineInput(n, input));
                 const linked = incoming.find(e => e.input === input.name);
                 const hint = linked ? upstreamPreview(state.instances, linked) || 'connected' : n.bindings[input.name] ?? input.default ?? 'unbound';
                 left.title = `${input.name}: ${input.annotation || '?'} = ${hint}`;

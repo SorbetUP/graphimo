@@ -1,4 +1,5 @@
 """Computer-driven browser regression for discovering nested PyTorch layers."""
+import json
 import os
 import shutil
 import socket
@@ -82,6 +83,49 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
                 page.locator('#meta-code-download').click()
             assert downloaded.value.suggested_filename == 'graphimo-generated-model.py'
             page.locator('#meta-code-close').click()
+            inspect_requests = []
+
+            def inspect_route(route):
+                payload = json.loads(route.request.post_data)
+                inspect_requests.append(payload)
+                route.fulfill(json={
+                    'engine': 'PyTorch forward hooks',
+                    'input': {'shape': payload['options']['shape'], 'dtype': payload['options']['dtype']},
+                    'layers': [{'name': 'attention'}],
+                })
+
+            page.route('**/api/meta/inspect', inspect_route)
+            prompt_defaults = []
+
+            def accept_inspection_dialog(dialog):
+                if dialog.type == 'prompt':
+                    prompt_defaults.append(dialog.default_value)
+                    dialog.accept(dialog.default_value)
+                else:
+                    dialog.dismiss()
+
+            page.on('dialog', accept_inspection_dialog)
+            page.get_by_role('button', name='Inspect live model').click()
+            assert prompt_defaults == ['[2,8,32]', 'float32'], (
+                prompt_defaults,
+                page.locator('#meta-error').inner_text(),
+            )
+            page.wait_for_function("""() =>
+                document.querySelector('#meta-code-title').textContent === 'Live model inspection'
+                || document.querySelector('#meta-error').textContent.trim()
+            """, timeout=15000)
+            assert page.locator('#meta-code-title').inner_text() == 'Live model inspection', {
+                'error': page.locator('#meta-error').inner_text(),
+                'dialogOpen': page.locator('#meta-code-dialog').evaluate('(el) => el.open'),
+            }
+            expect(page.locator('#meta-code-title')).to_have_text('Live model inspection')
+            inspection = json.loads(page.locator('#meta-code').inner_text())
+            assert inspection['input']['shape'] == [2, 8, 32], inspection
+            assert inspection['layers'], inspection
+            assert inspect_requests[0]['options'] == {'shape': [2, 8, 32], 'dtype': 'float32', 'torchlens': False}
+            page.locator('#meta-code-close').click()
+            page.remove_listener('dialog', accept_inspection_dialog)
+            page.unroute('**/api/meta/inspect', inspect_route)
             page.locator('#meta-inspector').click()
 
             shortcut = page.get_by_role('button', name='Open layer graph · attention')
@@ -91,6 +135,7 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             expect(page.locator('#meta-title')).to_contain_text('group:self_attention')
             expect(page.locator('.meta-layer')).to_have_count(17)
             expect(page.locator('#meta-materialized')).to_have_text('Python synchronized')
+            expect(page.locator('.meta-layer .port-name[title="left"]').first).to_have_attribute('aria-label', 'Input left')
             page.locator('#meta-fit').click()
             page.wait_for_function("() => new Set([...document.querySelectorAll('.meta-layer')].map(card => card.style.left)).size === 5")
             page.locator('#meta-library').click()
@@ -192,6 +237,17 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             expect(page.get_by_text('Shared configuration used by linked layers and repeated groups.')).to_be_visible()
             expect(page.locator('#meta-panel-parameters').get_by_text('d_model')).to_be_visible()
             expect(page.get_by_role('tab', name='Parameters · 9')).to_have_attribute('aria-selected', 'true')
+            d_model = page.locator('#meta-panel-parameters label').filter(has_text='d_model').locator('input')
+            box = d_model.bounding_box()
+            page.mouse.click(box['x'] + box['width'] - 10, box['y'] + box['height'] * .28)
+            d_model.press('Tab')
+            expect(d_model).to_have_value('33')
+            expect(page.locator('#meta-materialized')).to_contain_text('Draft')
+            expect(page.locator('.meta-layer .layer-shape').filter(has_text='33').first).to_be_visible()
+            page.locator('#meta-undo').click()
+            expect(page.locator('#meta-panel-parameters label').filter(has_text='d_model').locator('input')).to_have_value('32')
+            expect(page.locator('#meta-materialized')).to_have_text('Python synchronized')
+            expect(page.locator('.meta-layer .layer-shape').filter(has_text='32').first).to_be_visible()
             page.get_by_role('tab', name='Layers · 25').click()
             expect(page.get_by_role('tabpanel', name='Layers · 25')).to_be_visible()
             page.locator('#meta-library').click()

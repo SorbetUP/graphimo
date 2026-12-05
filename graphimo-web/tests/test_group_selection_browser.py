@@ -106,6 +106,8 @@ def test_canvas_marquee_creates_group_and_explains_nested_scope(tmp_path):
                 group_card = page.locator("#nodes .node").filter(has_text="transform_pair").first
                 group_card.hover()
                 group_card.get_by_role("button", name="Open group", exact=True).click()
+                group_port = page.locator("#nodes .port-name[title='value']").first
+                expect(group_port).to_have_attribute("aria-label", "Input value")
                 page.locator("#more-btn").click()
                 expect(page.locator("#group-selection")).to_be_disabled()
                 expect(page.locator("#group-selection-hint")).to_have_text(
