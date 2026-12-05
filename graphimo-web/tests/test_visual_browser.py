@@ -427,6 +427,17 @@ def test_visual_browser(tmp_path):
             expect(page.locator('#meta-dialog')).to_be_visible()
             expect(page.locator('.meta-layer')).to_have_count(len(model['elements']))
             assert len(model['elements']) >= 36
+            left_output_geometry = page.evaluate("""() => {
+                const ports = [...document.querySelectorAll('.meta-layer .port.output.outgoing-left')];
+                return ports.map(port => {
+                    const card = port.closest('.meta-layer').getBoundingClientRect();
+                    const handle = port.querySelector('.handle.out').getBoundingClientRect();
+                    return {element: port.closest('.meta-layer').dataset.element,
+                        offset: (handle.left + handle.width / 2 - card.left) / card.width};
+                });
+            }""")
+            assert left_output_geometry, 'the folded graph includes left-facing outputs'
+            assert all(port['offset'] <= .1 for port in left_output_geometry), left_output_geometry
             aligned_ports = page.evaluate("""model => {
                 for (const edge of model.edges || []) {
                     const source = document.querySelector(`.meta-layer[data-element="${edge.source.element_id}"]`);

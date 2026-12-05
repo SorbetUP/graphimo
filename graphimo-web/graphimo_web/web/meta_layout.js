@@ -73,7 +73,8 @@ export function assignMetaPositions(model, viewportWidth, cache = {}) {
 export function inputPortSide(model, positions, element, inputIndex) {
     const input = element.inputs?.[inputIndex];
     if (!input) return 'left';
-    const edge = (model.edges || []).find(item =>
+    const incoming = (model.edges || []).filter(item => item.target.element_id === element.id);
+    const edge = incoming.find(item =>
         item.target.element_id === element.id && item.target.port === input.name);
     const source = edge && positions[edge.source.element_id];
     const target = positions[element.id];
@@ -84,8 +85,21 @@ export function inputPortSide(model, positions, element, inputIndex) {
         && Math.max(...siblingTargets.map(position => position.y)) - Math.min(...siblingTargets.map(position => position.y)) < 40;
     if (source && target && source.y < target.y && (Math.abs(source.x - target.x) < 40 || alignedFanout))
         return 'top';
-    if (element.outputs?.[inputIndex]) return 'left';
-    return source && target && source.x >= target.x ? 'right' : 'left';
+    const connectedSources = incoming.map(item => positions[item.source.element_id]).filter(Boolean);
+    if (element.inputs?.length > 1 && connectedSources.length > 1) {
+        const fromRight = connectedSources.every(position => position.x > target.x);
+        const fromLeft = connectedSources.every(position => position.x < target.x);
+        // A folded graph can place both operands of a merge on the same side.
+        // Keep their named ports (left/right) intact, but put both sockets on
+        // the side their wires actually approach from instead of making one
+        // cable loop around the whole operator card.
+        if (fromRight) return 'right';
+        if (fromLeft) return 'left';
+        return inputIndex === 0 ? 'left' : 'right';
+    }
+    if (source && target)
+        return source.x > target.x ? 'right' : 'left';
+    return element.outputs?.[inputIndex] ? 'left' : 'right';
 }
 
 export function outputPortSide(model, positions, element, outputIndex) {
@@ -103,5 +117,9 @@ export function outputPortSide(model, positions, element, outputIndex) {
     if (alignedFanout && targets.every(target => target.y > source.y))
         return 'bottom';
     const target = targets[0];
-    return outgoing.length === 1 && target && target.y > source.y && Math.abs(target.x - source.x) < 40 ? 'bottom' : 'right';
+    if (outgoing.length === 1 && target && target.y > source.y && Math.abs(target.x - source.x) < 40)
+        return 'bottom';
+    if (target && target.x < source.x)
+        return 'left';
+    return 'right';
 }

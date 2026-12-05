@@ -244,8 +244,16 @@ assert.equal(p.v_proj_split.y, p.v_proj.y, 'projection and split preserve the V 
 assert.notEqual(p.q_proj_split.x, p.q_proj.x, 'operators advance across the folded stage');
 assert.equal(p.q_scale.x, p.k_transpose.x, 'Q and K transforms share the next stage column');
 assert.ok(p.q_scale.y < p.k_transpose.y, 'Q/K transform order remains stable');
-assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 0), 'left', 'Q reaches the primary matmul input');
-assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 1), 'right', 'K uses the opposing matmul input instead of stacking on Q');
+const qk = graph.elements.find(element => element.id === 'qk_matmul');
+assert.equal(inputPortSide(graph, p, qk, 0), 'right', 'Q reaches qk_matmul from the physical side of its source');
+assert.equal(inputPortSide(graph, p, qk, 1), 'right', 'K shares the source-facing side when both operands arrive from the right');
+assert.equal(outputPortSide(graph, p, qk, 0), 'left', 'the score tensor leaves qk_matmul toward the left-side mask');
+const mask = graph.elements.find(element => element.id === 'causal_mask');
+assert.equal(inputPortSide(graph, p, mask, 0), 'right', 'causal_mask receives the score tensor from the right');
+const attention = graph.elements.find(element => element.id === 'attention_value');
+assert.equal(inputPortSide(graph, p, attention, 0), 'right', 'attention weights use their actual incoming side');
+assert.equal(inputPortSide(graph, p, attention, 1), 'right', 'V uses the same side as the weights in the folded graph');
+assert.equal(outputPortSide(graph, p, attention, 0), 'bottom', 'the attention context exits downward to merge_heads');
 assert.equal(edges.length, 21, 'the full attention DAG remains represented by every dependency');
 assert.ok(edges.every(edge => p[edge.target.element_id].x !== p[edge.source.element_id].x
   || p[edge.target.element_id].y !== p[edge.source.element_id].y), 'connected operators never collapse onto one coordinate');

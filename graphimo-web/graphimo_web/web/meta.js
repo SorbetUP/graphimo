@@ -565,21 +565,30 @@ function render(fit = false) {
             const inputSide = inputPort ? inputPortSide(model, pos, e, index) : 'left';
             const inputFromRight = inputSide === 'right';
             const inputVisible = !!inputPort && inputSide !== 'top';
-            const outputAtBottom = !!outputPort && outputPortSide(model, pos, e, index) === 'bottom';
+            const outputSide = outputPort ? outputPortSide(model, pos, e, index) : 'right';
+            const outputAtBottom = !!outputPort && outputSide === 'bottom';
+            const outputFromLeft = !!outputPort && outputSide === 'left';
             const outputVisible = !!outputPort && !outputAtBottom;
             if (inputPort && inputSide === 'top') topInputs.push({ port: inputPort });
             if (outputAtBottom) bottomOutputs.push({ port: outputPort });
             if (!inputVisible && !outputVisible) continue;
-            const ports = el('div', 'port-row' + (inputFromRight ? ' incoming-right' : ''));
+            const ports = el('div', 'port-row'
+                + (inputFromRight ? ' incoming-right' : '')
+                + (outputFromLeft ? ' outgoing-left' : ''));
             for (const k of ['in', 'out']) {
                 const port = (k === 'in' ? e.inputs : e.outputs)[index];
                 const visible = k === 'in' ? inputVisible : outputVisible;
                 if (!port || !visible) {
+                    // A left-facing output occupies the first grid track. Do
+                    // not leave an empty input in that track and push its
+                    // socket back toward the card center.
+                    if (k === 'in' && outputFromLeft) continue;
                     if (!(inputFromRight && k === 'out')) ports.append(el('div', 'port'));
                     continue;
                 }
                 const row = el('div', 'port ' + (k === 'in' ? 'input' : 'output')
                     + (inputFromRight && k === 'in' ? ' incoming-right' : '')
+                    + (outputFromLeft && k === 'out' ? ' outgoing-left' : '')
                 );
                 const h = portHandle(e, k, port);
                 row.append(el('span', 'port-name', port.name), h);
