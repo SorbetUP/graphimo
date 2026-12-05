@@ -55,6 +55,37 @@ def test_visual_browser(tmp_path):
             'source': {'element_id': model['elements'][0]['id'], 'port': model['elements'][0]['outputs'][0]['name']},
             'target': {'element_id': previous['element_id'], 'port': 'input'},
         })
+        # A real two-input operator exercises semantic input separation and
+        # the Q/K cable approach in the browser, independent of Python runs.
+        model['elements'].extend([
+            {
+                'id': 'fixture-q-scale', 'name': 'q_scale', 'kind': 'scale',
+                'inputs': [{'name': 'input'}], 'outputs': [{'name': 'output'}],
+                'parameters': [], 'output_shape': {'shape': ['batch', 4, 8, 8], 'dtype': 'torch.float32'},
+            },
+            {
+                'id': 'fixture-k-transpose', 'name': 'k_transpose', 'kind': 'transpose',
+                'inputs': [{'name': 'input'}], 'outputs': [{'name': 'output'}],
+                'parameters': [], 'output_shape': {'shape': ['batch', 4, 8, 8], 'dtype': 'torch.float32'},
+            },
+            {
+                'id': 'fixture-qk-matmul', 'name': 'qk_matmul', 'kind': 'matmul',
+                'inputs': [{'name': 'left'}, {'name': 'right'}], 'outputs': [{'name': 'output'}],
+                'parameters': [], 'output_shape': {'shape': ['batch', 4, 8, 8], 'dtype': 'torch.float32'},
+            },
+        ])
+        model['edges'].extend([
+            {
+                'id': 'fixture-q-to-qk',
+                'source': {'element_id': 'fixture-q-scale', 'port': 'output'},
+                'target': {'element_id': 'fixture-qk-matmul', 'port': 'left'},
+            },
+            {
+                'id': 'fixture-k-to-qk',
+                'source': {'element_id': 'fixture-k-transpose', 'port': 'output'},
+                'target': {'element_id': 'fixture-qk-matmul', 'port': 'right'},
+            },
+        ])
         state = project.view()
     finally:
         project.close()
@@ -549,6 +580,17 @@ def test_visual_browser(tmp_path):
             }""")
             assert all(layer_bounds), layer_bounds
             assert page.locator('.meta-layer .layer-shape').first.inner_text().startswith('shape ')
+            qk = page.locator('.meta-layer[data-element="fixture-qk-matmul"]')
+            assert qk.evaluate("el => el.classList.contains('multi-input')")
+            qk_port_gap = qk.locator('.port.input').evaluate_all("""ports => {
+                const zoom = Number.parseFloat(document.querySelector('#meta-zoom-level').textContent) / 100;
+                const centers = ports.map(port => {
+                    const box = port.getBoundingClientRect();
+                    return (box.top + box.height / 2) / zoom;
+                }).sort((a, b) => a - b);
+                return centers.length === 2 ? centers[1] - centers[0] : null;
+            }""")
+            assert qk_port_gap and qk_port_gap >= 30, qk_port_gap
             page.locator('.meta-layer[data-element="long-layer-15"]').click()
             expect(page.locator('#meta-focus-toggle')).to_be_visible()
             assert page.locator('#meta-focus-toggle').evaluate("el => el.parentElement.classList.contains('meta-toolbar')")

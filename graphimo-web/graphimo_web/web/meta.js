@@ -629,10 +629,19 @@ function render(fit = false) {
         parameter(parameterPanel, p.name, p.default, value => intent('set_model_parameter', { name: p.id, value }));
     activateLibraryTab(libraryTab);
     const pos = depthPositions();
+    const elementById = new Map((model.elements || []).map(element => [element.id, element]));
     let maxX = 500, maxY = 400;
     for (const e of model.elements || []) {
         const p = pos[e.id], card = el('article', 'meta-layer' + (selected === e.id ? ' active' : ''));
         card.dataset.element = e.id;
+        const inputSides = (e.inputs || []).map((_, index) => inputPortSide(model, pos, e, index));
+        const sharesInputSide = inputSides.length > 1 && inputSides.every(side => side === inputSides[0]);
+        const upstreamKinds = (model.edges || [])
+            .filter(edge => edge.target.element_id === e.id)
+            .map(edge => elementById.get(edge.source.element_id)?.kind);
+        const joinsQueryAndKey = e.kind === 'matmul'
+            && upstreamKinds.includes('scale') && upstreamKinds.includes('transpose');
+        card.classList.toggle('multi-input', sharesInputSide && joinsQueryAndKey);
         card.classList.toggle('focus-hidden', !!focusIds && !focusIds.has(e.id));
         card.style.left = p.x + 'px';
         card.style.top = p.y + 'px';

@@ -411,6 +411,9 @@
 .meta-layer .port {
     font-size: 11px;
 }
+.meta-layer.multi-input {
+    --port-row: 32px;
+}
 
 .meta-layer .port-row.incoming-right {
     grid-template-columns: minmax(0, 1fr);

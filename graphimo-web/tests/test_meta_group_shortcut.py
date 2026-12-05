@@ -246,6 +246,11 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
                 const wires = [...document.querySelectorAll('#meta-edges path.meta-wire')];
                 return wires.length && Math.max(...wires.map(error)) < 3;
             }""")
+            input_spacing = page.evaluate("""() => ({
+                query_key: document.querySelector('.meta-layer[data-element="qk_matmul"]')?.classList.contains('multi-input'),
+                value_matmul: document.querySelector('.meta-layer[data-element="attention_value"]')?.classList.contains('multi-input'),
+            })""")
+            assert input_spacing == {'query_key': True, 'value_matmul': False}, input_spacing
             wire_crossings = page.evaluate("""() => {
                 const wires = [...document.querySelectorAll('#meta-edges path.meta-wire')];
                 const edges = wires.map(path => ({
