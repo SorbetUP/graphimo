@@ -747,6 +747,20 @@ function renderNodes() {
         c.remove();
     requestAnimationFrame(drawEdges);
 }
+function updateGroupSelectionControl() {
+    const control = $('group-selection');
+    const hint = $('group-selection-hint');
+    const nested = Boolean(currentScope());
+    const enough = selectedIds.size >= 2;
+    const busy = Boolean(state?.busy);
+    control.disabled = !enough || nested || busy;
+    hint.textContent = busy
+        ? 'Wait for the current run to finish.'
+        : nested
+            ? 'Return to the root graph to create a Group from a selection.'
+            : 'Select at least two blocks first.';
+    hint.classList.toggle('hidden', enough && !nested && !busy);
+}
 function select(id, render = true, additive = false) {
     if (additive) {
         if (selectedIds.has(id)) selectedIds.delete(id);
@@ -755,7 +769,7 @@ function select(id, render = true, additive = false) {
         selectedIds = new Set(id ? [id] : []);
     }
     selected = selectedIds.values().next().value || null;
-    $('group-selection').disabled = selectedIds.size < 2 || !!currentScope() || state?.busy;
+    updateGroupSelectionControl();
     if (!selected && drawer === 'inspector') showDrawer(null);
     lastInspector = '';
     if (render)
@@ -1221,7 +1235,7 @@ async function refresh(force = false) {
             selected = selectedIds.values().next().value || null;
             if (drawer === 'inspector') showDrawer(null);
         }
-        $('group-selection').disabled = selectedIds.size < 2 || !!scope || state.busy;
+        updateGroupSelectionControl();
         const key = JSON.stringify([scope?.path, state.revision, state.busy, state.instances.map(n => [n.id, n.runtime, n.position, n.history.length]), state.edges, standardWidgets(state.widgets)]);
         syncCustomWidgets(state.widgets, state.busy);
         if (customPending)
@@ -1385,7 +1399,7 @@ window.addEventListener('pointerup', e => {
         }
         selectedIds = next;
         selected = selectedIds.values().next().value || null;
-        $('group-selection').disabled = selectedIds.size < 2 || !!currentScope() || state?.busy;
+        updateGroupSelectionControl();
         renderNodes();
     }
     else if (g.kind === 'resize') {
@@ -1446,7 +1460,7 @@ $('group-selection').onclick = () => void groupSelection();
 canvas.addEventListener('contextmenu', e => {
     if (selectedIds.size >= 2 && !currentScope()) {
         e.preventDefault();
-        $('group-selection').disabled = !!state?.busy;
+        updateGroupSelectionControl();
         showMenu(true);
     }
 });

@@ -129,6 +129,7 @@ small, .hint { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .popup-menu { position: fixed; bottom: 56px; left: calc((100% - var(--drawer-offset)) / 2); transform: translateX(-10%); width: 218px; padding: 5px; z-index: 20; }
 .popup-menu button { display: flex; justify-content: flex-start; width: 100%; }
 .popup-menu small { display: block; padding: 5px 9px; }
+.popup-menu .menu-hint { color: var(--muted); font-size: 10px; line-height: 1.35; padding: 0 9px 7px; }
 .menu-divider { height: 1px; margin: 4px; background: var(--line); }
 /* A single right drawer; the canvas remains the primary surface. */
 .drawer {

@@ -681,11 +681,10 @@ def create(folder: str | Path) -> Path:
             (vision["instance"], 30, 35, 260, 230),
             (language["instance"], 320, 35, 260, 230),
             (adversarial["instance"], 610, 35, 260, 230),
-            # Align the Gallery's left input rail with the first source output.
-            # This shortens all three downward provenance links and gives the
-            # root graph a wider, more balanced footprint without changing its
-            # three-peer experiment row.
-            (gallery["instance"], 290, 320, 770, 470),
+            # Center the Gallery input rail under the three source Groups.
+            # Its bounded preview can scroll and expand, so a shorter card
+            # keeps the root canvas balanced without hiding its full outputs.
+            (gallery["instance"], 610, 320, 680, 400),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:
