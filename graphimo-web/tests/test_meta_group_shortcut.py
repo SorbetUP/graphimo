@@ -299,9 +299,21 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             expect(edge_tooltip).to_have_text(f'{hover_point["source"]} → {hover_point["target"]}')
             hover_opacity = page.locator(hovered_selector).evaluate('(path) => getComputedStyle(path).opacity')
             assert hover_opacity == '1', f'Hovered edge should be visually promoted, got opacity={hover_opacity}'
+            hover_context = page.evaluate("""() => {
+                const svg = document.querySelector('#meta-edges');
+                const wire = svg.querySelector('.meta-wire.hovered');
+                const other = svg.querySelector('.meta-wire:not(.hovered)');
+                return {active: svg.classList.contains('has-hovered-edge'),
+                    hovered: getComputedStyle(wire).opacity,
+                    other: getComputedStyle(other).opacity,
+                    cursor: getComputedStyle(svg.querySelector('.edge-hit')).cursor};
+            }""")
+            assert hover_context['active'] and float(hover_context['other']) < float(hover_context['hovered']), hover_context
+            assert hover_context['cursor'] == 'help', hover_context
             page.mouse.move(20, 20)
             page.wait_for_function(f"() => !document.querySelector('{hovered_selector}')?.classList.contains('hovered')")
             expect(edge_tooltip).to_be_hidden()
+            expect(page.locator('#meta-edges')).not_to_have_class('has-hovered-edge')
             wire_crossings = page.evaluate("""() => {
                 const wires = [...document.querySelectorAll('#meta-edges path.meta-wire')];
                 const edges = wires.map(path => ({

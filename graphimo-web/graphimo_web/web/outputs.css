@@ -323,6 +323,7 @@
     fill: none;
     opacity: .58;
     pointer-events: none;
+    transition: opacity .12s ease;
 }
 
 #meta-edges path.meta-arrow {
@@ -380,6 +381,12 @@
     opacity: 1;
 }
 
+#meta-edges.has-hovered-edge path.edge-halo:not(.hovered),
+#meta-edges.has-hovered-edge path.meta-wire:not(.hovered),
+#meta-edges.has-hovered-edge path.meta-arrow:not(.hovered) {
+    opacity: .06;
+}
+
 #meta-edges path.edge-halo.hovered,
 #meta-edges path.meta-wire.hovered,
 #meta-edges path.meta-arrow.hovered {
@@ -393,7 +400,7 @@
     stroke-width: 14;
     opacity: .001;
     pointer-events: stroke;
-    cursor: pointer;
+    cursor: help;
 }
 
 .meta-edge-tooltip {

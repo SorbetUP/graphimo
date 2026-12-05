@@ -441,6 +441,7 @@ function hideEdgeTooltip(edgeId = null) {
     tooltip.hidden = true;
     tooltip.setAttribute('aria-hidden', 'true');
     delete tooltip.dataset.edgeId;
+    $('meta-edges')?.classList.remove('has-hovered-edge');
 }
 function showEdgeTooltip(event, edgeId, description) {
     const tooltip = $('meta-edge-tooltip');
@@ -450,6 +451,7 @@ function showEdgeTooltip(event, edgeId, description) {
     tooltip.dataset.edgeId = edgeId;
     tooltip.hidden = false;
     tooltip.setAttribute('aria-hidden', 'false');
+    $('meta-edges')?.classList.add('has-hovered-edge');
     const rect = tooltip.getBoundingClientRect();
     const gap = 12, margin = 8;
     const left = Math.min(event.clientX + gap, window.innerWidth - rect.width - margin);
@@ -461,6 +463,7 @@ function redrawEdges() {
     const svg = $('meta-edges'), world = $('meta-world');
     if (!svg || !model)
         return;
+    hideEdgeTooltip();
     svg.replaceChildren();
     const wr = world.getBoundingClientRect();
     const cards = [...document.querySelectorAll('.meta-layer:not(.focus-hidden)')].map(card => {
