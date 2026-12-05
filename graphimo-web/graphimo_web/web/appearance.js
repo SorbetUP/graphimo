@@ -63,11 +63,16 @@ export function sampleWireGeometry(ax, ay, bx, by, steps = 24) {
     return points;
 }
 
-function pathCrosses(a, b) {
+function pathCrosses(a, b, routeEndpoints = null) {
     const orientation = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
     const onSegment = (p, q, r) => r[0] >= Math.min(p[0], q[0]) - 1e-8 && r[0] <= Math.max(p[0], q[0]) + 1e-8
         && r[1] >= Math.min(p[1], q[1]) - 1e-8 && r[1] <= Math.max(p[1], q[1]) + 1e-8;
-    const nearEndpoint = point => [a[0], a.at(-1), b[0], b.at(-1)].some(end => Math.hypot(point[0] - end[0], point[1] - end[1]) < 30);
+    // During A* routing, `a` is one candidate grid segment rather than the
+    // complete route. Ignore only the real route endpoints in that case;
+    // treating every short grid-segment endpoint as a connector endpoint
+    // makes crossings invisible to the router.
+    const endpoints = routeEndpoints ? [...routeEndpoints, b[0], b.at(-1)] : [a[0], a.at(-1), b[0], b.at(-1)];
+    const nearEndpoint = point => endpoints.some(end => Math.hypot(point[0] - end[0], point[1] - end[1]) < 30);
     for (let i = 1; i < a.length; i++) {
         for (let j = 1; j < b.length; j++) {
             const a0 = a[i - 1], a1 = a[i], b0 = b[j - 1], b1 = b[j];
@@ -216,7 +221,7 @@ function orthogonalPathAroundBoxes(start, end, boxes, clearance, usedPaths) {
         for (const next of neighbors) {
             if (!valid[next] || visited[next] || !clearSegment(points[current], points[next])) continue;
             const length = Math.abs(points[current][0] - points[next][0]) + Math.abs(points[current][1] - points[next][1]);
-            const crossingPenalty = usedPaths.some(path => pathCrosses([points[current], points[next]], path)) ? 5000 : 0;
+            const crossingPenalty = usedPaths.some(path => pathCrosses([points[current], points[next]], path, [start, end])) ? 5000 : 0;
             const candidate = distance[current] + length + crossingPenalty
                 + parallelReusePenalty(points[current], points[next]);
             if (candidate < distance[next]) {

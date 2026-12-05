@@ -317,6 +317,13 @@ dialog::backdrop { background: #10101555; }
 #source-error { color: var(--red); overflow-wrap: anywhere; min-width: 0; }
 #settings-dialog { width: min(420px,95vw); }
 #meta-code-dialog { width: min(1180px,96vw); max-height: 90vh; }
+#meta-code-dialog .dialog-head { align-items: flex-start; }
+.meta-code-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.meta-code-actions button { padding: 5px 8px; font-size: 11px; }
+#meta-code-status { color: var(--muted); font-size: 11px; }
+#meta-code { margin: 0; padding: 16px; max-height: calc(90vh - 100px); overflow: auto; color: var(--ink); background: var(--bg); font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; tab-size: 4; }
+#meta-code.wrap-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
+#meta-code:not(.wrap-lines) { white-space: pre; }
 .settings-body { padding: 14px; display: grid; gap: 12px; }
 .settings-body p { margin: 0; color: var(--muted); }
 .settings-body button { border-color: var(--line); }
@@ -348,6 +355,11 @@ dialog::backdrop { background: #10101555; }
 .meta-left .meta-palette-row { display: grid; flex: none; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: 100%; min-width: 0; scroll-snap-align: start; scroll-snap-stop: always; }
 .meta-left .meta-palette button { width: 100%; min-width: 0; max-width: 100%; min-height: 34px; margin: 0; padding: 6px 8px; line-height: 1.2; text-align: left; justify-content: flex-start; }
 .meta-left .meta-parameters-heading { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
+.meta-left-tabs { position: sticky; top: -12px; z-index: 2; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: -4px -4px 8px; padding: 4px; border-bottom: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(14px); }
+.meta-left-tabs button { min-width: 0; margin: 0; padding: 7px 5px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); font-size: 11px; text-align: center; white-space: nowrap; }
+.meta-left-tabs button[aria-selected="true"] { border-color: var(--line); background: var(--surface); color: var(--ink); }
+.meta-left-panel[hidden] { display: none; }
+.meta-left-panel > .meta-small { margin: 0 0 10px; color: var(--muted); }
 .meta-dock { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); z-index: 4; padding: 4px; display: flex; align-items: center; gap: 3px; }
 .meta-layer { width: var(--card-width); padding-bottom: 10px; }
 .meta-layer .layer-head { height: var(--header-height); padding: 10px 12px; }

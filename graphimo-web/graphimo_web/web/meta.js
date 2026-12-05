@@ -8,7 +8,7 @@ function button(text, fn, disabled = false) {
     b.onclick = fn;
     return b;
 }
-let model = null, selected = null, pending = null, owner = null, positions = {}, gesture = null, cameraScale = 1, cameraX = 0, cameraY = 0, panGesture = null, drawerCameraRestore = null, cameraInteraction = 0, drawerGeneration = 0, focusIds = null, onChange = () => {
+let model = null, selected = null, pending = null, owner = null, positions = {}, gesture = null, cameraScale = 1, cameraX = 0, cameraY = 0, panGesture = null, drawerCameraRestore = null, cameraInteraction = 0, drawerGeneration = 0, focusIds = null, libraryTab = 'layers', onChange = () => {
 }, refreshRoot = () => {
 };
 const META_TOP_INSET = 60;
@@ -287,6 +287,13 @@ function parameter(parent, label, value, handler, disabled = false) {
     l.append(input);
     parent.append(l);
 }
+function showCodeDocument(title, content, filename) {
+    $('meta-code-title').textContent = title;
+    $('meta-code').textContent = content;
+    $('meta-code-download').dataset.filename = filename;
+    $('meta-code-status').textContent = `${content.split('\n').length} lines`;
+    $('meta-code-dialog').showModal();
+}
 function depthPositions() {
     const key = model.id + ':' + model.scope;
     const workWidth = $('meta-work').clientWidth || window.innerWidth;
@@ -408,6 +415,9 @@ function redrawEdges() {
         const halo = edgePath(edgeLayer, d, 'edge-halo' + (tone ? ` ${tone}` : ''));
         halo.style.strokeWidth = `${(fanOut ? 0.75 : residual ? 1.5 : 2.4) / cameraScale}px`;
         const wire = edgePath(edgeLayer, d, 'meta-wire' + (tone ? ` ${tone}` : ''));
+        wire.dataset.edgeId = e.id;
+        wire.dataset.source = `${e.source.element_id}.${e.source.port}`;
+        wire.dataset.target = `${e.target.element_id}.${e.target.port}`;
         wire.style.strokeWidth = `${(quiet ? 0.65 : 1.0) / cameraScale}px`;
         const head = edgePath(edgeLayer, arrow, 'meta-arrow' + (tone ? ` ${tone}` : ''));
         head.style.strokeWidth = `${(quiet ? 1.3 : 1.8) / cameraScale}px`;
@@ -481,10 +491,43 @@ function render(fit = false) {
         shortcut.classList.remove('hidden');
     }
     const paletteCount = (model.palette || []).length + (model.group_templates || []).length;
-    left.append(el('h4', 'meta-palette-heading', `Layer palette · ${paletteCount}`));
+    const tabs = el('div', 'meta-left-tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', 'MetaBlock library');
+    const layerTab = button(`Layers · ${paletteCount}`, () => activateLibraryTab('layers'));
+    layerTab.id = 'meta-tab-layers';
+    layerTab.setAttribute('role', 'tab');
+    layerTab.setAttribute('aria-controls', 'meta-panel-layers');
+    const parameterTab = button(`Parameters · ${(model.external_parameters || []).length}`, () => activateLibraryTab('parameters'));
+    parameterTab.id = 'meta-tab-parameters';
+    parameterTab.setAttribute('role', 'tab');
+    parameterTab.setAttribute('aria-controls', 'meta-panel-parameters');
+    tabs.append(layerTab, parameterTab);
+    const layerPanel = el('section', 'meta-left-panel');
+    layerPanel.id = 'meta-panel-layers';
+    layerPanel.setAttribute('role', 'tabpanel');
+    layerPanel.setAttribute('aria-labelledby', layerTab.id);
+    const parameterPanel = el('section', 'meta-left-panel');
+    parameterPanel.id = 'meta-panel-parameters';
+    parameterPanel.setAttribute('role', 'tabpanel');
+    parameterPanel.setAttribute('aria-labelledby', parameterTab.id);
+    function activateLibraryTab(tab) {
+        libraryTab = tab;
+        for (const [name, control, panel] of [
+            ['layers', layerTab, layerPanel], ['parameters', parameterTab, parameterPanel],
+        ]) {
+            const active = name === tab;
+            control.setAttribute('aria-selected', String(active));
+            control.tabIndex = active ? 0 : -1;
+            panel.hidden = !active;
+        }
+    }
+    left.append(tabs, layerPanel, parameterPanel);
+    layerPanel.append(el('h4', 'meta-palette-heading', 'Add a layer'));
     const search = el('input');
     search.placeholder = 'Filter layers';
-    left.append(search);
+    search.setAttribute('aria-label', 'Filter layers');
+    layerPanel.append(search);
     const palette = el('div', 'meta-palette');
     function renderPalette() {
         palette.replaceChildren();
@@ -506,13 +549,15 @@ function render(fit = false) {
     }
     search.oninput = renderPalette;
     renderPalette();
-    left.append(
+    layerPanel.append(
         palette,
         el('div', 'meta-palette-hint', 'Scroll to explore every layer and group'),
-        el('h4', 'meta-parameters-heading', 'Model parameters'),
     );
+    parameterPanel.append(el('h4', 'meta-parameters-heading', 'Model parameters'),
+        el('p', 'meta-small', 'Shared configuration used by linked layers and repeated groups.'));
     for (const p of model.external_parameters || [])
-        parameter(left, p.name, p.default, value => intent('set_model_parameter', { name: p.id, value }));
+        parameter(parameterPanel, p.name, p.default, value => intent('set_model_parameter', { name: p.id, value }));
+    activateLibraryTab(libraryTab);
     const pos = depthPositions();
     let maxX = 500, maxY = 400;
     for (const e of model.elements || []) {
@@ -681,8 +726,7 @@ function renderInspector(right) {
         right.append(el('div', 'meta-diagnostic', d.message));
     if (model.generated_source) {
         const b = button('View generated Python', () => {
-            $('meta-code').textContent = model.generated_source;
-            $('meta-code-dialog').showModal();
+            showCodeDocument('Generated PyTorch source', model.generated_source, 'graphimo-generated-model.py');
         });
         right.append(b);
     }
@@ -705,8 +749,7 @@ function renderInspector(right) {
                 return;
             try {
                 const result = await request('meta/inspect', { id: model.id, instance: owner, options: { shape: JSON.parse(shape), dtype, torchlens: confirm('Also attempt TorchLens tracing (optional package)?') } });
-                $('meta-code').textContent = JSON.stringify(result, null, 2);
-                $('meta-code-dialog').showModal();
+                showCodeDocument('Live model inspection', JSON.stringify(result, null, 2), 'graphimo-runtime-inspection.json');
             }
             catch (e) {
                 onChange(e.message, true);
@@ -727,6 +770,36 @@ $('meta-zoom-in').onclick = () => setCameraScale(cameraScale * 1.2);
         code.classList.toggle('wrap-lines', wrap);
         $('meta-code-wrap').setAttribute('aria-pressed', String(wrap));
         $('meta-code-wrap').textContent = `Wrap lines: ${wrap ? 'on' : 'off'}`;
+    };
+    $('meta-code-copy').onclick = async () => {
+        const content = $('meta-code').textContent;
+        try {
+            await navigator.clipboard.writeText(content);
+            $('meta-code-status').textContent = 'Copied to clipboard';
+        }
+        catch {
+            const fallback = document.createElement('textarea');
+            fallback.value = content;
+            fallback.style.position = 'fixed';
+            fallback.style.opacity = '0';
+            document.body.append(fallback);
+            fallback.select();
+            const copied = document.execCommand('copy');
+            fallback.remove();
+            $('meta-code-status').textContent = copied ? 'Copied to clipboard' : 'Clipboard unavailable';
+        }
+    };
+    $('meta-code-download').onclick = () => {
+        const content = $('meta-code').textContent;
+        const file = $('meta-code-download').dataset.filename || 'graphimo-source.txt';
+        const mime = file.endsWith('.json') ? 'application/json' : 'text/x-python';
+        const url = URL.createObjectURL(new Blob([content], {type: `${mime};charset=utf-8`}));
+        const link = el('a');
+        link.href = url;
+        link.download = file;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        $('meta-code-status').textContent = `Downloaded ${file}`;
     };
     $('meta-code-close').onclick = () => $('meta-code-dialog').close();
 

@@ -714,7 +714,6 @@ def test_visual_browser(tmp_path):
                 horizontalOverflow: el.scrollWidth > el.clientWidth + 1,
                 scrollHeight: el.scrollHeight,
                 clientHeight: el.clientHeight,
-                parametersTop: document.querySelector('.meta-parameters-heading').getBoundingClientRect().top,
                 paletteBottom: el.getBoundingClientRect().bottom,
                 lastButtonBottomAfterScroll: el.lastElementChild.lastElementChild.getBoundingClientRect().bottom,
                     lastRowTopAfterScroll: lastRow.top,
@@ -730,12 +729,19 @@ def test_visual_browser(tmp_path):
             assert palette_layout['overflowX'] == 'hidden', palette_layout
             assert not palette_layout['horizontalOverflow'], palette_layout
             assert palette_layout['scrollHeight'] > palette_layout['clientHeight'], palette_layout
-            assert palette_layout['parametersTop'] >= palette_layout['paletteBottom'] + 8, palette_layout
             assert palette_layout['lastButtonBottomAfterScroll'] <= palette_layout['paletteBottomAfterScroll'] + 1, palette_layout
             assert palette_layout['lastButtonBottomAfterScroll'] >= palette_layout['paletteTopAfterScroll'], palette_layout
             assert palette_layout['lastRowTopAfterScroll'] >= palette_layout['paletteTopAfterScroll'] - 1, palette_layout
             assert palette_layout['lastRowBottomAfterScroll'] <= palette_layout['paletteBottomAfterScroll'] + 1, palette_layout
             expect(page.locator('#meta-left .meta-palette-hint')).to_have_text('Scroll to explore every layer and group')
+            page.locator('#meta-tab-parameters').click()
+            expect(page.locator('#meta-tab-parameters')).to_have_attribute('aria-selected', 'true')
+            expect(page.locator('#meta-panel-parameters')).to_be_visible()
+            expect(page.locator('#meta-panel-parameters .meta-parameters-heading')).to_have_text('Model parameters')
+            expect(page.locator('#meta-panel-layers')).to_be_hidden()
+            page.locator('#meta-tab-layers').click()
+            expect(page.locator('#meta-tab-layers')).to_have_attribute('aria-selected', 'true')
+            expect(page.locator('#meta-panel-layers .meta-palette')).to_be_visible()
             page.locator('#meta-library').click()
             page.wait_for_function("""expected => {
                 const zoom = Number(document.querySelector('#meta-zoom-level').textContent.replace('%', ''));

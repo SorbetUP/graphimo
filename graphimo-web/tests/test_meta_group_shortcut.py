@@ -71,6 +71,18 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             expect(meta.locator('.node-open')).to_have_attribute('aria-label', 'Open model graph for build_ShortcutAttention')
             meta.locator('.node-open').click()
             expect(page.locator('#meta-dialog')).to_be_visible()
+            page.locator('#meta-inspector').click()
+            page.get_by_role('button', name='View generated Python').click()
+            expect(page.locator('#meta-code-title')).to_have_text('Generated PyTorch source')
+            expect(page.locator('#meta-code-status')).to_contain_text('lines')
+            page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+            page.locator('#meta-code-copy').click()
+            expect(page.locator('#meta-code-status')).to_have_text('Copied to clipboard')
+            with page.expect_download() as downloaded:
+                page.locator('#meta-code-download').click()
+            assert downloaded.value.suggested_filename == 'graphimo-generated-model.py'
+            page.locator('#meta-code-close').click()
+            page.locator('#meta-inspector').click()
 
             shortcut = page.get_by_role('button', name='Open layer graph · attention')
             expect(shortcut).to_be_visible()
@@ -102,6 +114,69 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
                 return collisions;
             }""")
             assert not shape_label_collisions, f"Layer shape overlaps its own port label(s): {shape_label_collisions}"
+            page.wait_for_function("""() => {
+                const error = path => {
+                    const start = path.getPointAtLength(0), end = path.getPointAtLength(path.getTotalLength());
+                    const matrix = path.getScreenCTM();
+                    const screen = point => new DOMPoint(point.x, point.y).matrixTransform(matrix);
+                    const source = document.getElementById('meta-' + path.dataset.source.replace('.', '-out-'));
+                    const target = document.getElementById('meta-' + path.dataset.target.replace('.', '-in-'));
+                    if (!source || !target) return Infinity;
+                    const a = source.getBoundingClientRect(), b = target.getBoundingClientRect();
+                    const p = screen(start), q = screen(end);
+                    return Math.max(Math.hypot(p.x-a.x-a.width/2,p.y-a.y-a.height/2),
+                        Math.hypot(q.x-b.x-b.width/2,q.y-b.y-b.height/2));
+                };
+                const wires = [...document.querySelectorAll('#meta-edges path.meta-wire')];
+                return wires.length && Math.max(...wires.map(error)) < 3;
+            }""")
+            wire_crossings = page.evaluate("""() => {
+                const wires = [...document.querySelectorAll('#meta-edges path.meta-wire')];
+                const edges = wires.map(path => ({
+                    id: path.dataset.edgeId,
+                    source: path.dataset.source,
+                    target: path.dataset.target,
+                }));
+                const points = wires.map(path => {
+                    const length = path.getTotalLength(), matrix = path.getScreenCTM();
+                    return Array.from({length: 65}, (_, index) => {
+                        const point = path.getPointAtLength(length * index / 64);
+                        const screen = new DOMPoint(point.x, point.y).matrixTransform(matrix);
+                        return [screen.x, screen.y];
+                    });
+                });
+                const cross = (a, b) => a[0] * b[1] - a[1] * b[0];
+                const crossings = [];
+                for (let first = 0; first < points.length; first++)
+                    for (let second = first + 1; second < points.length; second++)
+                        for (let i = 1; i < points[first].length; i++)
+                            for (let j = 1; j < points[second].length; j++) {
+                                const a = points[first][i - 1], b = points[first][i];
+                                const c = points[second][j - 1], d = points[second][j];
+                                const r = [b[0] - a[0], b[1] - a[1]], s = [d[0] - c[0], d[1] - c[1]];
+                                const den = cross(r, s);
+                                if (Math.abs(den) < 1e-6) continue;
+                                const q = [c[0] - a[0], c[1] - a[1]];
+                                const t = cross(q, s) / den, u = cross(q, r) / den;
+                                if (t > .04 && t < .96 && u > .04 && u < .96) {
+                                    const at = [a[0] + t*r[0], a[1] + t*r[1]];
+                                    const endpoints = [points[first][0], points[first].at(-1),
+                                        points[second][0], points[second].at(-1)];
+                                    if (endpoints.every(point => Math.hypot(at[0]-point[0], at[1]-point[1]) >= 12))
+                                        crossings.push({first, second, at});
+                                }
+                            }
+                const unique = new Map();
+                for (const crossing of crossings) {
+                    const key = `${crossing.first}:${crossing.second}`;
+                    if (!unique.has(key)) unique.set(key, crossing);
+                }
+                return {wires: wires.length, crossings: [...unique.values()].map(item => ({
+                    edges: [edges[item.first], edges[item.second]], at: item.at,
+                }))};
+            }""")
+            assert wire_crossings['wires'] == 18, wire_crossings
+            assert not wire_crossings['crossings'], f"Self-attention graph has crossing cables: {wire_crossings['crossings']}"
             panel_layout = page.evaluate("""() => {
                 const work = document.querySelector('#meta-work').getBoundingClientRect();
                 const cards = [...document.querySelectorAll('.meta-layer')].map(card => card.getBoundingClientRect());
@@ -111,6 +186,14 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             }""")
             assert panel_layout['zoom'] >= 50, panel_layout
             assert panel_layout['cardsFit'], panel_layout
+            expect(page.get_by_role('tab', name='Layers · 25')).to_have_attribute('aria-selected', 'true')
+            page.get_by_role('tab', name='Parameters · 9').click()
+            expect(page.get_by_role('tabpanel', name='Parameters · 9')).to_be_visible()
+            expect(page.get_by_text('Shared configuration used by linked layers and repeated groups.')).to_be_visible()
+            expect(page.locator('#meta-panel-parameters').get_by_text('d_model')).to_be_visible()
+            expect(page.get_by_role('tab', name='Parameters · 9')).to_have_attribute('aria-selected', 'true')
+            page.get_by_role('tab', name='Layers · 25').click()
+            expect(page.get_by_role('tabpanel', name='Layers · 25')).to_be_visible()
             page.locator('#meta-library').click()
             page.wait_for_function("() => document.querySelector('#meta-left').classList.contains('hidden') && new Set([...document.querySelectorAll('.meta-layer')].map(card => card.style.left)).size === 5")
             expect(page.locator('#meta-group-shortcut')).to_be_hidden()
