@@ -180,6 +180,8 @@ const graph = {elements: elements.map((element, index) => {
 }), edges, layout: {}};
 graph.edges = graph.edges.map(edge => edge.source.element_id === 'softmax'
   ? {...edge, source: {...edge.source, port: 'weights'}, target: {...edge.target, port: 'weights'}}
+  : edge.source.element_id === 'norm'
+    ? {...edge, source: {...edge.source, port: 'output'}, target: {...edge.target, port: 'input'}}
   : edge.source.element_id === 'v_proj_split'
     ? {...edge, source: {...edge.source, port: 'value'}, target: {...edge.target, port: 'value'}}
     : edge.source.element_id === 'q_scale'
@@ -203,6 +205,9 @@ assert.equal(p.qk_matmul.x, p.k_transpose.x, 'Q/K merge is aligned with the K la
 assert.equal(p.attention_value.x, p.v_proj_split.x, 'attention/value merge is aligned with V and receives weights from the side');
 assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'attention_value'), 0), 'left', 'the softmax branch enters its left socket');
 assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'attention_value'), 1), 'top', 'the aligned V branch enters the top socket, away from the output rail');
+assert.equal(outputPortSide(graph, p, graph.elements.find(element => element.id === 'norm'), 0), 'bottom', 'aligned Q/K/V fan-out leaves the shared source through one bottom socket');
+for (const name of ['q_proj', 'k_proj', 'v_proj'])
+  assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === name), 0), 'top', `${name} fan-out target receives the source from above`);
 assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 0), 'left', 'Q reaches the left matmul socket');
 assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'qk_matmul'), 1), 'top', 'aligned K enters from above instead of sharing the output rail');
 assert.equal(inputPortSide(graph, p, graph.elements.find(element => element.id === 'causal_mask'), 0), 'top', 'the score mask receives the vertically aligned matmul output from above');

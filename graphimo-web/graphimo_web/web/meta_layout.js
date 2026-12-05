@@ -110,7 +110,12 @@ export function inputPortSide(model, positions, element, inputIndex) {
         item.target.element_id === element.id && item.target.port === input.name);
     const source = edge && positions[edge.source.element_id];
     const target = positions[element.id];
-    if (source && target && source.y < target.y && Math.abs(source.x - target.x) < 40)
+    const siblings = edge && (model.edges || []).filter(item =>
+        item.source.element_id === edge.source.element_id && item.source.port === edge.source.port);
+    const siblingTargets = siblings?.map(item => positions[item.target.element_id]).filter(Boolean) || [];
+    const alignedFanout = siblingTargets.length > 1
+        && Math.max(...siblingTargets.map(position => position.y)) - Math.min(...siblingTargets.map(position => position.y)) < 40;
+    if (source && target && source.y < target.y && (Math.abs(source.x - target.x) < 40 || alignedFanout))
         return 'top';
     if (element.outputs?.[inputIndex]) return 'left';
     return source && target && source.x >= target.x ? 'right' : 'left';
@@ -123,8 +128,13 @@ export function outputPortSide(model, positions, element, outputIndex) {
         return 'right';
     const outgoing = (model.edges || []).filter(edge =>
         edge.source.element_id === element.id && edge.source.port === output.name);
-    if (outgoing.length !== 1)
+    if (!outgoing.length)
         return 'right';
-    const target = positions[outgoing[0].target.element_id];
-    return target && target.y > source.y && Math.abs(target.x - source.x) < 40 ? 'bottom' : 'right';
+    const targets = outgoing.map(edge => positions[edge.target.element_id]).filter(Boolean);
+    const alignedFanout = targets.length > 1
+        && Math.max(...targets.map(position => position.y)) - Math.min(...targets.map(position => position.y)) < 40;
+    if (alignedFanout && targets.every(target => target.y > source.y))
+        return 'bottom';
+    const target = targets[0];
+    return outgoing.length === 1 && target && target.y > source.y && Math.abs(target.x - source.x) < 40 ? 'bottom' : 'right';
 }
