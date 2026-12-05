@@ -667,12 +667,15 @@ def create(folder: str | Path) -> Path:
                 },
             )
         for item, x, y, w, h in [
-            # A compact two-column layout preserves all visible research
-            # branches while letting Fit remain useful with Library open.
+            # Keep the three experiments as peer branches, with the Gallery
+            # beneath them. This makes provenance legible at a glance and
+            # avoids letting a tall output card dominate the root canvas.
+            # The Gallery remains wide enough for its real table and plots;
+            # its bounded preview can scroll and expand to the full result.
             (vision["instance"], 30, 35, 260, 230),
-            (language["instance"], 30, 285, 260, 230),
-            (adversarial["instance"], 30, 535, 260, 230),
-            (gallery["instance"], 330, 35, 380, 780),
+            (language["instance"], 320, 35, 260, 230),
+            (adversarial["instance"], 610, 35, 260, 230),
+            (gallery["instance"], 100, 320, 770, 470),
         ]:
             p.set_layout(item, x, y, width=w, height=h)
     except Exception:
