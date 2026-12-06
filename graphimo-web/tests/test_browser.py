@@ -43,6 +43,10 @@ def test_browser_workflow(tmp_path):
                     pytest.skip('Browser environment policy blocks localhost navigation; run on desktop.')
                 raise
             expect(page.locator('.node')).to_have_count(4)
+            page.wait_for_function("""() => {
+                const path = document.querySelector('#edges path');
+                return path && Number.isFinite(Number.parseFloat(getComputedStyle(path).strokeWidth));
+            }""")
             wire_width = page.locator('#edges path').first.evaluate('(el) => getComputedStyle(el).strokeWidth')
             assert float(wire_width.removesuffix('px')) >= 2.3, wire_width
             page.locator('#more-btn').click()

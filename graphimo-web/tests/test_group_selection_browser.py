@@ -104,8 +104,20 @@ def test_canvas_marquee_creates_group_and_explains_nested_scope(tmp_path):
                 compile(group_source, str(group_files[0]), "exec")
 
                 group_card = page.locator("#nodes .node").filter(has_text="transform_pair").first
+                group_card.click()
+                page.keyboard.press("Enter")
+                expect(page.locator("#scope-back")).to_be_visible()
+                group_port = page.locator("#nodes .port-name[title='value']").first
+                expect(group_port).to_have_attribute("aria-label", "Input value")
+                page.locator("#scope-back").click()
+                expect(page.locator("#scope-back")).to_be_hidden()
+
+                group_card = page.locator("#nodes .node").filter(has_text="transform_pair").first
+                group_card.click()
                 group_card.hover()
-                group_card.get_by_role("button", name="Open group", exact=True).click()
+                open_group = group_card.get_by_role("button", name="Open group", exact=True)
+                open_group.focus()
+                open_group.press("Enter")
                 group_port = page.locator("#nodes .port-name[title='value']").first
                 expect(group_port).to_have_attribute("aria-label", "Input value")
                 page.locator("#more-btn").click()

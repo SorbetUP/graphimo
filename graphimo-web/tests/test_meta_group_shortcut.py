@@ -55,7 +55,7 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
                 headless=True,
                 args=['--no-sandbox'] if binary else [],
             )
-            page = browser.new_page(viewport={'width': 1600, 'height': 1200})
+            page = browser.new_page(viewport={'width': 1512, 'height': 1800})
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             try:
@@ -131,10 +131,35 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             shortcut = page.get_by_role('button', name='Open layer graph · attention')
             expect(shortcut).to_be_visible()
             expect(shortcut).to_contain_text('View attention layers')
-            shortcut.click()
+            shortcut.focus()
+            shortcut.press('Enter')
             expect(page.locator('#meta-title')).to_contain_text('group:self_attention')
             expect(page.locator('.meta-layer')).to_have_count(17)
             expect(page.locator('#meta-materialized')).to_have_text('Python synchronized')
+            skip_connections = page.locator('#meta-skip-connections')
+            page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+            expect(skip_connections).to_be_focused()
+            assert skip_connections.evaluate("el => el.matches(':focus-visible')"), 'Keyboard-opened scope should reveal the skip control immediately.'
+            skip_overlap = page.evaluate("""() => {
+                const shortcut = document.querySelector('#meta-skip-connections').getBoundingClientRect();
+                return [...document.querySelectorAll('.meta-layer:not(.focus-hidden), .meta-dialog .dialog-head, .meta-dialog .meta-dock, .meta-left:not(.hidden), .meta-right:not(.hidden)')]
+                    .filter(element => !element.hidden)
+                    .map(element => {
+                        const box = element.getBoundingClientRect();
+                        const width = Math.max(0, Math.min(shortcut.right, box.right) - Math.max(shortcut.left, box.left));
+                        const height = Math.max(0, Math.min(shortcut.bottom, box.bottom) - Math.max(shortcut.top, box.top));
+                        return {name: element.className || element.id, area: width * height};
+                    })
+                    .filter(overlap => overlap.area > 0);
+            }""")
+            assert not skip_overlap, f"Focused Skip to connections obscures scope content: {skip_overlap}"
+            expected_first_connection = page.locator(
+                '#meta-edges .edge-hit[aria-label="x_alias.output → q_proj.input"]'
+            )
+            expect(expected_first_connection).to_have_count(1)
+            skip_connections.press('Enter')
+            expect(expected_first_connection).to_be_focused()
+            expect(page.locator('#meta-edge-tooltip')).to_have_text('x_alias.output → q_proj.input')
             expect(page.locator('.meta-layer .port-name[title="left"]').first).to_have_attribute('aria-label', 'Input left')
             page.locator('#meta-fit').click()
             page.wait_for_function("() => new Set([...document.querySelectorAll('.meta-layer')].map(card => card.style.left)).size === 5")
@@ -316,12 +341,16 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             expect(page.locator('#meta-edges')).not_to_have_class('has-hovered-edge')
             skip_connections = page.locator('#meta-skip-connections')
             expect(skip_connections).to_be_attached()
-            first_edge = page.locator('#meta-edges .edge-hit').first
+            first_edge = page.locator(
+                '#meta-edges .edge-hit[aria-label="x_alias.output → q_proj.input"]'
+            )
+            expect(first_edge).to_have_count(1)
             skip_connections.focus()
             page.keyboard.press('Tab')
             page.keyboard.press('Shift+Tab')
             expect(skip_connections).to_be_focused()
             expect(skip_connections).to_be_visible()
+            page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
             clearance = page.evaluate("""() => {
                 const button = document.querySelector('#meta-skip-connections').getBoundingClientRect();
                 const shell = document.querySelector('.meta-shell').getBoundingClientRect();

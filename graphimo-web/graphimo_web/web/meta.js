@@ -273,6 +273,13 @@ function fitByUser() {
     drawerCameraRestore = null;
     fitLayers();
 }
+function focusConnectionShortcut() {
+    const shortcut = $('meta-skip-connections');
+    if (!shortcut.hidden) {
+        shortcut.classList.add('opening-focus');
+        shortcut.focus({ preventScroll: true });
+    }
+}
 export async function openMeta(id, instance, notify, refresh) {
     owner = instance;
     onChange = notify;
@@ -295,6 +302,7 @@ export async function openMeta(id, instance, notify, refresh) {
     hideEdgeTooltip();
     showMetaDrawer(model.unavailable ? 'library' : null, false);
     render(true);
+    focusConnectionShortcut();
 }
 async function edit(op, data = {}) {
     try {
@@ -319,6 +327,7 @@ async function openScope(scope) {
         focusIds = null;
         updateFocusControl();
         render(true);
+        focusConnectionShortcut();
     }
     catch (e) {
         onChange(e.message, true);
@@ -978,37 +987,53 @@ $('meta-materialize').onclick = () => edit('materialize');
 $('meta-inspect-live').onclick = inspectLiveModel;
 $('meta-skip-connections').onfocus = () => {
     const button = $('meta-skip-connections');
-    if (!button.matches(':focus-visible'))
+    if (!button.matches(':focus-visible') && !button.classList.contains('opening-focus'))
         return;
-    const shell = document.querySelector('.meta-shell');
-    const bounds = shell.getBoundingClientRect();
-    const width = button.offsetWidth, height = button.offsetHeight;
-    const candidates = [
-        [12, 112], [bounds.width - width - 12, 112],
-        [12, bounds.height - height - 72], [bounds.width - width - 12, bounds.height - height - 72],
-        [12, (bounds.height - height) / 2], [bounds.width - width - 12, (bounds.height - height) / 2],
-    ].map(([left, top]) => ({
-        left: Math.max(8, Math.min(left, bounds.width - width - 8)),
-        top: Math.max(68, Math.min(top, bounds.height - height - 68)),
-    }));
-    const occupied = [...document.querySelectorAll(
-        '.meta-layer:not(.focus-hidden), .meta-dialog .dialog-head, .meta-dialog .meta-dock, .meta-left:not(.hidden), .meta-right:not(.hidden)'
-    )].filter(element => !element.hidden).map(element => element.getBoundingClientRect());
-    const overlapArea = point => occupied.reduce((area, box) => {
-        const x = Math.max(0, Math.min(bounds.left + point.left + width, box.right)
-            - Math.max(bounds.left + point.left, box.left));
-        const y = Math.max(0, Math.min(bounds.top + point.top + height, box.bottom)
-            - Math.max(bounds.top + point.top, box.top));
-        return area + x * y;
-    }, 0);
-    const placements = candidates.map(point => ({...point, overlap: overlapArea(point)}));
-    const placement = placements.find(point => point.overlap === 0)
-        || placements.reduce((best, point) => point.overlap < best.overlap ? point : best);
-    button.style.left = `${placement.left}px`;
-    button.style.top = `${placement.top}px`;
+    requestAnimationFrame(() => {
+        if (!button.isConnected || document.activeElement !== button)
+            return;
+        const shell = document.querySelector('.meta-shell');
+        const bounds = shell.getBoundingClientRect();
+        const width = button.offsetWidth, height = button.offsetHeight;
+        const maxLeft = Math.max(8, bounds.width - width - 8);
+        const maxTop = Math.max(8, bounds.height - height - 8);
+        const occupied = [...document.querySelectorAll(
+            '.meta-layer:not(.focus-hidden), .meta-dialog .dialog-head, .meta-dialog .meta-dock, .meta-left:not(.hidden), .meta-right:not(.hidden)'
+        )].filter(element => !element.hidden).map(element => element.getBoundingClientRect());
+        const clamp = (value, max) => Math.max(8, Math.min(value, max));
+        const horizontal = new Set([8, maxLeft]);
+        const vertical = new Set([8, maxTop]);
+        for (const box of occupied) {
+            horizontal.add(clamp(box.left - bounds.left - width - 8, maxLeft));
+            horizontal.add(clamp(box.right - bounds.left + 8, maxLeft));
+            vertical.add(clamp(box.top - bounds.top - height - 8, maxTop));
+            vertical.add(clamp(box.bottom - bounds.top + 8, maxTop));
+        }
+        const overlapArea = point => occupied.reduce((area, box) => {
+            const x = Math.max(0, Math.min(bounds.left + point.left + width, box.right)
+                - Math.max(bounds.left + point.left, box.left));
+            const y = Math.max(0, Math.min(bounds.top + point.top + height, box.bottom)
+                - Math.max(bounds.top + point.top, box.top));
+            return area + x * y;
+        }, 0);
+        const placements = [...vertical].sort((a, b) => a - b).flatMap(top =>
+            [...horizontal].sort((a, b) => a - b).map(left => ({ left, top }))
+        ).map(point => ({...point, overlap: overlapArea(point)}));
+        const placement = placements.find(point => point.overlap === 0)
+            || placements.reduce((best, point) => point.overlap < best.overlap ? point : best);
+        button.style.left = `${placement.left}px`;
+        button.style.top = `${placement.top}px`;
+    });
 };
+$('meta-skip-connections').addEventListener('blur', event => event.currentTarget.classList.remove('opening-focus'));
 $('meta-skip-connections').onclick = () => {
-    const firstEdge = $('meta-edges').querySelector('.edge-hit');
+    const renderedEdges = [...$('meta-edges').querySelectorAll('.edge-hit')];
+    // SVG paint order is intentionally grouped into residual and main paths,
+    // so DOM order can change with the layout. Keyboard order follows the
+    // graph's stable edge order instead of whichever group was appended first.
+    const firstEdge = (model.edges || []).map(edge =>
+        renderedEdges.find(rendered => rendered.dataset.edgeId === edge.id)
+    ).find(Boolean);
     if (firstEdge)
         firstEdge.focus();
     else

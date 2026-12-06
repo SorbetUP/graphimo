@@ -1677,7 +1677,14 @@ window.addEventListener('keydown', e => {
     if (key === 'h') { e.preventDefault(); setTool('pan'); }
     if (key === 'a') { e.preventDefault(); toggleLibrary(); }
     if (key === 'b') { e.preventDefault(); toggleLibrary(); }
-    if (key === 'enter' && selected) { e.preventDefault(); openBlockCode(selected); }
+    if (key === 'enter' && selected && !e.target.closest('button,a,[role="button"],[role="link"]')) {
+        e.preventDefault();
+        const selectedNode = state?.instances.find(node => node.id === selected);
+        if (selectedNode && ['group', 'meta'].includes(selectedNode.definition.kind))
+            openNested(selectedNode);
+        else
+            openBlockCode(selected);
+    }
     if (e.shiftKey && e.code === 'Digit1') fit(!!drawer);
     if (e.shiftKey && e.code === 'Digit2') setZoom(1);
 });

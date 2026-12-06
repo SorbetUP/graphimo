@@ -425,12 +425,15 @@
     white-space: nowrap;
 }
 
-.meta-skip-connections:focus-visible {
+.meta-skip-connections:focus-visible,
+.meta-skip-connections.opening-focus {
     width: auto;
     height: auto;
-    padding: 6px 10px;
+    padding: 5px 8px;
     overflow: visible;
     clip-path: none;
+    font-size: 13px;
+    line-height: 1.25;
 }
 
 .meta-edge-tooltip {
