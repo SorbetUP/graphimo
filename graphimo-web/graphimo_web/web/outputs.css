@@ -294,6 +294,7 @@
 }
 
 .meta-work {
+    position: relative;
     overflow: auto;
     background: var(--bg);
     background-image: radial-gradient(var(--grid) 1px,transparent 1px);
@@ -409,6 +410,27 @@
     stroke: var(--primary);
     stroke-width: 18;
     opacity: .24;
+}
+
+.meta-skip-connections {
+    position: absolute;
+    z-index: 25;
+    top: 108px;
+    left: 12px;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.meta-skip-connections:focus-visible {
+    width: auto;
+    height: auto;
+    padding: 6px 10px;
+    overflow: visible;
+    clip-path: none;
 }
 
 .meta-edge-tooltip {

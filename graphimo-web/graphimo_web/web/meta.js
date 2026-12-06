@@ -627,6 +627,7 @@ function render(fit = false) {
     left.replaceChildren();
     right.replaceChildren();
     nodes.replaceChildren();
+    $('meta-skip-connections').hidden = !(model.edges || []).length;
     $('meta-group-shortcut').hidden = true;
     $('meta-group-shortcut').classList.add('hidden');
     $('meta-title').textContent = model.name + ' · ' + model.scope;
@@ -975,6 +976,44 @@ $('meta-undo').onclick = () => edit('undo');
 $('meta-redo').onclick = () => edit('redo');
 $('meta-materialize').onclick = () => edit('materialize');
 $('meta-inspect-live').onclick = inspectLiveModel;
+$('meta-skip-connections').onfocus = () => {
+    const button = $('meta-skip-connections');
+    if (!button.matches(':focus-visible'))
+        return;
+    const shell = document.querySelector('.meta-shell');
+    const bounds = shell.getBoundingClientRect();
+    const width = button.offsetWidth, height = button.offsetHeight;
+    const candidates = [
+        [12, 112], [bounds.width - width - 12, 112],
+        [12, bounds.height - height - 72], [bounds.width - width - 12, bounds.height - height - 72],
+        [12, (bounds.height - height) / 2], [bounds.width - width - 12, (bounds.height - height) / 2],
+    ].map(([left, top]) => ({
+        left: Math.max(8, Math.min(left, bounds.width - width - 8)),
+        top: Math.max(68, Math.min(top, bounds.height - height - 68)),
+    }));
+    const occupied = [...document.querySelectorAll(
+        '.meta-layer:not(.focus-hidden), .meta-dialog .dialog-head, .meta-dialog .meta-dock, .meta-left:not(.hidden), .meta-right:not(.hidden)'
+    )].filter(element => !element.hidden).map(element => element.getBoundingClientRect());
+    const overlapArea = point => occupied.reduce((area, box) => {
+        const x = Math.max(0, Math.min(bounds.left + point.left + width, box.right)
+            - Math.max(bounds.left + point.left, box.left));
+        const y = Math.max(0, Math.min(bounds.top + point.top + height, box.bottom)
+            - Math.max(bounds.top + point.top, box.top));
+        return area + x * y;
+    }, 0);
+    const placements = candidates.map(point => ({...point, overlap: overlapArea(point)}));
+    const placement = placements.find(point => point.overlap === 0)
+        || placements.reduce((best, point) => point.overlap < best.overlap ? point : best);
+    button.style.left = `${placement.left}px`;
+    button.style.top = `${placement.top}px`;
+};
+$('meta-skip-connections').onclick = () => {
+    const firstEdge = $('meta-edges').querySelector('.edge-hit');
+    if (firstEdge)
+        firstEdge.focus();
+    else
+        onChange('This MetaBlock has no connections yet.', false);
+};
 $('meta-fit').onclick = fitByUser;
 $('meta-zoom-out').onclick = () => setCameraScale(cameraScale / 1.2);
 $('meta-zoom-in').onclick = () => setCameraScale(cameraScale * 1.2);
@@ -1019,7 +1058,7 @@ $('meta-zoom-in').onclick = () => setCameraScale(cameraScale * 1.2);
 
 const metaWork = $('meta-work');
 metaWork.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.target.closest('.meta-layer, #meta-edges, .meta-left, .meta-right, .meta-toolbar, .meta-dock, .dialog-head'))
+    if (event.button !== 0 || event.target.closest('.meta-layer, #meta-edges, .meta-left, .meta-right, .meta-toolbar, .meta-dock, .meta-skip-connections, .dialog-head'))
         return;
     panGesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, cameraX, cameraY };
     cameraInteraction++;

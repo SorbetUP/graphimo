@@ -314,6 +314,37 @@ def test_meta_block_exposes_direct_shortcut_to_grouped_layers(tmp_path):
             page.wait_for_function(f"() => !document.querySelector('{hovered_selector}')?.classList.contains('hovered')")
             expect(edge_tooltip).to_be_hidden()
             expect(page.locator('#meta-edges')).not_to_have_class('has-hovered-edge')
+            skip_connections = page.locator('#meta-skip-connections')
+            expect(skip_connections).to_be_attached()
+            first_edge = page.locator('#meta-edges .edge-hit').first
+            skip_connections.focus()
+            page.keyboard.press('Tab')
+            page.keyboard.press('Shift+Tab')
+            expect(skip_connections).to_be_focused()
+            expect(skip_connections).to_be_visible()
+            clearance = page.evaluate("""() => {
+                const button = document.querySelector('#meta-skip-connections').getBoundingClientRect();
+                const shell = document.querySelector('.meta-shell').getBoundingClientRect();
+                const blockers = [...document.querySelectorAll(
+                    '.meta-layer:not(.focus-hidden), .meta-dialog .dialog-head, .meta-dialog .meta-dock, .meta-left:not(.hidden), .meta-right:not(.hidden)'
+                )].filter(element => !element.hidden).map(element => {
+                    const box = element.getBoundingClientRect();
+                    const x = Math.max(0, Math.min(button.right, box.right) - Math.max(button.left, box.left));
+                    const y = Math.max(0, Math.min(button.bottom, box.bottom) - Math.max(button.top, box.top));
+                    return {name: element.className || element.id, area: x * y};
+                });
+                return {inside: button.left >= shell.left && button.right <= shell.right
+                    && button.top >= shell.top && button.bottom <= shell.bottom,
+                    clip: getComputedStyle(document.querySelector('#meta-skip-connections')).clipPath,
+                    blockers};
+            }""")
+            assert clearance['inside'], clearance
+            assert clearance['clip'] == 'none', clearance
+            assert not [item for item in clearance['blockers'] if item['area'] > 0], clearance
+            skip_connections.press('Enter')
+            expect(first_edge).to_be_focused()
+            expect(edge_tooltip).to_be_visible()
+            assert page.evaluate("document.activeElement.getAttribute('aria-label')") == first_edge.get_attribute('aria-label')
             keyboard_edge = page.locator(
                 '#meta-edges .edge-hit[data-source="q_scale.output"][data-target="qk_matmul.left"]'
             )
